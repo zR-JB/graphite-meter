@@ -492,7 +492,7 @@ impl Http1 {
         };
 
         const MAX_PEEK: usize = 8 << 10;
-        const YIELD_BYTES: u64 = 1 << 20;
+        const YIELD_BYTES: u64 = 4 << 20;
 
         let shutdown = self.app.shutdown().child_token();
         let mut buf: Vec<u8> = Vec::new();
@@ -637,6 +637,8 @@ impl Http1 {
                     } else {
                         buf.clear();
                     }
+                    super::bound_unsent(&socket, u32::MAX);
+                    let _ = rustix::net::sockopt::set_tcp_cork(&socket, true);
                     let head_wire = encode_h1_head(&download.response, close);
                     let mut head_sent = 0usize;
                     let mut ended = pin!(download.lane.ended());
@@ -716,6 +718,8 @@ impl Http1 {
                             Err(_) => return,
                         }
                     }
+                    let _ = rustix::net::sockopt::set_tcp_cork(&socket, false);
+                    super::bound_unsent(&socket, super::NOTSENT_LOWAT);
                     let _ = download.lane.finish();
                     if close {
                         return;

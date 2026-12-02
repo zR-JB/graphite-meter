@@ -11,9 +11,9 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// The block is this large, as is the largest chunk a source hands out.
 pub const BLOCK_BYTES: usize = 256 << 10;
-/// Sealed memfd tiles `BLOCK_BYTES` to this extent so plain HTTP/1.1 `sendfile` moves up to 1 MiB per syscall.
+/// Sealed memfd tiles `BLOCK_BYTES` to this extent so plain HTTP/1.1 `sendfile` moves up to 2 MiB per syscall.
 #[cfg(target_os = "linux")]
-const SENDFILE_BYTES: usize = 1 << 20;
+const SENDFILE_BYTES: usize = 2 << 20;
 
 /// Sealed read-only memfd copy of the download block for zero-copy `sendfile` on plain TCP sockets.
 #[cfg(target_os = "linux")]

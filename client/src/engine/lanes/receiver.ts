@@ -11,6 +11,8 @@ import { abortable, delay } from "../run/clock";
 
 /** One checkpoint request's bound, and the final checkpoint's whole window. */
 const CHECKPOINT_MS = 1_500;
+/** Threshold past which an ordinary HTTP checkpoint asks a yieldable 6th lane to free a slot (well above 160 ms RTT). */
+const SLOW_CHECKPOINT_MS = 800;
 const FINAL_RETRY_MS = 100;
 const READY_POLL_MS = 50;
 /** A feed whose receiver time stood still this long is backed by a checkpoint. */
@@ -141,9 +143,12 @@ export class Receiver {
     if (!this.#inFlight) {
       const done = new AbortController();
       if (this.#host.onSlowCheckpoint)
-        void delay(400, AbortSignal.any([this.#closed.signal, done.signal])).then(() => {
-          if (!done.signal.aborted && !this.#closed.signal.aborted) this.#host.onSlowCheckpoint?.();
-        });
+        void delay(SLOW_CHECKPOINT_MS, AbortSignal.any([this.#closed.signal, done.signal])).then(
+          () => {
+            if (!done.signal.aborted && !this.#closed.signal.aborted)
+              this.#host.onSlowCheckpoint?.();
+          },
+        );
       this.#inFlight = this.#request().finally(() => {
         done.abort();
         this.#inFlight = null;
