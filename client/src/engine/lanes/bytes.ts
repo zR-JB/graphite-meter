@@ -172,15 +172,23 @@ const MAX_PARTS = 8;
 export const partBytes = (largest: number) =>
   Math.max(1, Math.ceil(largest / (MAX_PARTS * BLOCK_BYTES))) * BLOCK_BYTES;
 
-/** A lane's share of a server's posting budget by device memory; Firefox reports none and stalls larger POSTs, so it pools all lanes. */
+/** A lane's share of a server's posting budget by device memory; Firefox reports none and stalls larger POSTs, so it
+ *  pools all lanes. Plain HTTP leaves `deviceMemory` unset in Chromium too, so only Firefox takes the pooled cap. */
 export function largestPost(
   streams: number,
   sharing: number,
   deviceMemory: number | undefined,
+  firefox = deviceMemory === undefined,
 ): number {
-  const [pool, lanes] =
-    deviceMemory === undefined
-      ? [128 * MIB, sharing]
-      : [deviceMemory <= 2 ? 16 * MIB : deviceMemory <= 4 ? 24 * MIB : MAX_POST_BYTES, streams];
+  const [pool, lanes] = firefox
+    ? [128 * MIB, sharing]
+    : [
+        deviceMemory !== undefined && deviceMemory <= 2
+          ? 16 * MIB
+          : deviceMemory !== undefined && deviceMemory <= 4
+            ? 24 * MIB
+            : MAX_POST_BYTES,
+        streams,
+      ];
   return Math.max(2 * MIB, Math.floor(pool / Math.max(1, lanes)));
 }
