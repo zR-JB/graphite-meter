@@ -63,13 +63,16 @@ async fn the_https_listener_serves_http_1_1_over_tls_1_3_only() {
     roots
         .add(CertificateDer::from_pem_slice(identity.ca.as_bytes()).unwrap())
         .unwrap();
-    let tls12 = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS12])
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    #[expect(
+        deprecated,
+        reason = "graphite-meter pins ring as its single crypto provider across shipped targets"
+    )]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls12 = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS12])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     let socket = TcpStream::connect(address).await.unwrap();
     let refused = TlsConnector::from(Arc::new(tls12))
         .connect(ServerName::try_from("localhost").unwrap(), socket);

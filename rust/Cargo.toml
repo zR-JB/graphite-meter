@@ -17,7 +17,7 @@ platform-record = "legal/rust-platform-debian-trixie.json"
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 license = "AGPL-3.0-or-later"
 publish = false
 
@@ -34,29 +34,29 @@ argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "ze
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 bytes = "1.12.1"
 crossterm = { version = "0.29.0", features = ["event-stream"] }
-form_urlencoded = "1.2.2"
+form_urlencoded = "1.2.3"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.3"
-h2 = "0.4.20"
-http = "1.5.0"
+h2 = "0.4.21"
+http = "1.6.0"
 http-body = "1.1.0"
 http-body-util = "0.1.5"
 httparse = "1.10.1"
-hyper = "1.12.0"
+hyper = "1.13.0"
 hyper-util = { version = "0.1.21", features = ["tokio"] }
-ipnet = "2.12.2"
-jiff = { version = "1.0.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+ipnet = "2.12.3"
+jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 nix = { version = "0.32.0", default-features = false, features = ["socket"] }
-noq = { version = "1.4.0", default-features = false }
+noq = { version = "1.6.0", default-features = false }
 percent-encoding = "2.3.2"
 ratatui-core = { version = "0.1.2", features = ["std"] }
 ratatui-crossterm = { version = "0.1.2", default-features = false, features = ["crossterm_0_29"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
 ring = "0.17.14"
-rustfs-mimalloc = { version = "=0.7.4", features = ["no_profile"] }
+rustfs-mimalloc = { version = "=0.7.6", features = ["no_profile"] }
 rustix = { version = "1.1.5", default-features = false, features = ["std"] }
-rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "ring"] }
+rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12", "ring"] }
 rustls-platform-verifier = "0.7.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -159,5 +159,5 @@ lto = false
 codegen-units = 16
 
 [patch.crates-io]
-h2 = { git = "https://github.com/zR-JB/h2", rev = "10b63a0b662d7b9278f8b48e00e00a8623c9f8a1" }
-noq = { git = "https://github.com/zR-JB/noq", rev = "9791b55b074aa2149ac795471404cb0dc0eb2c15" }
+h2 = { git = "https://github.com/zR-JB/h2", rev = "f8a50af9403e0d627ec112d8ca6713720b845956" }
+noq = { git = "https://github.com/zR-JB/noq", rev = "b5298a6fb7cdf54ae1d34364ec33e16f083d4271" }
