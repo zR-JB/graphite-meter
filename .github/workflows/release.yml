@@ -48,11 +48,11 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         env:
           MISE_AUTO_INSTALL: '0'
         with:
-          version: 2026.11.8
+          version: 2026.12.2
           install_args: --locked python
           cache: false
 
@@ -109,7 +109,7 @@ jobs:
       group: release-publish-${{ github.repository }}
       cancel-in-progress: false
     env:
-      SKOPEO_IMAGE: quay.io/containers/skopeo:v1.22.3-immutable@sha256:f45eb1e14223a5ba0da4246274679a083653dab1402acc1fcb70a6339b50cf00
+      SKOPEO_IMAGE: quay.io/containers/skopeo:v1.25.1-immutable@sha256:0df8ebc073f05514f9fb4d8a991886549d2d449f5c98597163bd0a013d5baf0d
     permissions:
       contents: read
       actions: read
@@ -125,11 +125,11 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         env:
           MISE_AUTO_INSTALL: '0'
         with:
-          version: 2026.11.8
+          version: 2026.12.2
           install_args: --locked python
           cache: false
 

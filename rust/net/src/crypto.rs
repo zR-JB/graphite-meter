@@ -21,6 +21,10 @@ pub fn provider() -> Arc<CryptoProvider> {
         } else {
             [CHACHA, AES_128, AES_256]
         };
+        #[expect(
+            deprecated,
+            reason = "graphite-meter pins ring as its single crypto provider across shipped targets"
+        )]
         let mut provider = rustls::crypto::ring::default_provider();
         provider.cipher_suites.sort_by_key(|suite| {
             order

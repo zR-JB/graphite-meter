@@ -1,12 +1,12 @@
 [
   {
     "fork": "https://github.com/zR-JB/noq",
-    "branch": "graphite-meter/noq-v1.4.0",
-    "rev": "9791b55b074aa2149ac795471404cb0dc0eb2c15",
+    "branch": "graphite-meter/noq-v1.6.0",
+    "rev": "b5298a6fb7cdf54ae1d34364ec33e16f083d4271",
     "upstream": "https://github.com/n0-computer/noq",
-    "baseTag": "noq-v1.4.0",
-    "base": "34f75c49f93de5e2ff943483cabc5b6d0c5df918",
-    "diffSha256": "f99e99321b9a58a745626a57ddd71e392e93e607f8f2514789c25bc21253415d",
+    "baseTag": "noq-v1.6.0",
+    "base": "e7ccaf74afc63b29003f48c817cb6ac4260684a9",
+    "diffSha256": "747d7ef4ad7e5a866dea28c4f458963fc3399071094f3cf3a840339492ae09bc",
     "modifiedPackages": [
       "noq",
       "noq-proto",
@@ -27,7 +27,7 @@
       "RUSTSEC-2026-0343": "Not affected: DatagramBuffer subtracts an evicted datagram once, in pop_front.",
       "RUSTSEC-2026-0523": "Fixed by \"Validate peer stream limits in MAX_STREAM_DATA\", with the existing limit guard in ensure_remote.",
       "RUSTSEC-2026-0524": "Fixed by \"proto: reject Initial tokens that prevent packet construction\" and \"proto: reserve close frame space after large Initial headers\".",
-      "RUSTSEC-2026-0538": "Fixed by \"udp: handle receive errors before truncation flags\", also present upstream as noq #884."
+      "RUSTSEC-2026-0538": "Fixed upstream in noq 1.5.0 (04807b674, #884), before the fork's base noq-v1.6.0."
     },
     "commits": [
       {"subject": "feat: reset_stream_at TransportParameter", "purpose": "Adds the reset_stream_at transport parameter and its endpoint option and 0-RTT compatibility check.", "origin": "n0-computer/noq#805 b7a4d3663e904d5d9b20fa3d2fa28295aacfb4f5"},
@@ -104,7 +104,6 @@
       {"subject": "Reject Retry packets bearing a SCID that matches the initial DCID", "purpose": "Discards a Retry whose source CID equals the client's first destination CID, as RFC 9000 §17.2.5.2 requires.", "origin": "quinn-rs/quinn#2891 74b6a84ee31fe30974aa12bc208ba5c9b68cdda2"},
       {"subject": "proto: avoid panic on high minimum ACK delay", "purpose": "Lets a peer's min_ack_delay above the RTT bound win instead of panicking in clamp when choosing the ACK frequency max_ack_delay.", "origin": "quinn-rs/quinn#2868 6912dad55028a47e652e915bcc6caf2a40575b06"},
       {"subject": "proto: make the min_ack_delay length test need the length check", "purpose": "Gives the min_ack_delay length test bytes that only the post-match length check rejects.", "origin": "graphite-meter"},
-      {"subject": "udp: handle receive errors before truncation flags", "purpose": "Stops recv_single spinning when MSG_TRUNC stays set from a previous datagram and the socket then returns EAGAIN.", "origin": "quinn-rs/quinn#2906 462865a6c33039c26076f7077c7cd7e2f997b9cd"},
       {"subject": "proto: keep close reason on stateless reset once draining", "purpose": "Keeps the peer's close reason when a stateless reset ends draining, instead of reporting Reset or a second ConnectionLost.", "origin": "quinn-rs/quinn#2911 7616e6b2782722f3ce4a1b181ef08817d7f545e4"},
       {"subject": "fix: potential CID leak in connect()", "purpose": "Releases the local CID when TLS refuses a connect, so it no longer routes to a reused connection handle.", "origin": "quinn-rs/quinn#2877 1feb371a5f7c3c912611080a1ec10a43c7c16d7f"},
       {"subject": "proto: report a stopped stream to a write blocked by connection credit", "purpose": "Checks a stream's STOP_SENDING before connection flow control, so a writer waiting for credit learns of the stop; Chrome grants no credit back until the reset that follows.", "origin": "graphite-meter"},
@@ -122,7 +121,9 @@
       {"subject": "Drop data buffered past a reliable reset's size", "purpose": "Drops data buffered past the reliable size when a RESET_STREAM_AT arrives or lowers it.", "origin": "graphite-meter"},
       {"subject": "Drop a lowered reliable size's tail only once it halves", "purpose": "Drops a lowered reliable size's buffered tail only once the undelivered span has halved since the last drop, so byte-by-byte reductions cannot cost quadratic time.", "origin": "graphite-meter"},
       {"subject": "Release a reassembly heap that a reset emptied", "purpose": "Releases the reassembly heap's charged capacity once dropping a reset's tail empties it.", "origin": "graphite-meter"},
-      {"subject": "Validate peer stream limits in MAX_STREAM_DATA", "purpose": "Closes the connection when MAX_STREAM_DATA names a peer-initiated bidirectional stream above the advertised limit.", "origin": "quinn-rs/quinn 3eb7465d9e11d7a245e99cde1a4eb872ec26d264"}
+      {"subject": "Validate peer stream limits in MAX_STREAM_DATA", "purpose": "Closes the connection when MAX_STREAM_DATA names a peer-initiated bidirectional stream above the advertised limit.", "origin": "quinn-rs/quinn 3eb7465d9e11d7a245e99cde1a4eb872ec26d264"},
+      {"subject": "fix(noq): make `Connection::authenticated()` succeed for a handshake that completed before the connection closed (#923)", "purpose": "Keeps Connection::authenticated() returning true after a connection closes once the handshake completed.", "origin": "n0-computer/noq#923 61983fab62f2627b6a44ef6c0d39a9a7d6d518b4"},
+      {"subject": "Adapt fork to noq-v1.6.0 and Rust 1.100.1", "purpose": "Updates the fork CI workflow to Rust 1.100.1, adapts SendBuffer::clear and budget/probing checks to noq-v1.6.0, removes unused PacketMap::keys_range, and updates unit tests for the new stream scheduling API.", "origin": "graphite-meter"}
     ],
     "metadataFiles": [
       ".github/workflows/graphite-meter.yml"
@@ -133,12 +134,12 @@
   },
   {
     "fork": "https://github.com/zR-JB/h2",
-    "branch": "graphite-meter/h2-v0.4.20",
-    "rev": "10b63a0b662d7b9278f8b48e00e00a8623c9f8a1",
+    "branch": "graphite-meter/h2-v0.4.21",
+    "rev": "f8a50af9403e0d627ec112d8ca6713720b845956",
     "upstream": "https://github.com/hyperium/h2",
-    "baseTag": "v0.4.20",
-    "base": "b0e890842ac16d3c76836fd4fcc06421acb15fa7",
-    "diffSha256": "2ac0ad083533b5132ec133ee5e91249a995ca859de4c2f0ef36f81c28877318d",
+    "baseTag": "v0.4.21",
+    "base": "d1a9b403a6fc180c47e720274ad8f819d5187716",
+    "diffSha256": "1a3acdf6115fcbe6ef9eb1aabbf49529c57a6165ec5f44e9498cf861562242ff",
     "modifiedPackages": [
       "h2"
     ],
@@ -172,6 +173,7 @@
       "tests/h2-tests/Cargo.toml",
       "tests/h2-tests/tests/client_request.rs",
       "tests/h2-tests/tests/flow_control.rs",
+      "tests/h2-tests/tests/go_away.rs",
       "tests/h2-tests/tests/informational_responses.rs",
       "tests/h2-tests/tests/receive_budget_wire.rs",
       "tests/h2-tests/tests/server.rs",
@@ -179,10 +181,10 @@
     ],
     "advisoryCrates": ["h2"],
     "advisories": {
-      "RUSTSEC-2023-0034": "Patched in h2 0.3.17, before the fork's base v0.4.20.",
-      "RUSTSEC-2024-0003": "Patched in h2 0.4.2, before the fork's base v0.4.20.",
-      "RUSTSEC-2024-0332": "Patched in h2 0.4.4, before the fork's base v0.4.20.",
-      "RUSTSEC-2026-0258": "Patched in h2 0.4.16, before the fork's base v0.4.20."
+      "RUSTSEC-2023-0034": "Patched in h2 0.3.17, before the fork's base v0.4.21.",
+      "RUSTSEC-2024-0003": "Patched in h2 0.4.2, before the fork's base v0.4.21.",
+      "RUSTSEC-2024-0332": "Patched in h2 0.4.4, before the fork's base v0.4.21.",
+      "RUSTSEC-2026-0258": "Patched in h2 0.4.16, before the fork's base v0.4.21."
     },
     "commits": [
       {"subject": "Bound buffered receive events and backing storage", "purpose": "Charges each buffered DATA event and copies payloads and pseudo-headers so they cannot pin read buffers.", "origin": "graphite-meter"},
@@ -201,10 +203,10 @@
       {"subject": "Gate the Graphite Meter fork on Rust 1.99.0", "purpose": "Runs the fork workflow on Rust 1.99.0 and allows the fetch_update deprecation the older MSRV requires.", "origin": "graphite-meter"},
       {"subject": "Refresh large receive windows once a mebibyte is unclaimed", "purpose": "Caps the WINDOW_UPDATE threshold at 1 MiB so a large receive window stays nearly full over a long path, as Go refreshes after 4 KiB.", "origin": "graphite-meter"},
       {"subject": "Scale the large-window refresh with the window", "purpose": "Refreshes a window once a sixteenth of it, at least 1 MiB, is unclaimed, so a 64 MiB window does not send an update per mebibyte.", "origin": "graphite-meter"},
-      {"subject": "fix: preserve received END_STREAM on connection error and EOF (#977)", "purpose": "Keeps a received END_STREAM when the connection errors, sends GOAWAY or reaches EOF.", "origin": "hyperium/h2#977 e8b92c9273a011bf1093cbf09ab639e121b11057"},
       {"subject": "Hold v0.4.20's code to the fork's strict lints", "purpose": "Moves recv.rs's impls back before its tests and asserts with assert! in v0.4.20's code.", "origin": "graphite-meter"},
-      {"subject": "fix: requeue released credit on recv window shrink (#1002)", "purpose": "Queues WINDOW_UPDATE when shrinking the receive window makes released stream credit eligible.", "origin": "hyperium/h2#1002 59126f1be224824da480f751e9473b87b3c8cd09"},
-      {"subject": "Keep header fragmentation test socket open through response", "purpose": "Waits for the client to read the response before dropping the test socket.", "origin": "graphite-meter"}
+      {"subject": "Keep header fragmentation test socket open through response", "purpose": "Waits for the client to read the response before dropping the test socket.", "origin": "graphite-meter"},
+      {"subject": "fix: preserve header size and validation size across CONTINUATION frames (#1020)", "purpose": "Carries decoded header list size, pseudo-header order, and malformed state across CONTINUATION frames.", "origin": "hyperium/h2#1020 025dae27c9e5bb78470c646b838d99a3a299aec3"},
+      {"subject": "Adapt fork to v0.4.21 and Rust 1.100.1", "purpose": "Updates the fork CI workflow to Rust 1.100.1, updates counts.transition_after calls and go_away clippy lint for v0.4.21, and sizes the buffered DATA frame budget in allow_nonconsecutive_empty_frames_from_gcp.", "origin": "graphite-meter"}
     ],
     "metadataFiles": [
       ".github/workflows/graphite-meter.yml"

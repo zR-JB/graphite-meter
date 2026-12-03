@@ -121,5 +121,9 @@ impl Identity {
 }
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    #[expect(
+        deprecated,
+        reason = "graphite-meter pins ring as its single crypto provider across shipped targets"
+    )]
     Arc::new(rustls::crypto::ring::default_provider())
 }
