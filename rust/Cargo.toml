@@ -31,6 +31,7 @@ graphite-meter-legal = { path = "legal" }
 graphite-meter-testkit = { path = "testkit" }
 
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm", "ring-io", "ring-sig-verify"] }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 bytes = "1.12.1"
 crossterm = { version = "0.29.0", features = ["event-stream"] }
@@ -52,18 +53,17 @@ noq = { version = "1.6.0", default-features = false }
 percent-encoding = "2.3.2"
 ratatui-core = { version = "0.1.2", features = ["std"] }
 ratatui-crossterm = { version = "0.1.2", default-features = false, features = ["crossterm_0_29"] }
-rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
-ring = "0.17.14"
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 rustfs-mimalloc = { version = "=0.7.6", features = ["no_profile"] }
 rustix = { version = "1.1.5", default-features = false, features = ["std"] }
-rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12", "ring"] }
+rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 rustls-platform-verifier = "0.7.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 socket2 = { version = "0.6.5", features = ["all"] }
 subtle = "2.6.1"
 tokio = { version = "1.53.3", default-features = false }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 tokio-util = { version = "0.7.20", default-features = false }
 unicode-width = "0.2.2"
@@ -118,7 +118,9 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.noq-udp]
 opt-level = 3
-[profile.release.package.ring]
+[profile.release.package.aws-lc-rs]
+opt-level = 3
+[profile.release.package.aws-lc-sys]
 opt-level = 3
 [profile.release.package.rustls]
 opt-level = 3

@@ -1,4 +1,4 @@
-//! Provides the one crypto provider, ring, and the client TLS configurations built on it.
+//! Provides the one crypto provider, aws-lc-rs (with post-quantum X25519MLKEM768), and the client TLS configurations built on it.
 use crate::trust::{self, Trust};
 use graphite_meter_proto::discovery::Protocol;
 use rustls::{
@@ -13,7 +13,7 @@ use rustls::{
 use std::sync::{Arc, LazyLock};
 use tokio::sync::OnceCell;
 
-/// Puts ring's TLS 1.3 suites first, cheapest first: AES-128-GCM with AES hardware, ChaCha20-Poly1305 without.
+/// Puts aws-lc-rs's TLS 1.3 suites first, cheapest first: AES-128-GCM with AES hardware, ChaCha20-Poly1305 without.
 pub fn provider() -> Arc<CryptoProvider> {
     static PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
         let order = if aes_hardware() {
@@ -21,11 +21,7 @@ pub fn provider() -> Arc<CryptoProvider> {
         } else {
             [CHACHA, AES_128, AES_256]
         };
-        #[expect(
-            deprecated,
-            reason = "graphite-meter pins ring as its single crypto provider across shipped targets"
-        )]
-        let mut provider = rustls::crypto::ring::default_provider();
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
         provider.cipher_suites.sort_by_key(|suite| {
             order
                 .iter()
@@ -101,7 +97,7 @@ fn configure(verifier: Arc<dyn ServerCertVerifier>, alpn: Option<Protocol>) -> A
     };
     let mut config = ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(versions)
-        .expect("ring supports every TLS version rustls does")
+        .expect("aws-lc-rs supports every TLS version rustls does")
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();

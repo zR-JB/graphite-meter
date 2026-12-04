@@ -365,7 +365,7 @@ impl Login {
 }
 
 pub(crate) fn digest(token: &str) -> Digest {
-    let digest = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, token.as_bytes());
     digest
         .as_ref()
         .try_into()

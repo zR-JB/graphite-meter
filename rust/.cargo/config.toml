@@ -2,3 +2,5 @@
 # mimalloc's huge-page default is off in static builds; MIMALLOC_ALLOW_THP=2 restores it at run time.
 CFLAGS_x86_64_unknown_linux_musl = "-DMI_DEFAULT_ALLOW_THP=0"
 CFLAGS_aarch64_unknown_linux_musl = "-DMI_DEFAULT_ALLOW_THP=0"
+# aws-lc-sys does not name a separate pregenerated binding for llvm-mingw aarch64 Windows; map to aarch64-pc-windows-msvc.
+AWS_LC_SYS_EFFECTIVE_TARGET_aarch64_pc_windows_gnullvm = "aarch64-pc-windows-msvc"

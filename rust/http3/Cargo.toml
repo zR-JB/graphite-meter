@@ -14,7 +14,7 @@ tokio = { workspace = true, features = ["macros", "sync", "time"] }
 
 [dev-dependencies]
 graphite-meter-testkit.workspace = true
-noq = { workspace = true, features = ["runtime-tokio", "rustls-ring"] }
+noq = { workspace = true, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 tokio = { workspace = true, features = ["rt", "test-util"] }
 
 [lints]

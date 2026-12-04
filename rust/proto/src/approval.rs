@@ -1,7 +1,7 @@
 //! Computes the PKCE challenge of a sign-in approval and the comparison code both pages show (`api/discovery.md`).
 
+use aws_lc_rs::digest::{SHA256, digest};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use ring::digest::{SHA256, digest};
 
 /// Computes the S256 challenge of `verifier`, its SHA-256 digest in unpadded base64url.
 pub fn challenge(verifier: &str) -> String {

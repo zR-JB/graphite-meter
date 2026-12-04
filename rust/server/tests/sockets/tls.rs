@@ -63,11 +63,7 @@ async fn the_https_listener_serves_http_1_1_over_tls_1_3_only() {
     roots
         .add(CertificateDer::from_pem_slice(identity.ca.as_bytes()).unwrap())
         .unwrap();
-    #[expect(
-        deprecated,
-        reason = "graphite-meter pins ring as its single crypto provider across shipped targets"
-    )]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tls12 = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS12])
         .unwrap()
@@ -106,7 +102,18 @@ async fn handshake(acceptor: &TlsAcceptor, trusted: &Identity) -> bool {
     let connector = TlsConnector::from(Arc::new(trusted.client(&[b"http/1.1"])));
     let name = ServerName::try_from("localhost").unwrap();
     let (connected, _) = tokio::join!(connector.connect(name, client), acceptor.accept(server));
-    connected.is_ok()
+    match connected {
+        Ok(stream) => {
+            let group = stream.get_ref().1.negotiated_key_exchange_group();
+            assert_eq!(
+                group.map(rustls::crypto::SupportedKxGroup::name),
+                Some(rustls::NamedGroup::X25519MLKEM768),
+                "TLS 1.3 must negotiate post-quantum hybrid X25519MLKEM768"
+            );
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 #[tokio::test]

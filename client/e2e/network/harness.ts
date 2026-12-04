@@ -306,8 +306,8 @@ export interface ServerBudget {
   /** Checkpoint replies and failed or aborted requests observed by the server. */
   checkpointReplies: number;
   checkpointFailures: number;
-  /** Lane requests that reached the TCP side of the HTTP/3 port, which serves no transfer. */
-  companionLanes: number;
+  /** Download GETs and upload POSTs on QUIC. */
+  quicTransfers: number;
   /** Answers 429 or 503. */
   refused: number;
   requests: number;
@@ -336,7 +336,7 @@ export function budget(log: ConnectionLog, from: number, to: number) {
     uploadPreflights: 0,
     checkpointReplies: 0,
     checkpointFailures: 0,
-    companionLanes: 0,
+    quicTransfers: 0,
     refused: 0,
     requests: 0,
   };
@@ -348,12 +348,14 @@ export function budget(log: ConnectionLog, from: number, to: number) {
     const [request, method, path, endpoint, status] = REQUEST.exec(line) ?? [];
     if (request) counts.requests++;
     if (/^\/(ws|wt)\/ping$/.test(path ?? "") && /^(101|200)$/.test(status!)) counts.buses++;
-    if (path === "/download" && method === "GET") counts.downloads++;
-    if (path === "/upload") counts[method === "OPTIONS" ? "uploadPreflights" : "uploads"]++;
+    const download = path === "/download" && method === "GET";
+    const upload = path === "/upload" && method === "POST";
+    if (download) counts.downloads++;
+    if (upload) counts.uploads++;
+    if (path === "/upload" && method === "OPTIONS") counts.uploadPreflights++;
+    if (endpoint === "Quic" && (download || upload)) counts.quicTransfers++;
     if (path === "/upload/checkpoint" && method === "POST")
       counts[status === "200" ? "checkpointReplies" : "checkpointFailures"]++;
-    if (/^\/(download|upload)$/.test(path ?? "") && endpoint === "H3Companion")
-      counts.companionLanes++;
     if (status === "429" || status === "503") counts.refused++;
   }
   return counts;

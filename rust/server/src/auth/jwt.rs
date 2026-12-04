@@ -1,13 +1,13 @@
 //! Signed JSON Web Tokens as an OIDC provider issues them: its key set, signatures and an ID token's claims.
 
 use super::Reason;
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use ring::{
+use aws_lc_rs::{
     digest::{self, SHA256, SHA384, SHA512},
     signature::{
         self, RsaParameters, RsaPublicKeyComponents, UnparsedPublicKey, VerificationAlgorithm,
     },
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use serde::Deserialize;
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};

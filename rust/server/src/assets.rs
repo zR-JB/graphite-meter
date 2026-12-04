@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod scan;
 
+use aws_lc_rs::digest::{SHA256, digest};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -10,7 +11,6 @@ use base64::{
 use bytes::Bytes;
 use graphite_meter_legal::{BROWSER_NOTICE, Notices};
 use http::{HeaderMap, HeaderValue, StatusCode, header};
-use ring::digest::{SHA256, digest};
 use std::{collections::HashMap, sync::OnceLock};
 
 pub struct Asset {

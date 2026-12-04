@@ -1,13 +1,13 @@
 //! The server catalog from `GM_SERVER_CATALOG` or `GM_SERVER_CATALOG_FILE` (`docs/DEPLOYMENT.md`).
 
 use super::could_not;
+use aws_lc_rs::digest::{SHA256, digest};
 use graphite_meter_proto::{
     catalog::{CatalogError, ServerCatalog, ServerEntry, ServerId},
     json,
     origin::{BaseUrl, Origin},
     text::quote,
 };
-use ring::digest::{SHA256, digest};
 use serde::Deserialize;
 use std::{fmt::Write as _, fs::File, io::Read, path::Path};
 

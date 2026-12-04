@@ -1,11 +1,11 @@
 //! Tests the browser app on UI listeners, embedded files, index meta tags, the browser's notice and the page policy.
 
 use super::*;
+use aws_lc_rs::digest::{SHA256, digest};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use graphite_meter_legal::Notices;
 use graphite_meter_server::assets::{Asset, Assets};
 use http::{HeaderMap, StatusCode};
-use ring::digest::{SHA256, digest};
 
 const INDEX: &str = "<html><head><style>html{background:#131518}</style><script>let theme='dark';</script></head>\
                      <body></body></html>";
