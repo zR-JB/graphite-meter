@@ -21,7 +21,8 @@ test("the report keeps every field but names no server, address or secret", () =
               credentials: { kind: "grant", token: "secret-grant" },
               probe: { clientIp: "2001:db8::7", clientIpVersion: 6 },
             },
-            message: "Sign in to Frankfurt at https://meter.example.net:8443/",
+            message:
+              "Sign in to Frankfurt at https://meter.example.net:8443/ws/ping?lease=gml_secret123 (gml_raw456)",
           },
         ],
       ]),
@@ -31,6 +32,8 @@ test("the report keeps every field but names no server, address or secret", () =
   });
   for (const secret of [
     "secret-grant",
+    "gml_secret123",
+    "gml_raw456",
     "2001:db8::7",
     "meter.example.net",
     "192.168.1.20",
@@ -45,7 +48,7 @@ test("the report keeps every field but names no server, address or secret", () =
   expect(fra.discovery).toEqual({ server: { name: "Server 2" }, futureField: 42 });
   expect(fra.throughput).toEqual({ "https://server-2:8443": { blocked: null } });
   expect(fra.paths).toEqual({ probe: { clientIpVersion: 6 } });
-  expect(fra.message).toBe("Sign in to Server 2 at https://server-2:8443/");
+  expect(fra.message).toBe("Sign in to Server 2 at https://server-2:8443/ws/ping (gml_[redacted])");
   // A catalog ID is replaced as a word, never inside another one.
   expect(parsed.selection).toEqual(["self", "server-2", "france"]);
   expect(parsed.error).toBe("client-address refused by server-1");

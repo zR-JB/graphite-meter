@@ -100,6 +100,7 @@ impl Policy {
         request: &Request<B>,
         endpoint: Endpoint,
         peer: &Peer,
+        route: Option<Route>,
         leased: Option<&AuthLease>,
     ) -> Decision {
         let headers = request.headers();
@@ -112,7 +113,6 @@ impl Policy {
         let trust = self.trust(request, endpoint, peer);
         let secure = trust >= Trust::Secure;
         let (method, path) = (request.method(), request.uri().path());
-        let route = Route::find_by(Route::path, path);
         if trust == Trust::Foreign {
             return self.required(request, endpoint, false);
         }
@@ -134,6 +134,8 @@ impl Policy {
         }
         let session = endpoint == Endpoint::Quic
             && route.is_some_and(|route| route.kind() == Kind::WebTransport);
+        // Leases authenticate transfer and probe routes, never server catalog discovery or lease management.
+        let leased = leased.filter(|_| !matches!(route, Some(Route::Servers | Route::Lease)));
         let lease = match method == Method::CONNECT && session {
             true => self.bearer(store, headers).or_else(|| leased.cloned()),
             false => leased

@@ -31,7 +31,7 @@ const MAX_APPROVALS: usize = 256;
 const MAX_LOGIN_APPROVALS: usize = 8;
 const MAX_CLIENT_APPROVALS: usize = 8;
 const MAX_VERIFIER: usize = 128;
-const MIN_BROWSER_VERIFIER: usize = 32;
+const MIN_VERIFIER: usize = 32;
 
 /// An approval challenge, checked once: an S256 digest, with the code the operator compares it by.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -345,9 +345,8 @@ pub(super) async fn token<B: http_body::Body>(
     }
     let document = body(request.into_body()).await;
     let verifier = document.and_then(|document| serde_json::from_slice::<Exchange>(&document).ok());
-    let shortest = if browser { MIN_BROWSER_VERIFIER } else { 0 };
-    let verifier =
-        verifier.filter(|exchange| (shortest..=MAX_VERIFIER).contains(&exchange.verifier.len()));
+    let verifier = verifier
+        .filter(|exchange| (MIN_VERIFIER..=MAX_VERIFIER).contains(&exchange.verifier.len()));
     let mut answer = match verifier {
         Some(exchange) => issue(auth, &exchange.verifier, origin.clone()),
         None if browser => response::empty(StatusCode::FORBIDDEN),

@@ -88,10 +88,25 @@ impl From<Hold> for Admission {
     }
 }
 
-/// The token a request presents: the field, else `lease=` in its URL.
-pub fn presented<B>(request: &Request<B>) -> Option<String> {
+/// The token a request presents: the header field on any route, or `lease=` in the URL only on WebSocket/WebTransport routes.
+pub fn presented<B>(
+    request: &Request<B>,
+    route: Option<graphite_meter_proto::route::Route>,
+) -> Option<String> {
     let field = crate::peer::single(request.headers(), &LEASE_HEADER).map(str::to_owned);
-    field.or_else(|| crate::app::query::get(request.uri().query(), LEASE_PARAMETER))
+    if field.is_some() {
+        return field;
+    }
+    let allows_query = route.is_some_and(|route| {
+        matches!(
+            route.kind(),
+            graphite_meter_proto::route::Kind::WebSocket
+                | graphite_meter_proto::route::Kind::WebTransport
+        )
+    });
+    allows_query
+        .then(|| crate::app::query::get(request.uri().query(), LEASE_PARAMETER))
+        .flatten()
 }
 
 impl Leases {
@@ -140,9 +155,17 @@ impl Leases {
         Ok((token, lease))
     }
 
-    /// The lease `token` names, none when a request from another `Origin` presents it.
+    /// The lease `token` names, none when ended/revoked or when a request from another `Origin` presents it.
     pub fn find(&self, token: &str, origin: Option<&HeaderValue>) -> Option<Arc<Lease>> {
         let lease = lock(&self.0).get(&digest(token)).cloned()?;
+        if lease.ended.is_cancelled()
+            || lease
+                .auth
+                .as_ref()
+                .is_some_and(|auth| auth.is_ended(Instant::now()))
+        {
+            return None;
+        }
         (origin.is_none() || origin == lease.origin.as_ref()).then_some(lease)
     }
 

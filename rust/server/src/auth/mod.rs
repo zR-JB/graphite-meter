@@ -170,13 +170,15 @@ impl Auth {
         request: &Request<B>,
         endpoint: Endpoint,
         peer: &Peer,
+        route: Option<graphite_meter_proto::route::Route>,
         leased: Option<&AuthLease>,
     ) -> Decision {
         match &self.0 {
             None => Ok(None),
-            Some(auth) => auth
-                .policy
-                .authorize(&auth.store, request, endpoint, peer, leased),
+            Some(auth) => {
+                auth.policy
+                    .authorize(&auth.store, request, endpoint, peer, route, leased)
+            }
         }
     }
 

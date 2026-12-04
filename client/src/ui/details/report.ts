@@ -67,12 +67,16 @@ export function diagnosticReport({ page, servers, clientIps, state }: ReportSour
       )
     : null;
   const scrub = (text: string) => {
-    const out = text.replace(URLISH, (url) => {
-      const parsed = URL.parse(url);
-      if (!parsed) return "url";
-      parsed.hostname = alias(parsed.hostname);
-      return url.endsWith("/") ? parsed.href : parsed.href.replace(/\/$/, "");
-    });
+    const out = text
+      .replace(URLISH, (url) => {
+        const parsed = URL.parse(url);
+        if (!parsed) return "url";
+        parsed.hostname = alias(parsed.hostname);
+        parsed.search = "";
+        parsed.hash = "";
+        return url.endsWith("/") ? parsed.href : parsed.href.replace(/\/$/, "");
+      })
+      .replace(/\bgml_[A-Za-z0-9_-]+\b/g, "gml_[redacted]");
     return pattern ? out.replace(pattern, (word) => words.get(word)!) : out;
   };
   const walk = (value: unknown): unknown => {

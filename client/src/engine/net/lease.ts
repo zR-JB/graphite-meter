@@ -107,6 +107,8 @@ export function createLease(url: string, auth: ServerAuth): Lease {
       return auth.fetch(target, { ...init, headers });
     },
     socket(target) {
+      // Enforce the server's scheme, hostname and grant-expiry rules before attaching a lease token.
+      auth.request(target.replace(/^ws(s?):/i, "http$1:"), "GET");
       if (!token) return target;
       return `${target}${target.includes("?") ? "&" : "?"}lease=${encodeURIComponent(token)}`;
     },
