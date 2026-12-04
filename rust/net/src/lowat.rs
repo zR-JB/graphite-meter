@@ -4,8 +4,10 @@ use nix::{
     libc, setsockopt_impl, sockopt_impl,
     sys::socket::{getsockopt, setsockopt, sockopt::RcvBuf},
 };
+use rustix::net::{RecvFlags, recv};
 use std::{future::Future, io, pin::Pin, task::Context, time::Duration};
 use tokio::{
+    io::Interest,
     net::TcpStream,
     time::{Instant, Sleep},
 };
@@ -17,6 +19,22 @@ sockopt_impl!(
     libc::SO_RCVLOWAT,
     libc::c_int
 );
+
+sockopt_impl!(
+    MaxPacingRate,
+    SetOnly,
+    libc::SOL_SOCKET,
+    libc::SO_MAX_PACING_RATE,
+    libc::c_uint
+);
+
+/// Enables or resets Linux TCP internal pacing (`SK_PACING_NEEDED`) without throttling line rate.
+/// Any `SO_MAX_PACING_RATE != u32::MAX` switches the socket onto the kernel's pacing hrtimer so
+/// `sendfile` queues into `sk_write_queue` instead of blasting unpaced bursts synchronously.
+pub fn set_internal_pacing(socket: &TcpStream, enabled: bool) -> io::Result<()> {
+    let rate: libc::c_uint = if enabled { u32::MAX - 1 } else { u32::MAX };
+    setsockopt(socket, MaxPacingRate, &rate).map_err(io::Error::from)
+}
 
 pub const READ_LOWAT_MIN: u64 = 4 << 10;
 pub const READ_LOWAT_MAX: u64 = 48 << 10;
@@ -173,5 +191,239 @@ impl BulkRead {
             _ => {}
         }
         Ok(())
+    }
+}
+
+/// How a [`PacedSock`] caller should wait after `recv_trunc` returns `WouldBlock`.
+pub enum PacedWait {
+    /// Sleep for this pacing interval while the socket stays deregistered from `epoll`.
+    Sleep(Duration),
+    /// Socket was just re-registered with `epoll`; retry one non-blocking read before awaiting readiness.
+    Retry,
+    /// Socket is registered with `epoll`; await [`PacedSock::readable`].
+    Readable,
+}
+
+enum SockState {
+    Tokio(TcpStream),
+    Raw(std::net::TcpStream),
+}
+
+/// Plain HTTP/1.1 bulk-discard socket that temporarily deregisters from `epoll` while pacing steady
+/// small-burst arrivals (`tso/gso/gro off`), avoiding both per-segment `epoll` wakeups and
+/// `SO_RCVLOWAT` receive-window stalls.
+pub struct PacedSock {
+    sock: Option<SockState>,
+    sample_waits: u8,
+    sample_bytes: u64,
+    burst: u64,
+}
+
+impl PacedSock {
+    pub const PACE: Duration = Duration::from_micros(2_000);
+    const SAMPLE_WAITS: u8 = 6;
+    const SAMPLE_BYTES: u64 = 16 << 10;
+    const SMALL_BURST: u64 = 24 << 10;
+    const PACE_CAP: u64 = 192 << 10;
+
+    pub fn new(socket: TcpStream) -> Self {
+        Self {
+            sock: Some(SockState::Tokio(socket)),
+            sample_waits: 0,
+            sample_bytes: 0,
+            burst: 0,
+        }
+    }
+
+    pub fn recv_trunc(&mut self, discard: &mut Vec<u8>, cap: usize) -> io::Result<usize> {
+        let res = match self.sock.as_ref() {
+            Some(SockState::Raw(raw)) => recv(
+                raw,
+                &mut discard.spare_capacity_mut()[..cap],
+                RecvFlags::TRUNC,
+            )
+            .map(|(_, len)| len)
+            .map_err(io::Error::from),
+            Some(SockState::Tokio(tok)) => tok.try_io(Interest::READABLE, || {
+                let (_, len) = recv(
+                    tok,
+                    &mut discard.spare_capacity_mut()[..cap],
+                    RecvFlags::TRUNC,
+                )?;
+                Ok(len)
+            }),
+            None => return Err(io::Error::new(io::ErrorKind::BrokenPipe, "socket taken")),
+        };
+        if let Ok(n) = res {
+            self.burst += n.min(cap) as u64;
+        }
+        res
+    }
+
+    /// Decides whether to pace in `Raw` mode, re-register for `epoll`, or await `readable()`.
+    pub fn on_would_block(&mut self, remaining: u64) -> io::Result<PacedWait> {
+        let moved = std::mem::take(&mut self.burst);
+        if matches!(self.sock, Some(SockState::Tokio(_))) && moved > 0 {
+            self.sample_bytes += moved;
+            self.sample_waits = self.sample_waits.saturating_add(1);
+            if self.sample_waits >= Self::SAMPLE_WAITS && self.sample_bytes >= Self::SAMPLE_BYTES {
+                let avg = self.sample_bytes / u64::from(self.sample_waits);
+                if avg <= Self::SMALL_BURST && remaining > Self::PACE_CAP {
+                    if let Some(SockState::Tokio(tok)) = self.sock.take() {
+                        self.sock = Some(SockState::Raw(tok.into_std()?));
+                    }
+                } else {
+                    self.sample_bytes = 0;
+                    self.sample_waits = 0;
+                }
+            }
+        }
+        match self.sock {
+            Some(SockState::Raw(_))
+                if moved > 0 && moved < Self::PACE_CAP && remaining > Self::PACE_CAP =>
+            {
+                Ok(PacedWait::Sleep(Self::PACE))
+            }
+            Some(SockState::Raw(_)) => {
+                if let Some(SockState::Raw(raw)) = self.sock.take() {
+                    self.sock = Some(SockState::Tokio(TcpStream::from_std(raw)?));
+                    self.sample_bytes = 0;
+                    self.sample_waits = 0;
+                    Ok(PacedWait::Retry)
+                } else {
+                    Err(io::Error::new(io::ErrorKind::BrokenPipe, "socket taken"))
+                }
+            }
+            Some(SockState::Tokio(_)) => Ok(PacedWait::Readable),
+            None => Err(io::Error::new(io::ErrorKind::BrokenPipe, "socket taken")),
+        }
+    }
+
+    pub async fn readable(&self) -> io::Result<()> {
+        match self.sock.as_ref() {
+            Some(SockState::Tokio(tok)) => tok.readable().await,
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "readable awaited while deregistered",
+            )),
+        }
+    }
+
+    /// Re-attaches the socket to Tokio if currently deregistered so keep-alive connections can continue.
+    pub fn into_tokio(mut self) -> io::Result<TcpStream> {
+        match self.sock.take() {
+            Some(SockState::Tokio(tok)) => Ok(tok),
+            Some(SockState::Raw(raw)) => TcpStream::from_std(raw),
+            None => Err(io::Error::new(io::ErrorKind::BrokenPipe, "socket taken")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    async fn loopback_pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client, server) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        (client.unwrap(), server.unwrap().0)
+    }
+
+    #[tokio::test]
+    async fn internal_pacing_toggles_cleanly_on_tcp_socket() {
+        let (client, _server) = loopback_pair().await;
+        set_internal_pacing(&client, true).unwrap();
+        set_internal_pacing(&client, false).unwrap();
+    }
+
+    #[tokio::test]
+    async fn paced_sock_enters_pacing_on_small_bursts_and_recovers_on_stall_tail_and_keepalive() {
+        let (mut writer, reader) = loopback_pair().await;
+        let mut paced = PacedSock::new(reader);
+        let mut discard = Vec::with_capacity(64 << 10);
+        let chunk = vec![0xABu8; 4 << 10];
+        let mut remaining = 1u64 << 20;
+
+        // Six steady 4 KiB bursts satisfy SAMPLE_WAITS and SAMPLE_BYTES with avg <= SMALL_BURST.
+        let mut entered = false;
+        for _ in 0..PacedSock::SAMPLE_WAITS {
+            writer.write_all(&chunk).await.unwrap();
+            let mut got = 0usize;
+            while got < chunk.len() {
+                match paced.recv_trunc(&mut discard, chunk.len() - got) {
+                    Ok(n) => {
+                        got += n;
+                        remaining -= n as u64;
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                        paced.readable().await.unwrap();
+                    }
+                    Err(err) => panic!("unexpected recv error: {err}"),
+                }
+            }
+            match paced.on_would_block(remaining).unwrap() {
+                PacedWait::Sleep(wait) => {
+                    assert_eq!(wait, PacedSock::PACE);
+                    entered = true;
+                }
+                PacedWait::Readable => {}
+                PacedWait::Retry => panic!("unexpected retry during initial sampling"),
+            }
+        }
+        assert!(entered, "steady small bursts should enter Raw pacing");
+
+        // Stall (0 bytes moved) immediately re-registers with epoll and asks for a race-free Retry.
+        assert!(matches!(
+            paced.on_would_block(remaining).unwrap(),
+            PacedWait::Retry
+        ));
+        assert!(matches!(
+            paced.on_would_block(remaining).unwrap(),
+            PacedWait::Readable
+        ));
+
+        // Re-enter Raw mode, then verify tail (remaining <= PACE_CAP) drops back to Tokio and keep-alive works.
+        for _ in 0..PacedSock::SAMPLE_WAITS {
+            writer.write_all(&chunk).await.unwrap();
+            let mut got = 0usize;
+            while got < chunk.len() {
+                match paced.recv_trunc(&mut discard, chunk.len() - got) {
+                    Ok(n) => got += n,
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                        paced.readable().await.unwrap();
+                    }
+                    Err(err) => panic!("unexpected recv error: {err}"),
+                }
+            }
+            let _ = paced.on_would_block(remaining).unwrap();
+        }
+        // Tail drain (remaining <= PACE_CAP) must re-register immediately.
+        writer.write_all(&chunk).await.unwrap();
+        loop {
+            match paced.recv_trunc(&mut discard, chunk.len()) {
+                Ok(n) if n > 0 => break,
+                Ok(_) => panic!("unexpected EOF"),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    tokio::task::yield_now().await;
+                }
+                Err(err) => panic!("unexpected recv error: {err}"),
+            }
+        }
+        assert!(matches!(
+            paced.on_would_block(PacedSock::PACE_CAP).unwrap(),
+            PacedWait::Retry
+        ));
+
+        // Keep-alive handoff preserves unread bytes written afterwards.
+        let mut restored = paced.into_tokio().unwrap();
+        writer.write_all(b"NEXT").await.unwrap();
+        let mut tail = [0u8; 4];
+        restored.read_exact(&mut tail).await.unwrap();
+        assert_eq!(&tail, b"NEXT");
     }
 }
