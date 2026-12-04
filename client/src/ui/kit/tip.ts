@@ -135,10 +135,19 @@ function write(bubble: HTMLElement, text: string): void {
   );
 }
 
-/** Without anchor positioning the bubble sits above its word if it fits, else below, inside the viewport. */
+/** Without anchor positioning (or if an anchored bubble still overlaps its trigger), place above or below in JS. */
 function place({ node, bubble }: Open): void {
   const at = node.getBoundingClientRect();
-  if (!anchored()) {
+  const rect = bubble.getBoundingClientRect();
+  const overlaps =
+    rect.width > 0 &&
+    rect.height > 0 &&
+    rect.left < at.right &&
+    rect.right > at.left &&
+    rect.top < at.bottom &&
+    rect.bottom > at.top;
+  if (!anchored() || overlaps) {
+    if (overlaps) bubble.style.setProperty("position-area", "none");
     const { offsetWidth: width, offsetHeight: height } = bubble;
     const above = at.top - height - GAP_PX >= GAP_PX;
     bubble.style.top = `${above ? at.top - height - GAP_PX : at.bottom + GAP_PX}px`;

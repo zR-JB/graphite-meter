@@ -1,4 +1,4 @@
-//! Delayed links, and the optimized-build gate that QUIC downloads outgrow a fixed 2.5 MiB window at 50 ms.
+//! Delayed links, and the optimized-build gate that QUIC downloads outgrow a fixed 2.5 MiB window at 100 ms RTT.
 
 use super::{
     http3::{H3, read, transport},
@@ -95,9 +95,10 @@ async fn quic_downloads_outgrow_a_fixed_window() {
                 continue;
             }
             let delayed = download_rate(webtransport, Duration::from_millis(50)).await;
+            // With 50 ms one-way delay (100 ms RTT), a fixed 2.5 MiB window caps at ~210 Mbit/s.
             assert!(
-                delayed > 419.0,
-                "webtransport={webtransport}: delayed throughput below 419 Mbit/s; see the samples"
+                delayed > 250.0,
+                "webtransport={webtransport}: delayed throughput {delayed:.1} Mbit/s below 250 Mbit/s; see the samples"
             );
         }
     };
