@@ -445,8 +445,8 @@ function overBudget(pages: Attempt[][]) {
             server.buses > 1 && `${server.buses} latency buses`,
             server.quic > server.quicPlan &&
               `${server.quic} QUIC connections held, ${server.quicPlan} planned`,
-            // Larger high-RTT POSTs can finish a short E2E stage in 1-2 POSTs per lane; fail only on a preflight per POST.
-            server.uploads > 1 &&
+            // Upload + bidirectional run up to 12 distinct lane URLs (each cached once); fail only when reuse breaks.
+            server.uploads > 12 &&
               server.uploadPreflights >= server.uploads &&
               `${server.uploadPreflights} preflights for ${server.uploads} upload POSTs`,
           ]
