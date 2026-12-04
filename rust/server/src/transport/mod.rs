@@ -60,7 +60,7 @@ impl Burst {
 
 const FEED_NOTSENT_LOWAT: u32 = 1 << 10;
 /// Unsent bytes past this sit in kernel memory without making an HTTP/1.1 transfer faster.
-const NOTSENT_LOWAT: u32 = 1 << 20;
+const NOTSENT_LOWAT: u32 = 1536 << 10;
 
 /// Caps the bytes a socket keeps unsent, which pile up only once its window is full.
 pub(crate) fn bound_unsent(socket: &TcpStream, bytes: u32) {
@@ -76,7 +76,10 @@ pub(crate) fn quickack(socket: &TcpStream) {
 
 #[cfg(target_os = "linux")]
 pub(crate) mod lowat {
-    pub(crate) use graphite_meter_net::lowat::{BulkRead, READ_LOWAT_MIN as UPLOAD_READ_MIN};
+    pub(crate) use graphite_meter_net::lowat::{
+        BulkRead, PacedSendSock, PacedSock, PacedWait, READ_LOWAT_MIN as UPLOAD_READ_MIN,
+        SendOutcome, tcp_path_info,
+    };
 }
 
 /// A feed's stream: on a plain socket each write is a record the kernel never appends to, so the unsent bound holds.

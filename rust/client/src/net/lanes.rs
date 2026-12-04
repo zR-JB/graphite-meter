@@ -832,7 +832,7 @@ fn parse_content_length_headers(headers: &http::HeaderMap) -> Result<Option<u64>
     Ok(parsed)
 }
 
-/// Zero-copy plain HTTP/1.1 download using `MSG_TRUNC` and adaptive `SO_RCVLOWAT`; returns `Ok(false)` to fall back.
+/// Zero-copy plain HTTP/1.1 download using `MSG_TRUNC` and paced bulk reads; returns `Ok(false)` to fall back.
 #[cfg(target_os = "linux")]
 async fn direct_download(
     mut socket: tokio::net::TcpStream,
@@ -842,12 +842,12 @@ async fn direct_download(
     tally: &Tally,
     disable_direct: &AtomicBool,
 ) -> Result<bool, Fault> {
-    use graphite_meter_net::lowat::{BulkRead, READ_LOWAT_MIN};
+    use graphite_meter_net::lowat::{PacedSock, PacedWait};
     use http::header;
-    use rustix::net::{RecvFlags, recv};
-    use tokio::io::{AsyncWriteExt, Interest};
+    use tokio::io::AsyncWriteExt;
 
     const YIELD_BYTES: u64 = 4 << 20;
+    const RECORD_BATCH: u64 = 64 << 10;
 
     let head = client.head(request)?;
     let wire = format_h1_request(&head, None);
@@ -899,38 +899,30 @@ async fn direct_download(
     let mut remaining = total - initial;
     // Linux `MSG_TRUNC` never writes to this buffer; uninitialized capacity touches zero physical pages.
     let mut discard: Vec<u8> = Vec::with_capacity(256 << 10);
-    let mut bulk_read = if remaining > READ_LOWAT_MIN {
-        BulkRead::sample()
-    } else {
-        BulkRead::Ordinary
-    };
+    let mut paced = PacedSock::new(socket);
+    let mut unrecorded: u64 = 0;
     let mut since_yield: u64 = 0;
-    let mut wait_sleep = std::pin::pin!(tokio::time::sleep(BulkRead::WAIT));
+    let mut pace_sleep = std::pin::pin!(tokio::time::sleep(PacedSock::PACE));
     while remaining > 0 {
-        if bulk_read.is_batched() && remaining <= bulk_read.lowat() {
-            let _ = bulk_read.finish(&socket);
-        }
         let cap = remaining.min(discard.capacity() as u64) as usize;
-        let read = socket.try_io(Interest::READABLE, || {
-            let (_, len) = recv(
-                &socket,
-                &mut discard.spare_capacity_mut()[..cap],
-                RecvFlags::TRUNC,
-            )?;
-            Ok(len)
-        });
-        match read {
+        match paced.recv_trunc(&mut discard, cap) {
             Ok(0) => {
-                let _ = bulk_read.finish(&socket);
+                if unrecorded > 0 {
+                    tally.bytes.fetch_add(unrecorded, Ordering::Relaxed);
+                }
                 return Err(Fault::Lost);
             }
             Ok(n) => {
-                let n = n.min(cap);
-                tally.bytes.fetch_add(n as u64, Ordering::Relaxed);
+                let n = n.min(cap) as u64;
                 lane.moved = true;
-                remaining -= n as u64;
-                bulk_read.on_read(n);
-                since_yield += n as u64;
+                remaining -= n;
+                unrecorded += n;
+                if unrecorded >= RECORD_BATCH {
+                    tally
+                        .bytes
+                        .fetch_add(std::mem::take(&mut unrecorded), Ordering::Relaxed);
+                }
+                since_yield += n;
                 if since_yield >= YIELD_BYTES {
                     since_yield = 0;
                     tokio::task::yield_now().await;
@@ -938,35 +930,38 @@ async fn direct_download(
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 since_yield = 0;
-                if !bulk_read.is_batched() {
-                    bulk_read.on_would_block(&socket, remaining);
+                if unrecorded > 0 {
+                    tally
+                        .bytes
+                        .fetch_add(std::mem::take(&mut unrecorded), Ordering::Relaxed);
                 }
-                if bulk_read.is_batched() {
-                    wait_sleep
-                        .as_mut()
-                        .reset(tokio::time::Instant::now() + BulkRead::WAIT);
-                    tokio::select! {
-                        biased;
-                        ready = socket.readable() => {
-                            if ready.is_err() {
-                                let _ = bulk_read.finish(&socket);
-                                return Err(Fault::Lost);
-                            }
-                        }
-                        () = &mut wait_sleep => bulk_read.reset_after_timeout(&socket),
+                match paced.on_would_block(remaining) {
+                    Ok(PacedWait::Sleep(wait)) => {
+                        pace_sleep
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + wait);
+                        (&mut pace_sleep).await;
                     }
-                } else if socket.readable().await.is_err() {
-                    let _ = bulk_read.finish(&socket);
-                    return Err(Fault::Lost);
+                    Ok(PacedWait::Retry) => continue,
+                    Ok(PacedWait::Readable) => {
+                        if paced.readable().await.is_err() {
+                            return Err(Fault::Lost);
+                        }
+                    }
+                    Err(_) => return Err(Fault::Lost),
                 }
             }
             Err(_) => {
-                let _ = bulk_read.finish(&socket);
+                if unrecorded > 0 {
+                    tally.bytes.fetch_add(unrecorded, Ordering::Relaxed);
+                }
                 return Err(Fault::Lost);
             }
         }
     }
-    let _ = bulk_read.finish(&socket);
+    if unrecorded > 0 {
+        tally.bytes.fetch_add(unrecorded, Ordering::Relaxed);
+    }
     Ok(true)
 }
 

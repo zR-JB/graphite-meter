@@ -1,7 +1,9 @@
 //! HTTP/1.1 through hyper: an IO wrapper closing when exchange, reply or lane calls for it; WebSocket hand-off.
 
 #[cfg(target_os = "linux")]
-use super::lowat::{BulkRead, UPLOAD_READ_MIN};
+use super::lowat::{
+    BulkRead, PacedSendSock, PacedSock, PacedWait, SendOutcome, UPLOAD_READ_MIN, tcp_path_info,
+};
 use super::{
     Burst, Feed, Rehome,
     body::{Aborted, Body, ReplyBound},
@@ -481,18 +483,18 @@ fn is_fast_prefix(buf: &[u8]) -> bool {
 
 #[cfg(target_os = "linux")]
 impl Http1 {
-    /// Zero-copy plain HTTP/1.1 upload fast-path (`MSG_TRUNC` + adaptive `SO_RCVLOWAT`); every other request hands off to hyper.
+    /// Zero-copy plain HTTP/1.1 fast-path (`sendfile` downloads + `MSG_TRUNC` paced uploads); every other request hands off to hyper.
     async fn serve_plain(&self, mut socket: TcpStream, connection: Connection, start: Instant) {
         use graphite_meter_proto::lane::LaneEnding;
         use http::header;
-        use rustix::net::{RecvFlags, recv};
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt, Interest},
             time::timeout,
         };
 
         const MAX_PEEK: usize = 8 << 10;
-        const YIELD_BYTES: u64 = 4 << 20;
+        const YIELD_BYTES: u64 = 1 << 20;
+        const UL_RECORD_BATCH: usize = 64 << 10;
 
         let shutdown = self.app.shutdown().child_token();
         let mut buf: Vec<u8> = Vec::new();
@@ -637,8 +639,17 @@ impl Http1 {
                     } else {
                         buf.clear();
                     }
-                    super::bound_unsent(&socket, u32::MAX);
-                    let _ = rustix::net::sockopt::set_tcp_cork(&socket, true);
+                    // On shaped WAN links (min_rtt >= 4 ms), uncap TCP_NOTSENT_LOWAT like nginx
+                    // so the kernel send buffer batches full refills instead of waking early,
+                    // and let PacedSendSock deregister clean high-BDP lanes from epoll with
+                    // deferred internal pacing (never enabled on lossy or low-cwnd paths).
+                    // Local/unshaped links (< 4 ms) keep NOTSENT_LOWAT = 1.5 MiB for tiny RAM.
+                    const WAN_MIN_RTT_US: u32 = 4_000;
+                    let wan =
+                        tcp_path_info(&socket).is_ok_and(|info| info.min_rtt_us >= WAN_MIN_RTT_US);
+                    if wan {
+                        super::bound_unsent(&socket, u32::MAX);
+                    }
                     let head_wire = encode_h1_head(&download.response, close);
                     let mut head_sent = 0usize;
                     let mut ended = pin!(download.lane.ended());
@@ -671,25 +682,25 @@ impl Http1 {
                     }
                     let fd = download.sendfile.fd();
                     let block_len = download.sendfile.len() as u64;
+                    let tile_len = crate::engine::download::BLOCK_BYTES as u64;
+                    let yield_limit = if wan { 4 << 20 } else { YIELD_BYTES };
                     let mut remaining = download.bytes;
                     let mut offset: u64 = 0;
                     let mut since_yield: u64 = 0;
+                    let mut paced = PacedSendSock::new(socket, wan);
+                    let mut pace_sleep = pin!(tokio::time::sleep(PacedSendSock::MIN_PACE));
                     while remaining > 0 {
                         let len = (block_len - offset).min(remaining) as usize;
-                        let sent = socket.try_io(Interest::WRITABLE, || {
-                            let mut pos = offset;
-                            Ok(rustix::fs::sendfile(&socket, fd, Some(&mut pos), len)?)
-                        });
-                        match sent {
-                            Ok(0) => return,
-                            Ok(n) => {
+                        match paced.sendfile(fd, offset, len, remaining) {
+                            Ok(SendOutcome::Closed) => return,
+                            Ok(SendOutcome::Wrote(n)) => {
                                 remaining -= n as u64;
-                                offset = (offset + n as u64) % block_len;
+                                offset = (offset + n as u64) % tile_len;
                                 if let Some(transfer) = &download.transfer {
                                     transfer.record(n);
                                 }
                                 since_yield += n as u64;
-                                if since_yield >= YIELD_BYTES {
+                                if since_yield >= yield_limit {
                                     since_yield = 0;
                                     download.lane.moved();
                                     if download.lane.due().is_some() {
@@ -698,7 +709,40 @@ impl Http1 {
                                     tokio::task::yield_now().await;
                                 }
                             }
-                            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                            Ok(SendOutcome::WroteAndSleep { bytes: n, wait }) => {
+                                remaining -= n as u64;
+                                offset = (offset + n as u64) % tile_len;
+                                if let Some(transfer) = &download.transfer {
+                                    transfer.record(n);
+                                }
+                                since_yield = 0;
+                                download.lane.moved();
+                                if download.lane.due().is_some() {
+                                    return;
+                                }
+                                pace_sleep.as_mut().reset(Instant::now() + wait);
+                                tokio::select! {
+                                    biased;
+                                    _ = &mut ended => return,
+                                    () = &mut pace_sleep => {}
+                                }
+                            }
+                            Ok(SendOutcome::Sleep(wait)) => {
+                                if since_yield > 0 {
+                                    download.lane.moved();
+                                    since_yield = 0;
+                                }
+                                if download.lane.due().is_some() {
+                                    return;
+                                }
+                                pace_sleep.as_mut().reset(Instant::now() + wait);
+                                tokio::select! {
+                                    biased;
+                                    _ = &mut ended => return,
+                                    () = &mut pace_sleep => {}
+                                }
+                            }
+                            Ok(SendOutcome::Writable) => {
                                 if since_yield > 0 {
                                     download.lane.moved();
                                     since_yield = 0;
@@ -709,7 +753,7 @@ impl Http1 {
                                 let ready = tokio::select! {
                                     biased;
                                     _ = &mut ended => return,
-                                    res = socket.writable() => res,
+                                    res = paced.writable() => res,
                                 };
                                 if ready.is_err() {
                                     return;
@@ -718,8 +762,13 @@ impl Http1 {
                             Err(_) => return,
                         }
                     }
-                    let _ = rustix::net::sockopt::set_tcp_cork(&socket, false);
-                    super::bound_unsent(&socket, super::NOTSENT_LOWAT);
+                    let Ok(next_socket) = paced.into_tokio() else {
+                        return;
+                    };
+                    socket = next_socket;
+                    if wan && !close {
+                        super::bound_unsent(&socket, super::NOTSENT_LOWAT);
+                    }
                     let _ = download.lane.finish();
                     if close {
                         return;
@@ -768,40 +817,36 @@ impl Http1 {
                     if discard.capacity() < (256 << 10) {
                         discard = Vec::with_capacity(256 << 10);
                     }
-                    let mut bulk_read = if remaining > UPLOAD_READ_MIN {
-                        BulkRead::sample()
-                    } else {
-                        BulkRead::Ordinary
-                    };
+                    let mut paced = PacedSock::new(socket);
+                    let mut unrecorded: usize = 0;
                     let mut since_yield: u64 = 0;
                     let ending = {
                         let mut ended = pin!(upload.lane.ended());
-                        let mut wait_sleep = pin!(tokio::time::sleep(BulkRead::WAIT));
+                        let mut pace_sleep = pin!(tokio::time::sleep(PacedSock::PACE));
                         loop {
                             if remaining == 0 {
+                                if unrecorded > 0 {
+                                    upload.sink.record(unrecorded);
+                                }
                                 break Some(upload.lane.finish());
                             }
-                            if bulk_read.is_batched() && remaining <= bulk_read.lowat() {
-                                let _ = bulk_read.finish(&socket);
-                            }
                             let cap = remaining.min(discard.capacity() as u64) as usize;
-                            let read = socket.try_io(Interest::READABLE, || {
-                                let (_, len) = recv(
-                                    &socket,
-                                    &mut discard.spare_capacity_mut()[..cap],
-                                    RecvFlags::TRUNC,
-                                )?;
-                                Ok(len)
-                            });
-                            match read {
-                                Ok(0) => break None,
+                            match paced.recv_trunc(&mut discard, cap) {
+                                Ok(0) => {
+                                    if unrecorded > 0 {
+                                        upload.sink.record(unrecorded);
+                                    }
+                                    break None;
+                                }
                                 Ok(n) => {
                                     let n = n.min(cap);
-                                    upload.sink.record(n);
                                     remaining -= n as u64;
-                                    bulk_read.on_read(n);
-                                    if let Some(ending) = upload.lane.due() {
-                                        break Some(ending);
+                                    unrecorded += n;
+                                    if unrecorded >= UL_RECORD_BATCH {
+                                        upload.sink.record(std::mem::take(&mut unrecorded));
+                                        if let Some(ending) = upload.lane.due() {
+                                            break Some(ending);
+                                        }
                                     }
                                     since_yield += n as u64;
                                     if since_yield >= YIELD_BYTES {
@@ -811,37 +856,48 @@ impl Http1 {
                                 }
                                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                                     since_yield = 0;
-                                    if !bulk_read.is_batched() {
-                                        bulk_read.on_would_block(&socket, remaining);
+                                    if unrecorded > 0 {
+                                        upload.sink.record(std::mem::take(&mut unrecorded));
                                     }
-                                    if bulk_read.is_batched() {
-                                        wait_sleep.as_mut().reset(Instant::now() + BulkRead::WAIT);
-                                        tokio::select! {
-                                            biased;
-                                            ending = &mut ended => break Some(ending),
-                                            ready = socket.readable() => {
-                                                if ready.is_err() {
-                                                    break None;
-                                                }
+                                    if let Some(ending) = upload.lane.due() {
+                                        break Some(ending);
+                                    }
+                                    match paced.on_would_block(remaining) {
+                                        Ok(PacedWait::Sleep(wait)) => {
+                                            pace_sleep.as_mut().reset(Instant::now() + wait);
+                                            tokio::select! {
+                                                biased;
+                                                ending = &mut ended => break Some(ending),
+                                                () = &mut pace_sleep => {}
                                             }
-                                            () = &mut wait_sleep => bulk_read.reset_after_timeout(&socket),
                                         }
-                                    } else {
-                                        let waited = tokio::select! {
-                                            biased;
-                                            ending = &mut ended => break Some(ending),
-                                            ready = socket.readable() => ready,
-                                        };
-                                        if waited.is_err() {
-                                            break None;
+                                        Ok(PacedWait::Retry) => continue,
+                                        Ok(PacedWait::Readable) => {
+                                            let waited = tokio::select! {
+                                                biased;
+                                                ending = &mut ended => break Some(ending),
+                                                ready = paced.readable() => ready,
+                                            };
+                                            if waited.is_err() {
+                                                break None;
+                                            }
                                         }
+                                        Err(_) => break None,
                                     }
                                 }
-                                Err(_) => break None,
+                                Err(_) => {
+                                    if unrecorded > 0 {
+                                        upload.sink.record(unrecorded);
+                                    }
+                                    break None;
+                                }
                             }
                         }
                     };
-                    let _ = bulk_read.finish(&socket);
+                    let Ok(next_socket) = paced.into_tokio() else {
+                        return;
+                    };
+                    socket = next_socket;
 
                     let Some(answer) = self.app.finish_fast_upload(upload, &connection, ending)
                     else {
