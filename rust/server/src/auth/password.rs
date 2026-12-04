@@ -3,6 +3,7 @@
 use super::rate::{Attempts, Ceiling};
 use crate::peer::ClientKeys;
 use argon2::{Algorithm, Argon2, Params, Version};
+use aws_lc_rs::hmac;
 use base64::{
     Engine as _, alphabet,
     engine::{
@@ -10,7 +11,6 @@ use base64::{
         general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
     },
 };
-use ring::hmac;
 use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},

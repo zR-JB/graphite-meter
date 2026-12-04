@@ -1,5 +1,9 @@
 //! A fake OIDC provider over TLS for the sign-in tests, whose apps trust it through `SSL_CERT_FILE`.
 
+use aws_lc_rs::{
+    rand::SystemRandom,
+    signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair},
+};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64},
@@ -12,10 +16,6 @@ use http::{Request, Response, header};
 use http_body_util::{BodyExt, Full};
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
-use ring::{
-    rand::SystemRandom,
-    signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair},
-};
 use rustls::pki_types::{PrivateKeyDer, pem::PemObject};
 use serde_json::{Value, json};
 use std::{
@@ -286,10 +286,10 @@ impl Shared {
         );
         let alg = header["alg"].as_str().unwrap_or_default();
         let hash = match alg {
-            "EdDSA" => &ring::digest::SHA512,
-            _ => &ring::digest::SHA256,
+            "EdDSA" => &aws_lc_rs::digest::SHA512,
+            _ => &aws_lc_rs::digest::SHA256,
         };
-        let digest = ring::digest::digest(hash, b"access");
+        let digest = aws_lc_rs::digest::digest(hash, b"access");
         let at_hash = B64.encode(&digest.as_ref()[..digest.as_ref().len() / 2]);
         let claims = json!({"iss": self.issuer, "aud": CLIENT_ID, "sub": "operator", "iat": now, "exp": now + 300,
             "nonce": nonce, "at_hash": at_hash});
@@ -342,7 +342,7 @@ impl Signers {
         };
         let ec = |curve| {
             let pkcs8 = EcdsaKeyPair::generate_pkcs8(curve, &random).unwrap();
-            EcdsaKeyPair::from_pkcs8(curve, pkcs8.as_ref(), &random).unwrap()
+            EcdsaKeyPair::from_pkcs8(curve, pkcs8.as_ref()).unwrap()
         };
         let ed =
             Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&random).unwrap().as_ref())
@@ -357,7 +357,9 @@ impl Signers {
     }
 
     fn jwks(&self, padded: bool) -> Value {
-        let public: signature::RsaPublicKeyComponents<Vec<u8>> = self.rsa.public().into();
+        let public = self.rsa.public_key();
+        let modulus = public.modulus().big_endian_without_leading_zero();
+        let exponent = public.exponent().big_endian_without_leading_zero();
         let point = |key: &EcdsaKeyPair, crv, kid| {
             let point = key.public_key().as_ref();
             let half = (point.len() - 1) / 2;
@@ -366,7 +368,7 @@ impl Signers {
         };
         let ed = B64.encode(self.ed.public_key().as_ref());
         let mut keys = json!({"keys": [
-            {"kty": "RSA", "kid": "rsa", "use": "sig", "n": B64.encode([&[0], &public.n[..]].concat()), "e": B64.encode(&public.e)},
+            {"kty": "RSA", "kid": "rsa", "use": "sig", "n": B64.encode([&[0], modulus].concat()), "e": B64.encode(exponent)},
             point(&self.p256, "P-256", "p256"),
             {"kty": "OKP", "crv": "Ed25519", "kid": "ed", "x": ed},
             {"kty": "EC", "crv": "P-256", "kid": "encrypting", "use": "enc", "x": "AA", "y": "AA"},
@@ -393,7 +395,7 @@ impl Signers {
             B64.encode(claims.to_string())
         );
         let rsa = |padding: &'static dyn signature::RsaEncoding| {
-            let mut signature = vec![0; self.rsa.public().modulus_len()];
+            let mut signature = vec![0; self.rsa.public_modulus_len()];
             self.rsa
                 .sign(padding, &self.random, message.as_bytes(), &mut signature)
                 .unwrap();
@@ -415,8 +417,11 @@ impl Signers {
             ("ES256", _) => ec(&self.p256),
             ("EdDSA", _) => self.ed.sign(message.as_bytes()).as_ref().to_vec(),
             ("HS256", _) => {
-                let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, SECRET.as_bytes());
-                ring::hmac::sign(&key, message.as_bytes()).as_ref().to_vec()
+                let key =
+                    aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, SECRET.as_bytes());
+                aws_lc_rs::hmac::sign(&key, message.as_bytes())
+                    .as_ref()
+                    .to_vec()
             }
             _ => Vec::new(),
         };

@@ -46,7 +46,7 @@ pub struct Certificates {
     handshake: AtomicUsize,
 }
 
-/// A QUIC handshake's hold for a C-byte, N-certificate chain: five flights of C + 5N + 609 bytes, a copy of C + 48N.
+/// A QUIC handshake's hold for a C-byte, N-certificate chain: five flights of C + 5N + 1697 bytes (including X25519MLKEM768 key share), a copy of C + 48N.
 fn handshake_bytes(chain: &[CertificateDer<'_>]) -> usize {
     let (bytes, count) = (
         chain
@@ -55,7 +55,7 @@ fn handshake_bytes(chain: &[CertificateDer<'_>]) -> usize {
             .sum::<usize>(),
         chain.len(),
     );
-    5 * (bytes + 5 * count + 609) + bytes + 48 * count
+    5 * (bytes + 5 * count + 1697) + bytes + 48 * count
 }
 
 impl fmt::Debug for Certificates {
@@ -141,7 +141,7 @@ impl Certificates {
     pub fn server_config(self: &Arc<Self>, alpn: &[u8]) -> ServerConfig {
         let mut config = ServerConfig::builder_with_provider(graphite_meter_net::provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
-            .expect("ring supports TLS 1.3")
+            .expect("aws-lc-rs supports TLS 1.3")
             .with_no_client_auth()
             .with_cert_resolver(self.clone());
         config.alpn_protocols = vec![alpn.to_vec()];

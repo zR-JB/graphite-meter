@@ -28,6 +28,13 @@ fn handshake(
         transfer(&mut client, &mut server)?;
         transfer(&mut server, &mut client)?;
     }
+    assert_eq!(
+        client
+            .negotiated_key_exchange_group()
+            .map(rustls::crypto::SupportedKxGroup::name),
+        Some(rustls::NamedGroup::X25519MLKEM768),
+        "client TLS 1.3 handshake must negotiate post-quantum hybrid X25519MLKEM768"
+    );
     Ok(client
         .negotiated_cipher_suite()
         .expect("a finished handshake")

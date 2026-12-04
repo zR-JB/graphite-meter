@@ -7,9 +7,9 @@ use crate::{
     lock,
     peer::{ClientKey, ClientKeys},
 };
+use aws_lc_rs::hmac;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use graphite_meter_proto::{refusal::Refusal, upload::Counters};
-use ring::hmac;
 use std::{
     collections::HashMap,
     fmt,
