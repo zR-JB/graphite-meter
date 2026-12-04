@@ -1,7 +1,9 @@
 //! HTTP/1.1 through hyper: an IO wrapper closing when exchange, reply or lane calls for it; WebSocket hand-off.
 
 #[cfg(target_os = "linux")]
-use super::lowat::{BulkRead, UPLOAD_READ_MIN};
+use super::lowat::{
+    BulkRead, PacedSock, PacedWait, UPLOAD_READ_MIN, set_internal_pacing, tcp_path_info,
+};
 use super::{
     Burst, Feed, Rehome,
     body::{Aborted, Body, ReplyBound},
@@ -481,18 +483,18 @@ fn is_fast_prefix(buf: &[u8]) -> bool {
 
 #[cfg(target_os = "linux")]
 impl Http1 {
-    /// Zero-copy plain HTTP/1.1 upload fast-path (`MSG_TRUNC` + adaptive `SO_RCVLOWAT`); every other request hands off to hyper.
+    /// Zero-copy plain HTTP/1.1 fast-path (`sendfile` downloads + `MSG_TRUNC` paced uploads); every other request hands off to hyper.
     async fn serve_plain(&self, mut socket: TcpStream, connection: Connection, start: Instant) {
         use graphite_meter_proto::lane::LaneEnding;
         use http::header;
-        use rustix::net::{RecvFlags, recv};
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt, Interest},
             time::timeout,
         };
 
         const MAX_PEEK: usize = 8 << 10;
-        const YIELD_BYTES: u64 = 4 << 20;
+        const YIELD_BYTES: u64 = 1 << 20;
+        const UL_RECORD_BATCH: usize = 64 << 10;
 
         let shutdown = self.app.shutdown().child_token();
         let mut buf: Vec<u8> = Vec::new();
@@ -637,8 +639,21 @@ impl Http1 {
                     } else {
                         buf.clear();
                     }
-                    super::bound_unsent(&socket, u32::MAX);
-                    let _ = rustix::net::sockopt::set_tcp_cork(&socket, true);
+                    // Gate internal pacing on paths with >= 4 ms min_rtt (immune to local/unshaped
+                    // CPU-scheduling RTT spikes and loopback proxies) and no prior retransmissions.
+                    // Header coalescing already uses MSG_MORE; avoid TCP_CORK so lossy links never
+                    // stall partial segments.
+                    const PACE_MIN_RTT_US: u32 = 4_000;
+                    const LOSS_CHECK_INTERVAL: std::time::Duration =
+                        std::time::Duration::from_millis(200);
+                    const LOSS_RETRANS_MIN: u32 = 2;
+                    const LOSS_CWND_MAX: u32 = 100;
+                    let mut pacing_active = tcp_path_info(&socket).is_ok_and(|info| {
+                        info.min_rtt_us >= PACE_MIN_RTT_US && info.total_retrans < LOSS_RETRANS_MIN
+                    });
+                    if pacing_active {
+                        let _ = set_internal_pacing(&socket, true);
+                    }
                     let head_wire = encode_h1_head(&download.response, close);
                     let mut head_sent = 0usize;
                     let mut ended = pin!(download.lane.ended());
@@ -674,6 +689,7 @@ impl Http1 {
                     let mut remaining = download.bytes;
                     let mut offset: u64 = 0;
                     let mut since_yield: u64 = 0;
+                    let mut last_loss_check = Instant::now();
                     while remaining > 0 {
                         let len = (block_len - offset).min(remaining) as usize;
                         let sent = socket.try_io(Interest::WRITABLE, || {
@@ -695,6 +711,20 @@ impl Http1 {
                                     if download.lane.due().is_some() {
                                         return;
                                     }
+                                    if pacing_active
+                                        && last_loss_check.elapsed() >= LOSS_CHECK_INTERVAL
+                                    {
+                                        last_loss_check = Instant::now();
+                                        if let Ok(info) = tcp_path_info(&socket)
+                                            && info.total_retrans >= LOSS_RETRANS_MIN
+                                            && (info.snd_cwnd <= LOSS_CWND_MAX
+                                                || u64::from(info.total_retrans) * 1_000
+                                                    >= u64::from(info.segs_out))
+                                        {
+                                            let _ = set_internal_pacing(&socket, false);
+                                            pacing_active = false;
+                                        }
+                                    }
                                     tokio::task::yield_now().await;
                                 }
                             }
@@ -705,6 +735,21 @@ impl Http1 {
                                 }
                                 if download.lane.due().is_some() {
                                     return;
+                                }
+                                // Under packet loss (0.1%+ or small cwnd), internal pacing delays
+                                // loss recovery; drop back to unpaced transmission.
+                                if pacing_active && last_loss_check.elapsed() >= LOSS_CHECK_INTERVAL
+                                {
+                                    last_loss_check = Instant::now();
+                                    if let Ok(info) = tcp_path_info(&socket)
+                                        && info.total_retrans >= LOSS_RETRANS_MIN
+                                        && (info.snd_cwnd <= LOSS_CWND_MAX
+                                            || u64::from(info.total_retrans) * 1_000
+                                                >= u64::from(info.segs_out))
+                                    {
+                                        let _ = set_internal_pacing(&socket, false);
+                                        pacing_active = false;
+                                    }
                                 }
                                 let ready = tokio::select! {
                                     biased;
@@ -718,8 +763,9 @@ impl Http1 {
                             Err(_) => return,
                         }
                     }
-                    let _ = rustix::net::sockopt::set_tcp_cork(&socket, false);
-                    super::bound_unsent(&socket, super::NOTSENT_LOWAT);
+                    if pacing_active {
+                        let _ = set_internal_pacing(&socket, false);
+                    }
                     let _ = download.lane.finish();
                     if close {
                         return;
@@ -768,40 +814,36 @@ impl Http1 {
                     if discard.capacity() < (256 << 10) {
                         discard = Vec::with_capacity(256 << 10);
                     }
-                    let mut bulk_read = if remaining > UPLOAD_READ_MIN {
-                        BulkRead::sample()
-                    } else {
-                        BulkRead::Ordinary
-                    };
+                    let mut paced = PacedSock::new(socket);
+                    let mut unrecorded: usize = 0;
                     let mut since_yield: u64 = 0;
                     let ending = {
                         let mut ended = pin!(upload.lane.ended());
-                        let mut wait_sleep = pin!(tokio::time::sleep(BulkRead::WAIT));
+                        let mut pace_sleep = pin!(tokio::time::sleep(PacedSock::PACE));
                         loop {
                             if remaining == 0 {
+                                if unrecorded > 0 {
+                                    upload.sink.record(unrecorded);
+                                }
                                 break Some(upload.lane.finish());
                             }
-                            if bulk_read.is_batched() && remaining <= bulk_read.lowat() {
-                                let _ = bulk_read.finish(&socket);
-                            }
                             let cap = remaining.min(discard.capacity() as u64) as usize;
-                            let read = socket.try_io(Interest::READABLE, || {
-                                let (_, len) = recv(
-                                    &socket,
-                                    &mut discard.spare_capacity_mut()[..cap],
-                                    RecvFlags::TRUNC,
-                                )?;
-                                Ok(len)
-                            });
-                            match read {
-                                Ok(0) => break None,
+                            match paced.recv_trunc(&mut discard, cap) {
+                                Ok(0) => {
+                                    if unrecorded > 0 {
+                                        upload.sink.record(unrecorded);
+                                    }
+                                    break None;
+                                }
                                 Ok(n) => {
                                     let n = n.min(cap);
-                                    upload.sink.record(n);
                                     remaining -= n as u64;
-                                    bulk_read.on_read(n);
-                                    if let Some(ending) = upload.lane.due() {
-                                        break Some(ending);
+                                    unrecorded += n;
+                                    if unrecorded >= UL_RECORD_BATCH {
+                                        upload.sink.record(std::mem::take(&mut unrecorded));
+                                        if let Some(ending) = upload.lane.due() {
+                                            break Some(ending);
+                                        }
                                     }
                                     since_yield += n as u64;
                                     if since_yield >= YIELD_BYTES {
@@ -811,37 +853,48 @@ impl Http1 {
                                 }
                                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                                     since_yield = 0;
-                                    if !bulk_read.is_batched() {
-                                        bulk_read.on_would_block(&socket, remaining);
+                                    if unrecorded > 0 {
+                                        upload.sink.record(std::mem::take(&mut unrecorded));
                                     }
-                                    if bulk_read.is_batched() {
-                                        wait_sleep.as_mut().reset(Instant::now() + BulkRead::WAIT);
-                                        tokio::select! {
-                                            biased;
-                                            ending = &mut ended => break Some(ending),
-                                            ready = socket.readable() => {
-                                                if ready.is_err() {
-                                                    break None;
-                                                }
+                                    if let Some(ending) = upload.lane.due() {
+                                        break Some(ending);
+                                    }
+                                    match paced.on_would_block(remaining) {
+                                        Ok(PacedWait::Sleep(wait)) => {
+                                            pace_sleep.as_mut().reset(Instant::now() + wait);
+                                            tokio::select! {
+                                                biased;
+                                                ending = &mut ended => break Some(ending),
+                                                () = &mut pace_sleep => {}
                                             }
-                                            () = &mut wait_sleep => bulk_read.reset_after_timeout(&socket),
                                         }
-                                    } else {
-                                        let waited = tokio::select! {
-                                            biased;
-                                            ending = &mut ended => break Some(ending),
-                                            ready = socket.readable() => ready,
-                                        };
-                                        if waited.is_err() {
-                                            break None;
+                                        Ok(PacedWait::Retry) => continue,
+                                        Ok(PacedWait::Readable) => {
+                                            let waited = tokio::select! {
+                                                biased;
+                                                ending = &mut ended => break Some(ending),
+                                                ready = paced.readable() => ready,
+                                            };
+                                            if waited.is_err() {
+                                                break None;
+                                            }
                                         }
+                                        Err(_) => break None,
                                     }
                                 }
-                                Err(_) => break None,
+                                Err(_) => {
+                                    if unrecorded > 0 {
+                                        upload.sink.record(unrecorded);
+                                    }
+                                    break None;
+                                }
                             }
                         }
                     };
-                    let _ = bulk_read.finish(&socket);
+                    let Ok(next_socket) = paced.into_tokio() else {
+                        return;
+                    };
+                    socket = next_socket;
 
                     let Some(answer) = self.app.finish_fast_upload(upload, &connection, ending)
                     else {

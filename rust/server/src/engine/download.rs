@@ -3,9 +3,9 @@
 use super::{Meter, Transfer};
 use crate::limits::{Budget, Lease};
 use bytes::Bytes;
-#[cfg(target_os = "linux")]
-use std::os::fd::OwnedFd;
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::{os::fd::OwnedFd, sync::OnceLock};
 use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
@@ -74,7 +74,7 @@ fn create_memfd(bytes: &[u8]) -> Option<(Arc<OwnedFd>, usize)> {
 pub struct Block {
     bytes: Bytes,
     #[cfg(target_os = "linux")]
-    sendfile: Option<Sendfile>,
+    sendfile: OnceLock<Option<Sendfile>>,
     meter: Meter,
     _lease: Lease,
 }
@@ -88,18 +88,10 @@ impl Block {
         let mut bytes = vec![0; BLOCK_BYTES];
         getrandom::fill(&mut bytes).map_err(|error| format!("download block: {error}"))?;
         let bytes: Bytes = bytes.into();
-        #[cfg(target_os = "linux")]
-        let sendfile = create_memfd(&bytes).map(|(file, file_len)| Sendfile {
-            _backing: bytes.clone(),
-            start: bytes.as_ptr() as usize,
-            block_len: bytes.len(),
-            file_len,
-            file,
-        });
         Ok(Self {
             bytes,
             #[cfg(target_os = "linux")]
-            sendfile,
+            sendfile: OnceLock::new(),
             meter,
             _lease: lease,
         })
@@ -107,7 +99,17 @@ impl Block {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn sendfile(&self) -> Option<Sendfile> {
-        self.sendfile.clone()
+        self.sendfile
+            .get_or_init(|| {
+                create_memfd(&self.bytes).map(|(file, file_len)| Sendfile {
+                    _backing: self.bytes.clone(),
+                    start: self.bytes.as_ptr() as usize,
+                    block_len: self.bytes.len(),
+                    file_len,
+                    file,
+                })
+            })
+            .clone()
     }
 
     /// Opens a source of `bytes` payload bytes, one running transfer of the meter while any of its clones lives.
