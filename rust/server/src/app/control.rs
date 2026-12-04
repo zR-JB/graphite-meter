@@ -144,7 +144,7 @@ impl App {
             }
             return response::empty(StatusCode::NO_CONTENT);
         }
-        let token = admission::presented(&request);
+        let token = admission::presented(&request, Some(graphite_meter_proto::route::Route::Lease));
         let origin = request.headers().get(header::ORIGIN).cloned();
         let body = crate::auth::body(request.into_body()).await;
         let Some(asked) = body.and_then(|body| LeaseRequest::decode(&body).ok()) else {

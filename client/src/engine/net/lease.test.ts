@@ -165,3 +165,10 @@ test("a lease cut below the ask, or a hold cut off on its way, is lowered again,
     ["DELETE", "gml_t", undefined],
   ]);
 });
+
+test("lease.socket validates destination origin before attaching a lease", async () => {
+  const { lease } = leased(granted);
+  await lease.renew();
+  expect(lease.socket("wss://peer.example/ws/ping")).toBe("wss://peer.example/ws/ping?lease=gml_t");
+  expect(() => lease.socket("wss://evil.example/ws/ping")).toThrow();
+});

@@ -334,3 +334,127 @@ async fn password_logins_fund_windows_past_one_client_s_share() {
         "without auth a client keeps its share"
     );
 }
+
+#[tokio::test]
+async fn confidentiality_hardening_for_fonts_cache_grants_leases_and_revocation() {
+    use graphite_meter_legal::Notices;
+    use graphite_meter_server::assets::Asset;
+
+    static TEST_FILES: &[Asset] = &[
+        Asset {
+            path: "fonts/ibm-plex-sans-var-latin1.woff2",
+            content_type: "font/woff2",
+            bytes: b"wOF2",
+        },
+        Asset {
+            path: "assets/app-1a2b.js",
+            content_type: "text/javascript; charset=utf-8",
+            bytes: b"export {};",
+        },
+    ];
+    static EMPTY_NOTICES: Notices = Notices::new(None, None, "");
+
+    let catalog = r#"["https://secret-peer.internal"]"#;
+    let app = auth_app(&[("GM_SERVER_CATALOG", catalog)]).with_assets(TEST_FILES, &EMPTY_NOTICES);
+
+    // Finding 1: unauthenticated login fonts must not leak catalog origins in CSP.
+    let public_font = tls(
+        &app,
+        empty(public("GET", "/fonts/ibm-plex-sans-var-latin1.woff2")),
+    )
+    .await;
+    assert_eq!(public_font.status(), StatusCode::OK);
+    let csp = header(&public_font, "content-security-policy").unwrap_or_default();
+    assert!(
+        !csp.contains("secret-peer.internal"),
+        "leaked catalog in font CSP: {csp}"
+    );
+    assert_eq!(csp, "default-src 'none'; frame-ancestors 'none'");
+
+    // Finding 1: authenticated gated assets use Cache-Control: private, not public.
+    let operator = login(&app, Principal::operator());
+    let gated_asset = tls(&app, empty(signed("GET", "/assets/app-1a2b.js", &operator))).await;
+    assert_eq!(gated_asset.status(), StatusCode::OK);
+    let cache = header(&gated_asset, "cache-control").unwrap_or_default();
+    assert!(
+        cache.starts_with("private,"),
+        "authenticated asset must be private-cached, got {cache}"
+    );
+
+    // Finding 3: restricted browser grant cannot fall through to App::page on unmounted route or disallowed method.
+    let browser_origin = BrowserOrigin::parse(&HeaderValue::from_static(BROWSER)).unwrap();
+    let grant = store(&app)
+        .grant(operator.key, Some(browser_origin))
+        .unwrap();
+    for (method, path) in [("GET", "/wt/ping"), ("DELETE", "/preflight")] {
+        let answer = tls(
+            &app,
+            empty(bearer(method, path, grant.as_str()).header("origin", BROWSER)),
+        )
+        .await;
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{method} {path}");
+        let leaked = header(&answer, "content-security-policy").unwrap_or_default();
+        assert!(
+            !leaked.contains("secret-peer.internal"),
+            "{method} {path}: {leaked}"
+        );
+    }
+
+    // Finding 4 & 5: lease query parameter rejected on HTTP routes, lease-only auth rejected on /servers and /lease,
+    // and logout revokes leases synchronously.
+    let body = http_body_util::Full::new(Bytes::from_static(
+        br#"{"measurements":2,"sessions":0,"uploads":0}"#,
+    ));
+    let taken = tls(
+        &app,
+        signed("POST", "/lease", &operator).body(body).unwrap(),
+    )
+    .await;
+    assert_eq!(taken.status(), StatusCode::OK);
+    let token = json(taken).await["token"].as_str().unwrap().to_owned();
+
+    // Query parameter `?lease=` must not authenticate HTTP routes.
+    let query_probe = tls(&app, empty(public("GET", &format!("/probe?lease={token}")))).await;
+    assert_eq!(query_probe.status(), StatusCode::FORBIDDEN);
+
+    // Lease header alone must not authenticate /servers or /lease.
+    let leased_servers = tls(
+        &app,
+        empty(public("GET", "/servers").header("graphite-meter-lease", &token)),
+    )
+    .await;
+    assert_eq!(leased_servers.status(), StatusCode::FORBIDDEN);
+    let leased_delete = tls(
+        &app,
+        empty(public("DELETE", "/lease").header("graphite-meter-lease", &token)),
+    )
+    .await;
+    assert_eq!(leased_delete.status(), StatusCode::FORBIDDEN);
+
+    // Lease header works on /probe while signed in, then fails synchronously immediately after sign-out.
+    let ok_probe = tls(
+        &app,
+        empty(public("GET", "/probe").header("graphite-meter-lease", &token)),
+    )
+    .await;
+    assert_eq!(ok_probe.status(), StatusCode::OK);
+    store(&app).sign_out(operator.key, false);
+    let after_logout = tls(
+        &app,
+        empty(public("GET", "/probe").header("graphite-meter-lease", &token)),
+    )
+    .await;
+    assert_eq!(after_logout.status(), StatusCode::FORBIDDEN);
+
+    // Finding 6: CLI approval token exchange rejects verifiers shorter than 32 bytes.
+    let short_body = http_body_util::Full::new(Bytes::from_static(br#"{"verifier":"short"}"#));
+    let short_cli = tls(
+        &app,
+        public("POST", "/auth/cli/token")
+            .header("content-type", "application/json")
+            .body(short_body)
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(short_cli.status(), StatusCode::ACCEPTED);
+}

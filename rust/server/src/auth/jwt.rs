@@ -214,6 +214,7 @@ pub(super) fn addressed(payload: &[u8], issuer: &str, client: &str) -> bool {
     struct Addressed {
         iss: String,
         aud: Value,
+        azp: Option<String>,
     }
     let Ok(claims) = serde_json::from_slice::<Addressed>(payload) else {
         return false;
@@ -221,7 +222,9 @@ pub(super) fn addressed(payload: &[u8], issuer: &str, client: &str) -> bool {
     let many = claims.aud.as_array();
     let audience =
         claims.aud == client || many.is_some_and(|many| many.iter().any(|one| one == client));
-    claims.iss == issuer && audience
+    // OIDC Core §3.1.3.7: if `azp` is present, it must name this client.
+    let azp_ok = claims.azp.as_deref().is_none_or(|azp| azp == client);
+    claims.iss == issuer && audience && azp_ok
 }
 
 /// An ID token's subject and names for `client` from `issuer`, checking validity period, `nonce` and token hash.

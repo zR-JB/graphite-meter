@@ -119,15 +119,20 @@ export function install({
     })
       .then(async (response) => {
         // A success leaves this path and goes unparsed: parsing the app would report CSP violations for its styles.
-        if (response.redirected && new URL(response.url).pathname !== location.pathname) {
-          location.assign(response.url);
+        const dest = new URL(response.url, location.href);
+        if (
+          response.redirected &&
+          dest.origin === location.origin &&
+          dest.pathname !== location.pathname
+        ) {
+          location.assign(dest.href);
           return;
         }
         const page = new DOMParser().parseFromString(await response.text(), "text/html");
         const card = page.querySelector("main.card");
         if (!card) {
           // A refusal without a card shows its page's state on a reload; a failing hop's answer is not this server's.
-          if (response.ok) location.assign(response.url);
+          if (response.ok && dest.origin === location.origin) location.assign(dest.href);
           else if (response.status < 500) location.reload();
           else unreachable(form);
           return;

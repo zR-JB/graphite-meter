@@ -40,12 +40,30 @@ impl App {
         if status != StatusCode::NOT_MODIFIED {
             headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
         }
-        // Every response carries the policy: a worker runs under its own script's, not the page's.
-        let policy = self.assets.policy(
-            &self.connect_sources(&self.preflight(request), secure(request, endpoint, peer)),
-        );
-        let policy = HeaderValue::from_str(&policy).expect("policies hold ASCII origins");
+        // Unauthenticated public assets (login fonts) and error responses must not disclose the catalog's connect-src.
+        let private_catalog = self.auth.enabled() && peer.auth().is_none();
+        let error_page = !status.is_success() && status != StatusCode::NOT_MODIFIED;
+        let policy = if private_catalog || error_page {
+            HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'")
+        } else {
+            // Every served app response carries the policy: a worker runs under its own script's, not the page's.
+            let policy = self.assets.policy(
+                &self.connect_sources(&self.preflight(request), secure(request, endpoint, peer)),
+            );
+            HeaderValue::from_str(&policy).expect("policies hold ASCII origins")
+        };
         headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+        // Prevent shared proxies/CDNs from caching gated assets served to signed-in users.
+        if self.auth.enabled()
+            && peer.auth().is_some()
+            && let Some(cache) = headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok())
+            && let Some(rest) = cache.strip_prefix("public")
+            && let Ok(value) = HeaderValue::from_str(&format!("private{rest}"))
+        {
+            headers.insert(header::CACHE_CONTROL, value);
+        }
         headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
         harden(headers, false);
         if head {

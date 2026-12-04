@@ -485,6 +485,16 @@ async fn token_key_and_key_set_rules_decide_a_fresh_sign_in() {
             true,
         ),
         (
+            "matching azp",
+            claims(json!({"aud": ["another", CLIENT_ID], "azp": CLIENT_ID})),
+            true,
+        ),
+        (
+            "mismatched azp",
+            claims(json!({"aud": ["another", CLIENT_ID], "azp": "another"})),
+            false,
+        ),
+        (
             "not before within the skew",
             claims(json!({"nbf": now + 200})),
             true,

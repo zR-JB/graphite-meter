@@ -231,8 +231,12 @@ impl Client {
     ) -> Result<Lease, Fault> {
         {
             let mut leases = lock(&self.shared.leases);
-            for target in targets.iter().chain([server]) {
-                leases.servers.insert(target.clone(), server.clone());
+            leases.servers.insert(server.clone(), server.clone());
+            for target in targets {
+                leases
+                    .servers
+                    .entry(target.clone())
+                    .or_insert_with(|| server.clone());
             }
         }
         let body = serde_json::to_vec(&grant).expect("lease requests serialize");
@@ -343,8 +347,10 @@ impl Client {
         }
         let leases = lock(&self.shared.leases);
         let server = leases.servers.get(&request.origin);
-        // A lease taken with a grant signs in as it, so it goes only where the grant may.
-        let held = server.filter(|server| verified || !grants.tokens.contains_key(*server));
+        // A lease taken with a grant signs in as it, so it goes only where the grant may (same HTTPS host).
+        let held = server.filter(|server| {
+            !grants.tokens.contains_key(*server) || (verified && request.origin.host == server.host)
+        });
         if let Some((token, _)) = held.and_then(|server| leases.held.get(server)) {
             head = head.header(LEASE_HEADER, token.clone());
         }
@@ -702,5 +708,62 @@ mod pool_tests {
         end.send(()).unwrap();
         assert_eq!(answer.chunk().await.unwrap(), None);
         assert_eq!(lock(&slot.idle).len(), 1);
+    }
+
+    #[test]
+    fn authenticated_lease_never_goes_to_cross_host_target_or_overwrites_another_server() {
+        let client = Client::new(false, Arc::new(Pool::inline()));
+        let server_a = Origin::parse("https://server-a.example").unwrap();
+        let same_host_port = Origin::parse("https://server-a.example:8443").unwrap();
+        let foreign = Origin::parse("https://edge.other.example").unwrap();
+        let server_b = Origin::parse("https://server-b.example").unwrap();
+
+        client.grant(&server_a, "grant-a");
+        client.enroll(&server_a, &[same_host_port.clone(), foreign.clone()]);
+        {
+            let mut leases = lock(&client.shared.leases);
+            leases.servers.insert(server_a.clone(), server_a.clone());
+            leases
+                .servers
+                .entry(same_host_port.clone())
+                .or_insert_with(|| server_a.clone());
+            leases
+                .servers
+                .entry(foreign.clone())
+                .or_insert_with(|| server_a.clone());
+            leases.held.insert(
+                server_a,
+                (
+                    HeaderValue::from_static("gml_secret_a"),
+                    LeaseRequest {
+                        measurements: 1,
+                        sessions: 0,
+                        uploads: 0,
+                    },
+                ),
+            );
+            // A second server's target mapping must not hijack server_a's target.
+            leases
+                .servers
+                .entry(same_host_port.clone())
+                .or_insert_with(|| server_b.clone());
+        }
+
+        // Same-host HTTPS target receives both grant and lease.
+        let same_head = client
+            .head(&Request::new(Method::GET, &same_host_port, Route::Probe))
+            .unwrap();
+        assert!(same_head.headers().contains_key(header::AUTHORIZATION));
+        assert_eq!(
+            same_head.headers().get(LEASE_HEADER).unwrap(),
+            "gml_secret_a"
+        );
+
+        // Cross-host HTTPS target must receive neither grant nor authenticated lease.
+        let foreign_head = client
+            .head(&Request::new(Method::GET, &foreign, Route::Probe))
+            .unwrap();
+        assert!(!foreign_head.headers().contains_key(header::AUTHORIZATION));
+        assert!(!foreign_head.headers().contains_key(LEASE_HEADER));
     }
 }

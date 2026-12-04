@@ -46,9 +46,11 @@ impl App {
         let origin = request.headers().get(header::ORIGIN);
         // A token naming no live lease of this `Origin` is ignored, as after a restart: the request has none.
         let lease =
-            admission::presented(request).and_then(|token| self.leases.find(&token, origin));
+            admission::presented(request, route).and_then(|token| self.leases.find(&token, origin));
         let leased = lease.as_ref().and_then(|lease| lease.auth());
-        let auth = self.auth.authorize(request, endpoint, &peer, leased)?;
+        let auth = self
+            .auth
+            .authorize(request, endpoint, &peer, route, leased)?;
         let peer = peer.with_auth(auth).with_lease(lease);
         match route {
             Some(route) if !allows(route, method) => {

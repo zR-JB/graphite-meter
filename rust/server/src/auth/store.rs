@@ -33,12 +33,12 @@ impl fmt::Debug for LoginKey {
     }
 }
 
-/// Credentials, which never print.
+/// Credentials, which never print and zeroize on drop.
 macro_rules! secret {
     ($($(#[$meta:meta])* $name:ident,)+) => {$(
         $(#[$meta])*
         #[derive(Clone)]
-        pub struct $name(String);
+        pub struct $name(zeroize::Zeroizing<String>);
 
         impl $name {
             pub fn as_str(&self) -> &str {
@@ -124,8 +124,8 @@ impl Store {
     /// Signs `identity` in, ending its principal's oldest login at the cap; `None` when the server is full.
     pub fn sign_in(&self, identity: Identity<'_>) -> Option<NewLogin> {
         let (token, csrf, id) = (
-            SessionToken(random::<32>()),
-            CsrfToken(random::<32>()),
+            SessionToken(zeroize::Zeroizing::new(random::<32>())),
+            CsrfToken(zeroize::Zeroizing::new(random::<32>())),
             random::<16>(),
         );
         let key = digest(token.as_str());
@@ -384,7 +384,7 @@ pub(super) struct Credentials {
 /// A new grant's credentials, drawn before the store is locked.
 pub(super) fn credentials() -> Credentials {
     Credentials {
-        token: GrantToken(random::<32>()),
+        token: GrantToken(zeroize::Zeroizing::new(random::<32>())),
         id: random::<16>().into(),
     }
 }
