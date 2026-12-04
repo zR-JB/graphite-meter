@@ -30,8 +30,10 @@ test(
       for (const run of runs) {
         expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
         expect(run.record!.result.multiServer.servers[0]!.throughput.browserProtocol).toBe("h3");
-        expect(run.servers[0]!.downloads).toBeGreaterThan(0);
-        expect(run.servers[0]!.companionLanes).toBe(0);
+        const { downloads, uploads, quicTransfers } = run.servers[0]!;
+        expect(downloads).toBeGreaterThan(0);
+        expect(uploads).toBeGreaterThan(0);
+        expect(quicTransfers).toBe(downloads + uploads);
       }
     } finally {
       await fleet.close();
