@@ -49,8 +49,32 @@ pub struct TcpPathInfo {
 }
 
 /// Reads RTT, minimum RTT, congestion window, retransmission counts, and unsent queue depth from `TCP_INFO`.
+///
+/// `nix`'s `GetStruct` asserts `optlen == size_of::<libc::tcp_info>()`, which panics under
+/// emulators (`qemu-user`) or older kernels returning a shorter `tcp_info`. Catch that once and
+/// disable further `TCP_INFO` queries cleanly without crashing the connection.
 pub fn tcp_path_info(socket: &TcpStream) -> io::Result<TcpPathInfo> {
-    let info = getsockopt(socket, TcpInfo).map_err(io::Error::from)?;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static TCP_INFO_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+    if TCP_INFO_UNSUPPORTED.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "TCP_INFO size mismatch",
+        ));
+    }
+    let info = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        getsockopt(socket, TcpInfo)
+    })) {
+        Ok(res) => res.map_err(io::Error::from)?,
+        Err(_) => {
+            TCP_INFO_UNSUPPORTED.store(true, Ordering::Relaxed);
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "TCP_INFO size mismatch",
+            ));
+        }
+    };
     let rtt_us = info.tcpi_rtt;
     let min_rtt_us = if info.tcpi_min_rtt > 0 {
         info.tcpi_min_rtt
