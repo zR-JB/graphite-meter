@@ -2,7 +2,8 @@
 
 #[cfg(target_os = "linux")]
 use super::lowat::{
-    BulkRead, PacedSendSock, PacedSock, PacedWait, SendOutcome, UPLOAD_READ_MIN, tcp_path_info,
+    BulkRead, PacedSendSock, PacedSock, PacedWait, SendOutcome, UPLOAD_READ_MIN, set_rcvbuf,
+    set_sndbuf, tcp_path_info,
 };
 use super::{
     Burst, Feed, Rehome,
@@ -639,12 +640,22 @@ impl Http1 {
                     } else {
                         buf.clear();
                     }
-                    // On shaped WAN links (min_rtt >= 4 ms), use `TCP_INFO`-budgeted `sendfile`
-                    // so kernel unsent queues stay bounded instead of expanding `sk_sndbuf` to 4 MiB/socket.
-                    // Sub-4 ms local/10G/unshaped links stay in Tokio epoll mode with bounded `NOTSENT_LOWAT`.
+                    // On shaped WAN links (min_rtt >= 4 ms), uncap `TCP_NOTSENT_LOWAT` so
+                    // `PacedSendSock` fills `sk_sndbuf` cleanly per wakeup, while capping
+                    // `SO_SNDBUF` on `< 60 ms` RTT paths so 6 parallel sockets do not bloat
+                    // to 24 MiB of idle unsent memory. High-RTT paths (`>= 60 ms`) keep Linux
+                    // TCP autotuning unlocked for multi-MB BDP.
                     const WAN_MIN_RTT_US: u32 = 4_000;
-                    let wan =
-                        tcp_path_info(&socket).is_ok_and(|info| info.min_rtt_us >= WAN_MIN_RTT_US);
+                    const HIGH_RTT_US: u32 = 60_000;
+                    const SNDBUF_CAP_BYTES: usize = 1152 << 10;
+                    let path = tcp_path_info(&socket).ok();
+                    let wan = path.is_some_and(|info| info.min_rtt_us >= WAN_MIN_RTT_US);
+                    if wan {
+                        if path.is_some_and(|info| info.min_rtt_us < HIGH_RTT_US) {
+                            let _ = set_sndbuf(&socket, SNDBUF_CAP_BYTES);
+                        }
+                        super::bound_unsent(&socket, u32::MAX);
+                    }
                     let head_wire = encode_h1_head(&download.response, close);
                     let mut head_sent = 0usize;
                     let mut ended = pin!(download.lane.ended());
@@ -761,6 +772,9 @@ impl Http1 {
                         return;
                     };
                     socket = next_socket;
+                    if wan && !close {
+                        super::bound_unsent(&socket, super::NOTSENT_LOWAT);
+                    }
                     let _ = download.lane.finish();
                     if close {
                         return;
@@ -808,6 +822,14 @@ impl Http1 {
                     let mut remaining = content_length - initial as u64;
                     if discard.capacity() < (256 << 10) {
                         discard = Vec::with_capacity(256 << 10);
+                    }
+                    const WAN_MIN_RTT_US: u32 = 4_000;
+                    const HIGH_RTT_US: u32 = 60_000;
+                    const RCVBUF_CAP_BYTES: usize = 1 << 20;
+                    if tcp_path_info(&socket).is_ok_and(|info| {
+                        info.min_rtt_us >= WAN_MIN_RTT_US && info.min_rtt_us < HIGH_RTT_US
+                    }) {
+                        let _ = set_rcvbuf(&socket, RCVBUF_CAP_BYTES);
                     }
                     let mut paced = PacedSock::new(socket);
                     let mut unrecorded: usize = 0;

@@ -357,3 +357,17 @@ test("a warming bus sends its replies before the window as unmeasured round trip
   b.run(1_000);
   expect(unmeasured()).toEqual([5, 6, 7, 8]);
 });
+
+test("resolve records a network-stack RTT override while keeping deadline and window checks on clock time", () => {
+  const b = opened(bus(null, 4, () => "lost"));
+  expect(b.prober.isReplyDriven()).toBe(true);
+  b.clock.now = 20.4;
+  b.prober.resolve(0, 20.4, null, 20.05);
+  b.prober.stop();
+  b.run(100);
+  expect(b.outcomes()).toEqual([
+    { rttMs: 20.05, timedOut: false, observedAt: 20.4, inWindow: true },
+  ]);
+  b.prober.pace(250, 2);
+  expect(b.prober.isReplyDriven()).toBe(false);
+});

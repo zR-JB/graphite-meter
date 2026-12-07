@@ -125,6 +125,11 @@ export class Prober {
     this.#finish();
   }
 
+  /** True while probing in reply-driven idle mode (no fixed loaded cadence). */
+  isReplyDriven(): boolean {
+    return this.#pace.intervalMs === null;
+  }
+
   /** A message from the server, read at `at` before it was parsed. */
   frame(text: string, at: number): void {
     if (this.#state !== "open") return;
@@ -132,31 +137,36 @@ export class Prober {
     if (at - this.#timerAt > GAP_MS) this.wake();
     const reply = pong(text);
     if (!reply) return;
-    const probe = this.#pending.get(reply.id);
+    this.resolve(reply.id, at, reply.handlingNs !== null ? reply.handlingNs / 1e6 : null);
+  }
+
+  /** Resolves probe `id` at `at`, optionally using a network-stack RTT measurement (e.g. Resource Timing). */
+  resolve(id: number, at: number, handlingMs: number | null, rttOverrideMs?: number): void {
+    if (this.#state !== "open") return;
+    const probe = this.#pending.get(id);
     if (!probe) {
-      const sentAt = this.#graveyard.get(reply.id);
+      const sentAt = this.#graveyard.get(id);
       if (sentAt === undefined) return;
-      this.#graveyard.delete(reply.id);
-      return this.#rtt.observe(at - sentAt);
+      this.#graveyard.delete(id);
+      return this.#rtt.observe(rttOverrideMs ?? at - sentAt);
     }
-    this.#pending.delete(reply.id);
+    this.#pending.delete(id);
     if (!this.#replied) this.io.post({ type: "ready" });
     this.#replied = true;
-    const rttMs = at - probe.sentAt;
+    const rttMs = rttOverrideMs ?? at - probe.sentAt;
     // Every reply keeps the deadline accurate, a warmup or late one too.
     this.#rtt.observe(rttMs);
     // A reply at or after its deadline cannot erase the timeout.
     const late = at >= probe.deadline;
-    const handlingMs =
-      reply.handlingNs !== null && reply.handlingNs / 1e6 <= rttMs ? reply.handlingNs / 1e6 : null;
+    const validHandling = handlingMs !== null && handlingMs <= rttMs ? handlingMs : null;
     if (probe.measured)
-      this.#record(probe, late ? probe.deadline : at, late, late ? null : handlingMs);
+      this.#record(probe, late ? probe.deadline : at, late, late ? null : validHandling, rttMs);
     else if (!late && this.#warming) this.#glance(rttMs, at);
     if (!late && this.#stalled) {
       this.#stalled = false;
       this.io.post({ type: "resumed" });
     }
-    this.#step(at, reply.id === this.#head);
+    this.#step(at, id === this.#head);
     this.#settle(at);
   }
 
@@ -306,9 +316,15 @@ export class Prober {
     return this.#rtt.deadlineMs(BACKUP_FLOOR_MS, BACKUP_CEILING_MS);
   }
 
-  #record(probe: Probe, observedAt: number, timedOut: boolean, handlingMs: number | null): void {
+  #record(
+    probe: Probe,
+    observedAt: number,
+    timedOut: boolean,
+    handlingMs: number | null,
+    rttMs = observedAt - probe.sentAt,
+  ): void {
     this.#outbox.push({
-      rttMs: observedAt - probe.sentAt,
+      rttMs,
       timedOut,
       handlingMs,
       observedAt: this.clock.origin + observedAt,

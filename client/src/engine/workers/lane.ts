@@ -13,10 +13,10 @@ import { downloadRefused, lost, refused } from "../lanes/endings";
 
 /** A POST sends for at least this long: each answer idles its lane for a turnaround the other lanes cannot fully cover. */
 const TARGET_POST_MS = 2_000;
-/** Longest POST target on high-RTT links: keeps turnaround overhead under 2% while `stop()` aborts cleanly on demand. */
-const MAX_POST_MS = 10_000;
-/** Round trips a POST sends for, as each answer idles its lane for about one: keeps high-RTT and lossy lanes ≥ 98% busy. */
-const TURNAROUNDS = 80;
+/** Longest POST target on high-RTT links: bounds ramp & stop latency while keeping turnaround overhead under 5%. */
+const MAX_POST_MS = 5_000;
+/** Round trips a POST sends for, as each answer idles its lane for about one: keeps high-RTT lanes ≥ 96% busy. */
+const TURNAROUNDS = 25;
 /** The first and smallest POST, below which per-request overhead dominates. */
 const MIN_POST_BYTES = 128 * 1024;
 /** An upload's answer is a short record; a peer that sends more is not kept waiting for. */
@@ -212,15 +212,14 @@ async function upload(
       if (turnaround != null) {
         turnaround = Math.min(turnaround, elapsedMs);
         // Estimate wire send speed without turnaround overhead so small initial POSTs on long RTT paths ramp promptly.
-        sendTimeMs = Math.max(elapsedMs - turnaround, elapsedMs * 0.1);
+        sendTimeMs = Math.max(elapsedMs - turnaround, elapsedMs * 0.25);
         sendMs = Math.min(MAX_POST_MS, Math.max(TARGET_POST_MS, TURNAROUNDS * turnaround));
       }
       const instant = (bytes * 1000) / sendTimeMs;
       const weight = bytes < largest && elapsedMs < TARGET_POST_MS / 2 ? 0.5 : 0.3;
       rate = rate ? weight * instant + (1 - weight) * rate : instant;
       const want = (rate * sendMs * spread) / 1000;
-      const grow =
-        elapsedMs < sendMs / 4 ? bytes * 8 : elapsedMs < sendMs / 2 ? bytes * 4 : bytes * 2;
+      const grow = elapsedMs < sendMs / 2 ? bytes * 4 : bytes * 2;
       bytes = Math.floor(
         Math.min(largest, Math.max(MIN_POST_BYTES, bytes / 2, Math.min(grow, want))),
       );

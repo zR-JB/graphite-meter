@@ -25,6 +25,10 @@ let queued = false;
 let send: Send | null = null;
 
 let command: Start;
+/** Idle HTTP Resource Timing mode: probes capability on warmup, active when sub-ms, off otherwise. */
+let httpMode: "probing" | "active" | "off" = "off";
+let httpChecked = 0;
+let httpCount = 0;
 
 self.onmessage = ({ data }: MessageEvent<ProbeCommand>) => {
   if (data.type === "start") start(data);
@@ -39,6 +43,12 @@ self.onmessage = ({ data }: MessageEvent<ProbeCommand>) => {
 
 function start(started: Start): void {
   command = started;
+  httpMode =
+    started.transport === "websocket" && started.httpProbe && typeof fetch === "function"
+      ? "probing"
+      : "off";
+  httpChecked = 0;
+  httpCount = 0;
   const clock = {
     origin: performance.timeOrigin,
     now: () => performance.now(),
@@ -50,7 +60,12 @@ function start(started: Start): void {
   };
   prober = new Prober(command, clock, {
     dial: () => dial(command),
-    send: (text) => send!(text),
+    send: (text) => {
+      if (httpMode !== "off" && prober.isReplyDriven() && command.httpProbe && connection) {
+        return sendHttpProbe(text, command.httpProbe, connection.signal);
+      }
+      return send!(text);
+    },
     hangUp() {
       connection?.abort();
       connection = send = null;
@@ -58,6 +73,50 @@ function start(started: Start): void {
     post: (report: ProbeReport) => postMessage(report),
   });
   prober.start();
+}
+
+/** Sends one keep-alive HEAD `/probe` and extracts sub-millisecond network RTT via Resource Timing when available. */
+function sendHttpProbe(text: string, base: string, signal: AbortSignal): void {
+  const id = Number(text.slice(5));
+  const probeUrl = `${base}?p=${id}`;
+  const sentAt = performance.now();
+  void fetch(probeUrl, { method: "HEAD", cache: "no-store", credentials: "include", signal })
+    .then((res) => {
+      if (signal.aborted) return;
+      if (!res.ok) {
+        httpMode = "off";
+        send?.(text);
+        return;
+      }
+      const at = performance.now();
+      const wallMs = at - sentAt;
+      const entries =
+        typeof performance.getEntriesByName === "function"
+          ? (performance.getEntriesByName(probeUrl) as PerformanceResourceTiming[])
+          : [];
+      const entry = entries[entries.length - 1];
+      const netMs =
+        entry && entry.responseStart > entry.requestStart
+          ? entry.responseStart - entry.requestStart
+          : null;
+      if ((++httpCount & 31) === 0 && typeof performance.clearResourceTimings === "function") {
+        performance.clearResourceTimings();
+      }
+      const plausible = netMs !== null && netMs > 0 && netMs <= wallMs + 0.5;
+      if (httpMode === "probing") {
+        if (plausible) {
+          httpMode = "active";
+        } else if (++httpChecked >= 4) {
+          httpMode = "off";
+        }
+      }
+      prober.resolve(id, at, null, plausible && httpMode === "active" ? netMs : undefined);
+    })
+    .catch(() => {
+      if (signal.aborted) return;
+      httpMode = "off";
+      send?.(text);
+    });
 }
 
 function redial(): void {
