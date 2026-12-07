@@ -3,19 +3,19 @@
 use super::{Meter, Transfer};
 use crate::limits::{Budget, Lease};
 use bytes::Bytes;
-#[cfg(target_os = "linux")]
-use std::os::fd::OwnedFd;
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::{os::fd::OwnedFd, sync::OnceLock};
 use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// The block is this large, as is the largest chunk a source hands out.
 pub const BLOCK_BYTES: usize = 256 << 10;
-/// Sealed memfd tiles `BLOCK_BYTES` to this extent so plain HTTP/1.1 `sendfile` moves up to 2 MiB per syscall.
+/// Backing file tiles `BLOCK_BYTES` to this extent so plain HTTP/1.1 `sendfile` moves up to 4 MiB per syscall.
 #[cfg(target_os = "linux")]
-const SENDFILE_BYTES: usize = 2 << 20;
+const SENDFILE_BYTES: usize = 4 << 20;
 
-/// Sealed read-only memfd copy of the download block for zero-copy `sendfile` on plain TCP sockets.
+/// Read-only backing copy of the download block for zero-copy `sendfile` on plain TCP sockets.
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone)]
 pub(crate) struct Sendfile {
@@ -29,7 +29,7 @@ pub(crate) struct Sendfile {
 
 #[cfg(target_os = "linux")]
 impl Sendfile {
-    /// Returns the memfd and byte offset when `slice` points into the shared download block.
+    /// Returns the backing fd and byte offset when `slice` points into the shared download block.
     pub fn locate(&self, slice: &[u8]) -> Option<(&OwnedFd, u64)> {
         if slice.is_empty() {
             return None;
@@ -47,17 +47,60 @@ impl Sendfile {
     }
 }
 
+/// Prefer an unlinked `O_TMPFILE` on a real filesystem (ext4/xfs/btrfs/overlayfs) so the kernel
+/// backs `sendfile` with large page-cache folios even when `transparent_hugepage/shmem_enabled`
+/// is `never`. Fall back to a sealed `memfd` on read-only containers or tmpfs-only systems.
+#[cfg(target_os = "linux")]
+fn create_tmpfile(bytes: &[u8], repeats: usize) -> Option<(Arc<OwnedFd>, usize)> {
+    use rustix::fs::{Advice, FsWord, Mode, OFlags, fadvise, open, statfs};
+    use std::{fs::File, io::Write, num::NonZeroU64};
+
+    const TMPFS_MAGIC: FsWord = 0x0102_1994;
+    const RAMFS_MAGIC: FsWord = 0x8584_58f6u32 as FsWord;
+
+    let total_len = bytes.len() * repeats;
+    for dir in ["/var/tmp", "/tmp"] {
+        let Ok(fs) = statfs(dir) else {
+            continue;
+        };
+        if matches!(fs.f_type, TMPFS_MAGIC | RAMFS_MAGIC) {
+            continue;
+        }
+        let Ok(fd) = open(
+            dir,
+            OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        ) else {
+            continue;
+        };
+        let mut file = File::from(fd);
+        if (0..repeats).all(|_| file.write_all(bytes).is_ok()) {
+            // Flush and fault back through page-cache readahead so Linux allocates large folios.
+            let _ = file.sync_data();
+            let len = NonZeroU64::new(total_len as u64);
+            let _ = fadvise(&file, 0, len, Advice::DontNeed);
+            let _ = fadvise(&file, 0, len, Advice::WillNeed);
+            return Some((Arc::new(OwnedFd::from(file)), total_len));
+        }
+    }
+    None
+}
+
 #[cfg(target_os = "linux")]
 fn create_memfd(bytes: &[u8]) -> Option<(Arc<OwnedFd>, usize)> {
     use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
     use std::{fs::File, io::Write};
+
+    let repeats = (SENDFILE_BYTES / bytes.len()).max(1);
+    if let Some(backed) = create_tmpfile(bytes, repeats) {
+        return Some(backed);
+    }
     let fd = memfd_create(
         c"gm-download",
         MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
     )
     .ok()?;
     let mut file = File::from(fd);
-    let repeats = (SENDFILE_BYTES / bytes.len()).max(1);
     for _ in 0..repeats {
         file.write_all(bytes).ok()?;
     }
@@ -74,7 +117,7 @@ fn create_memfd(bytes: &[u8]) -> Option<(Arc<OwnedFd>, usize)> {
 pub struct Block {
     bytes: Bytes,
     #[cfg(target_os = "linux")]
-    sendfile: Option<Sendfile>,
+    sendfile: OnceLock<Option<Sendfile>>,
     meter: Meter,
     _lease: Lease,
 }
@@ -88,18 +131,10 @@ impl Block {
         let mut bytes = vec![0; BLOCK_BYTES];
         getrandom::fill(&mut bytes).map_err(|error| format!("download block: {error}"))?;
         let bytes: Bytes = bytes.into();
-        #[cfg(target_os = "linux")]
-        let sendfile = create_memfd(&bytes).map(|(file, file_len)| Sendfile {
-            _backing: bytes.clone(),
-            start: bytes.as_ptr() as usize,
-            block_len: bytes.len(),
-            file_len,
-            file,
-        });
         Ok(Self {
             bytes,
             #[cfg(target_os = "linux")]
-            sendfile,
+            sendfile: OnceLock::new(),
             meter,
             _lease: lease,
         })
@@ -107,7 +142,17 @@ impl Block {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn sendfile(&self) -> Option<Sendfile> {
-        self.sendfile.clone()
+        self.sendfile
+            .get_or_init(|| {
+                create_memfd(&self.bytes).map(|(file, file_len)| Sendfile {
+                    _backing: self.bytes.clone(),
+                    start: self.bytes.as_ptr() as usize,
+                    block_len: self.bytes.len(),
+                    file_len,
+                    file,
+                })
+            })
+            .clone()
     }
 
     /// Opens a source of `bytes` payload bytes, one running transfer of the meter while any of its clones lives.
@@ -225,5 +270,25 @@ mod tests {
         assert!(block.source(0).next(BLOCK_BYTES).is_none());
         drop((sources, block));
         assert_eq!(budget.usage().used, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sendfile_backing_tiles_block_identically() {
+        use std::os::unix::fs::FileExt;
+
+        let budget = Budget::new(BLOCK_BYTES);
+        let block = Block::new(&budget, Meter::default()).unwrap();
+        let sendfile = block.sendfile().expect("sendfile backing");
+        assert_eq!(sendfile.len(), SENDFILE_BYTES);
+        assert_eq!(SENDFILE_BYTES % BLOCK_BYTES, 0);
+
+        let file = std::fs::File::from(sendfile.fd().try_clone().unwrap());
+        let mut buf = vec![0u8; BLOCK_BYTES];
+        for tile in 0..(SENDFILE_BYTES / BLOCK_BYTES) {
+            file.read_exact_at(&mut buf, (tile * BLOCK_BYTES) as u64)
+                .unwrap();
+            assert_eq!(buf.as_slice(), block.bytes.as_ref());
+        }
     }
 }

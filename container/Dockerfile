@@ -160,7 +160,8 @@ RUN target=$(python3 scripts/ci/workspace.py target server "linux/$TARGETARCH") 
     && python3 -m scripts.legal.rust --package graphite-meter-server --target "$target" --profile "$PROFILE" \
         --version "$VERSION" --out rust/target/server-notices --browser-assets client/dist \
         --browser-scan /tmp/browser-modules.json \
-    && cp "rust/target/$target/$PROFILE/graphite-meter-server" /graphite-meter
+    && cp "rust/target/$target/$PROFILE/graphite-meter-server" /graphite-meter \
+    && install -d -m 0700 /tmp/gm-scratch
 
 FROM scratch AS server-target
 COPY --from=server-build /src/rust/target/ /
@@ -172,6 +173,8 @@ COPY --from=server-build /src/rust/target/server-notices/*_third-party-source.ta
 # One static binary, its notices and the CA roots, with no libc, shell or package manager.
 FROM scratch AS server
 COPY --from=server-build /graphite-meter /graphite-meter
+# Empty private scratch directory for Linux O_TMPFILE sendfile backing (falls back to memfd on --read-only).
+COPY --from=server-build --chown=65532:65532 /tmp/gm-scratch /tmp
 COPY LICENSE COPYRIGHT /usr/share/licenses/graphite-meter/
 # The binary's notices followed by the image's own additions (gzip-compressed to save ~2.7 MB unpacked).
 COPY --from=server-build /src/rust/target/server-notices/IMAGE_NOTICES.txt.gz /usr/share/licenses/graphite-meter/THIRD_PARTY_NOTICES.txt.gz

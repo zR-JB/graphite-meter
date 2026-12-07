@@ -103,9 +103,6 @@ test("a lane's largest POST is its device-memory share of its server's lanes, Fi
       largestPost(lanes, sharing, deviceMemory),
       `${lanes} of ${sharing} lanes, ${deviceMemory} GB`,
     ).toBe(expected);
-  // Chromium on plain HTTP omits navigator.deviceMemory without needing Firefox's 128 MiB pool cap.
-  expect(largestPost(6, 6, undefined, false)).toBe(Math.floor((256 * MiB) / 6));
-  expect(largestPost(6, 6, undefined, true)).toBe(Math.floor((128 * MiB) / 6));
 });
 
 test("no POST spans more than eight parts, which Firefox would copy through a pipe", () => {
