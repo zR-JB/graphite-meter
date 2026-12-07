@@ -639,17 +639,12 @@ impl Http1 {
                     } else {
                         buf.clear();
                     }
-                    // On shaped WAN links (min_rtt >= 4 ms), uncap TCP_NOTSENT_LOWAT like nginx
-                    // so the kernel send buffer batches full refills instead of waking early,
-                    // and let PacedSendSock deregister clean high-BDP lanes from epoll with
-                    // deferred internal pacing (never enabled on lossy or low-cwnd paths).
-                    // Local/unshaped links (< 4 ms) keep NOTSENT_LOWAT = 1.5 MiB for tiny RAM.
+                    // On shaped WAN links (min_rtt >= 4 ms), use `TCP_INFO`-budgeted `sendfile`
+                    // so kernel unsent queues stay bounded instead of expanding `sk_sndbuf` to 4 MiB/socket.
+                    // Sub-4 ms local/10G/unshaped links stay in Tokio epoll mode with bounded `NOTSENT_LOWAT`.
                     const WAN_MIN_RTT_US: u32 = 4_000;
                     let wan =
                         tcp_path_info(&socket).is_ok_and(|info| info.min_rtt_us >= WAN_MIN_RTT_US);
-                    if wan {
-                        super::bound_unsent(&socket, u32::MAX);
-                    }
                     let head_wire = encode_h1_head(&download.response, close);
                     let mut head_sent = 0usize;
                     let mut ended = pin!(download.lane.ended());
@@ -766,9 +761,6 @@ impl Http1 {
                         return;
                     };
                     socket = next_socket;
-                    if wan && !close {
-                        super::bound_unsent(&socket, super::NOTSENT_LOWAT);
-                    }
                     let _ = download.lane.finish();
                     if close {
                         return;
