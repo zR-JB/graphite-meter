@@ -639,17 +639,23 @@ impl Http1 {
                     } else {
                         buf.clear();
                     }
-                    // On shaped WAN links (min_rtt >= 4 ms), uncap TCP_NOTSENT_LOWAT like nginx
-                    // so the kernel send buffer batches full refills instead of waking early,
-                    // and let PacedSendSock deregister clean high-BDP lanes from epoll with
-                    // deferred internal pacing (never enabled on lossy or low-cwnd paths).
-                    // Local/unshaped links (< 4 ms) keep NOTSENT_LOWAT = 1.5 MiB for tiny RAM.
+                    // On non-loopback paths (`min_rtt >= 1.5 ms`), enforce `TCP_NOTSENT_LOWAT` in
+                    // userspace so `sendfile` never stuffs 6 × 4 MiB into `sk_write_queue`, while
+                    // leaving Linux TCP `SO_SNDBUF` autotuning untouched and skipping local proxy
+                    // loopback hops. On shaped WAN paths (`min_rtt >= 4 ms`), also permit
+                    // epoll-deregistered `Raw` pacing.
+                    const BOUNDED_MIN_RTT_US: u32 = 1_500;
                     const WAN_MIN_RTT_US: u32 = 4_000;
-                    let wan =
-                        tcp_path_info(&socket).is_ok_and(|info| info.min_rtt_us >= WAN_MIN_RTT_US);
-                    if wan {
-                        super::bound_unsent(&socket, u32::MAX);
-                    }
+                    let path = tcp_path_info(&socket).ok();
+                    let wan = path.is_some_and(|info| info.min_rtt_us >= WAN_MIN_RTT_US);
+                    let notsent_cap = if path
+                        .is_some_and(|info| info.min_rtt_us >= BOUNDED_MIN_RTT_US)
+                        && super::bound_unsent(&socket, super::NOTSENT_LOWAT)
+                    {
+                        Some(super::NOTSENT_LOWAT)
+                    } else {
+                        None
+                    };
                     let head_wire = encode_h1_head(&download.response, close);
                     let mut head_sent = 0usize;
                     let mut ended = pin!(download.lane.ended());
@@ -687,7 +693,7 @@ impl Http1 {
                     let mut remaining = download.bytes;
                     let mut offset: u64 = 0;
                     let mut since_yield: u64 = 0;
-                    let mut paced = PacedSendSock::new(socket, wan);
+                    let mut paced = PacedSendSock::new(socket, wan, notsent_cap);
                     let mut pace_sleep = pin!(tokio::time::sleep(PacedSendSock::MIN_PACE));
                     while remaining > 0 {
                         let len = (block_len - offset).min(remaining) as usize;
@@ -707,6 +713,29 @@ impl Http1 {
                                         return;
                                     }
                                     tokio::task::yield_now().await;
+                                }
+                            }
+                            Ok(SendOutcome::WroteAndWait(n)) => {
+                                remaining -= n as u64;
+                                offset = (offset + n as u64) % tile_len;
+                                if let Some(transfer) = &download.transfer {
+                                    transfer.record(n);
+                                }
+                                since_yield = 0;
+                                download.lane.moved();
+                                if remaining == 0 {
+                                    break;
+                                }
+                                if download.lane.due().is_some() {
+                                    return;
+                                }
+                                let ready = tokio::select! {
+                                    biased;
+                                    _ = &mut ended => return,
+                                    res = paced.writable() => res,
+                                };
+                                if ready.is_err() {
+                                    return;
                                 }
                             }
                             Ok(SendOutcome::WroteAndSleep { bytes: n, wait }) => {
@@ -766,9 +795,6 @@ impl Http1 {
                         return;
                     };
                     socket = next_socket;
-                    if wan && !close {
-                        super::bound_unsent(&socket, super::NOTSENT_LOWAT);
-                    }
                     let _ = download.lane.finish();
                     if close {
                         return;

@@ -163,8 +163,9 @@ async function drained(response: Response): Promise<boolean> {
 const repeated = (part: Blob) =>
   new Blob(Array.from({ length: Math.ceil(MAX_POST_BYTES / part.size) }, () => part));
 
-/** Deterministic per-lane POST duration multipliers so parallel lanes do not synchronize their inter-POST turnarounds. */
-const LANE_SPREAD = [1.0, 1.08, 0.94, 1.14, 0.98, 1.04] as const;
+/** Deterministic per-lane POST duration multiplier spanning [0.94, 1.10] so parallel lanes do not synchronize turnarounds. */
+const laneSpread = (lane: number | undefined, streams: number) =>
+  streams > 1 && lane !== undefined ? 0.94 + (0.16 * (lane % streams)) / (streams - 1) : 1;
 
 async function upload(
   { url, request, streams, sharing, rttMs, lane }: Extract<LaneCommand, { type: "upload" }>,
@@ -185,7 +186,7 @@ async function upload(
       .blob()
       .then((file) => size === partSize && (body = repeated(file)), ignore);
   }
-  const spread = streams > 1 && lane !== undefined ? LANE_SPREAD[lane % LANE_SPREAD.length]! : 1;
+  const spread = laneSpread(lane, streams);
   let bytes = MIN_POST_BYTES;
   let rate = 0;
   // Subtract turnaround only when a measured RTT exists; otherwise an unknown RTT would treat POST #1's transfer time as RTT.

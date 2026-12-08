@@ -92,7 +92,8 @@ fn serve(config: Config) -> Result<(), String> {
             .enable_all()
             .build()
             .map_err(|error| format!("could not start the runtime: {error}"))?;
-        (runtime, Pool::inline())
+        let pool = Pool::single_niced().unwrap_or_else(|_| Pool::inline());
+        (runtime, pool)
     } else {
         let mut builder = tokio::runtime::Builder::new_multi_thread();
         if !explicit_workers {

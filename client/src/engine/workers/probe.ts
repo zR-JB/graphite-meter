@@ -1,5 +1,6 @@
 // One latency bus (api/wire.md); each connection has its own controller, so a replaced one cannot act.
 import type { Ending, ProbeCommand, ProbeReport } from "../../protocol/messages";
+import { ROUTES } from "../../protocol/routes";
 import { abortable } from "../run/clock";
 import {
   CLOSE_GRACE_MS,
@@ -25,6 +26,85 @@ let queued = false;
 let send: Send | null = null;
 
 let command: Start;
+/** Idle HTTP Resource Timing mode: probes capability on warmup, active when Resource Timing is available, off otherwise. */
+let httpMode: "probing" | "active" | "off" = "off";
+let idleStage = false;
+let httpChecked = 0;
+let httpCount = 0;
+const httpWaiters = new Map<string, (entry: PerformanceResourceTiming) => void>();
+const observedTiming = new Map<string, number>();
+let resourceObserver: PerformanceObserver | null = null;
+
+function extractNetMs(entry?: PerformanceResourceTiming): number | null {
+  return entry && entry.responseStart > entry.requestStart
+    ? entry.responseStart - entry.requestStart
+    : null;
+}
+
+function ensureResourceObserver(): void {
+  if (resourceObserver || typeof PerformanceObserver === "undefined") return;
+  try {
+    const observer = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        const timing = entry as PerformanceResourceTiming;
+        const waiter = httpWaiters.get(timing.name);
+        if (waiter) {
+          httpWaiters.delete(timing.name);
+          waiter(timing);
+        } else {
+          const netMs = extractNetMs(timing);
+          if (netMs !== null) {
+            observedTiming.set(timing.name, netMs);
+            if (observedTiming.size > 64) {
+              const oldest = observedTiming.keys().next().value;
+              if (oldest !== undefined) observedTiming.delete(oldest);
+            }
+          }
+        }
+      }
+    });
+    observer.observe({ type: "resource", buffered: false });
+    resourceObserver = observer;
+  } catch {
+    resourceObserver = null;
+  }
+}
+
+function readResourceTiming(fullUrl: string, signal: AbortSignal): Promise<number | null> {
+  const cached = observedTiming.get(fullUrl);
+  if (cached !== undefined) {
+    observedTiming.delete(fullUrl);
+    return Promise.resolve(cached);
+  }
+  if (typeof performance.getEntriesByName === "function") {
+    const entries = performance.getEntriesByName(fullUrl) as PerformanceResourceTiming[];
+    const immediate = extractNetMs(entries[entries.length - 1]);
+    if (immediate !== null) return Promise.resolve(immediate);
+  }
+  if (!resourceObserver) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const done = (val: number | null) => {
+      clearTimeout(fallback);
+      signal.removeEventListener("abort", onAbort);
+      httpWaiters.delete(fullUrl);
+      observedTiming.delete(fullUrl);
+      resolve(val);
+    };
+    const onAbort = () => done(null);
+    const fallback = setTimeout(() => {
+      const late = observedTiming.get(fullUrl);
+      if (late !== undefined) return done(late);
+      if (typeof performance.getEntriesByName === "function") {
+        const entries = performance.getEntriesByName(fullUrl) as PerformanceResourceTiming[];
+        done(extractNetMs(entries[entries.length - 1]));
+      } else {
+        done(null);
+      }
+    }, 5);
+    signal.addEventListener("abort", onAbort, { once: true });
+    httpWaiters.set(fullUrl, (entry) => done(extractNetMs(entry)));
+  });
+}
 
 self.onmessage = ({ data }: MessageEvent<ProbeCommand>) => {
   if (data.type === "start") start(data);
@@ -33,12 +113,27 @@ self.onmessage = ({ data }: MessageEvent<ProbeCommand>) => {
     else dial(command);
   } else if (data.type === "measure") prober.measure();
   else if (data.type === "warm") prober.warm();
-  else if (data.type === "pace") prober.pace(data.intervalMs, data.maxInFlight);
-  else prober.stop(data.id);
+  else if (data.type === "pace") {
+    idleStage = Boolean(data.idle);
+    prober.pace(data.intervalMs, data.maxInFlight);
+  } else prober.stop(data.id);
 };
 
 function start(started: Start): void {
   command = started;
+  idleStage = Boolean(started.idle);
+  httpMode =
+    started.transport === "websocket" &&
+    started.sameOriginProbe &&
+    typeof fetch === "function" &&
+    typeof self.location?.origin === "string"
+      ? "probing"
+      : "off";
+  httpChecked = 0;
+  httpCount = 0;
+  httpWaiters.clear();
+  observedTiming.clear();
+  if (httpMode !== "off") ensureResourceObserver();
   const clock = {
     origin: performance.timeOrigin,
     now: () => performance.now(),
@@ -50,7 +145,12 @@ function start(started: Start): void {
   };
   prober = new Prober(command, clock, {
     dial: () => dial(command),
-    send: (text) => send!(text),
+    send: (text) => {
+      if (httpMode !== "off" && idleStage && connection) {
+        return sendHttpProbe(text, connection.signal);
+      }
+      return send!(text);
+    },
     hangUp() {
       connection?.abort();
       connection = send = null;
@@ -58,6 +158,51 @@ function start(started: Start): void {
     post: (report: ProbeReport) => postMessage(report),
   });
   prober.start();
+}
+
+/** Sends one same-origin keep-alive HEAD `/probe` and extracts network RTT via Resource Timing when available. */
+function sendHttpProbe(text: string, signal: AbortSignal): void {
+  const id = Number(text.slice(5));
+  const path = `${ROUTES.probe}?p=${id}`;
+  const fullUrl = new URL(path, self.location.origin).href;
+  const sentAt = performance.now();
+  void (async () => {
+    const res = await fetch(path, {
+      method: "HEAD",
+      cache: "no-store",
+      credentials: "include",
+      signal,
+    });
+    if (signal.aborted) return;
+    if (!res.ok) {
+      httpMode = "off";
+      send?.(text);
+      return;
+    }
+    const at = performance.now();
+    const wallMs = at - sentAt;
+    // Consuming the empty HEAD body finalizes the PerformanceResourceTiming entry in Chromium & Firefox.
+    await res.arrayBuffer();
+    if (signal.aborted) return;
+    const netMs = await readResourceTiming(fullUrl, signal);
+    if (signal.aborted) return;
+    if ((++httpCount & 31) === 0 && typeof performance.clearResourceTimings === "function") {
+      performance.clearResourceTimings();
+    }
+    const plausible = netMs !== null && netMs > 0 && netMs <= wallMs + 1;
+    if (httpMode === "probing") {
+      if (plausible) {
+        httpMode = "active";
+      } else if (++httpChecked >= 4) {
+        httpMode = "off";
+      }
+    }
+    prober.resolve(id, at, null, plausible && httpMode === "active" ? netMs : undefined);
+  })().catch(() => {
+    if (signal.aborted) return;
+    httpMode = "off";
+    send?.(text);
+  });
 }
 
 function redial(): void {

@@ -20,7 +20,7 @@ import {
 const STOP_MARGIN_MS = 250;
 
 export function openProbeChannel(
-  { target, auth, control, intervalMs, maxInFlight }: ProbeChannelOptions,
+  { target, auth, control, intervalMs, maxInFlight, idle }: ProbeChannelOptions,
   events: ProbeChannelEvents,
 ): LatencyBus {
   const websocket = target.transport === "websocket";
@@ -127,10 +127,17 @@ export function openProbeChannel(
   try {
     if (!websocket && handshakes.throttled.peek()) throw new Error(THROTTLED);
     const url = `${websocket ? target.origin.replace(/^http/, "ws") : target.origin}${route}`;
+    const socketUrl = auth.socket(url);
+    const sameOrigin = typeof location !== "undefined" && target.origin === location.origin;
+    const probeAuth =
+      websocket && sameOrigin ? auth.request(`${target.origin}${ROUTES.probe}`, "HEAD") : null;
+    const sameOriginProbe = probeAuth !== null && !("Authorization" in probeAuth.headers);
     dialing = !websocket;
     worker.postMessage({
       type: "start",
-      url: auth.socket(url),
+      url: socketUrl,
+      ...(sameOriginProbe ? { sameOriginProbe: true } : {}),
+      ...(idle ? { idle: true } : {}),
       transport: target.transport,
       intervalMs,
       maxInFlight,
@@ -151,9 +158,14 @@ export function openProbeChannel(
     warm() {
       if (!released.signal.aborted) worker.postMessage({ type: "warm" } satisfies ProbeCommand);
     },
-    pace(intervalMs, maxInFlight) {
+    pace(intervalMs, maxInFlight, idle) {
       if (!released.signal.aborted)
-        worker.postMessage({ type: "pace", intervalMs, maxInFlight } satisfies ProbeCommand);
+        worker.postMessage({
+          type: "pace",
+          intervalMs,
+          maxInFlight,
+          ...(idle ? { idle: true } : {}),
+        } satisfies ProbeCommand);
     },
     stop() {
       if (released.signal.aborted) return Promise.resolve();
@@ -202,7 +214,7 @@ export function createBusSlot(open: OpenProbeChannel, parked: ProbeChannelEvents
     take(options, events) {
       const adopted = slot.adopt(options.target, events);
       if (adopted) {
-        adopted.pace(options.intervalMs, options.maxInFlight);
+        adopted.pace(options.intervalMs, options.maxInFlight, options.idle);
         return adopted;
       }
       slot.dispose();

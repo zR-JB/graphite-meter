@@ -81,6 +81,29 @@ impl Pool {
         Self::default()
     }
 
+    /// Spawns one niced current-thread runtime for bulk transfers beside a single-threaded caller runtime
+    /// so latency buses and listeners on 1-vCPU hosts preempt bulk downloads and uploads cleanly.
+    pub fn single_niced() -> io::Result<Self> {
+        let (running, ended) = watch::channel(());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (handle, mut ended) = (runtime.handle().clone(), ended);
+        std::thread::Builder::new()
+            .name("gm-worker-0".into())
+            .stack_size(512 << 10)
+            .spawn(move || {
+                lower_priority();
+                runtime.block_on(ended.changed())
+            })?;
+        Ok(Self {
+            runtimes: vec![handle],
+            latency: None,
+            turn: AtomicUsize::new(0),
+            _running: running,
+        })
+    }
+
     /// Hands out the runtimes in turn, or the caller's when the pool has none.
     pub fn next(&self) -> Handle {
         let turn = self.turn.fetch_add(1, Ordering::Relaxed);
@@ -108,5 +131,18 @@ fn lower_priority() {
             let _ = rustix::process::setpriority_process(thread, nice.saturating_add(PINNED_NICE));
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pool;
+
+    #[tokio::test]
+    async fn single_niced_spawns_one_worker_runtime() {
+        let pool = Pool::single_niced().expect("spawns one niced worker");
+        assert_eq!(pool.runtimes().len(), 1);
+        let ran = pool.next().spawn(async { 42usize }).await.unwrap();
+        assert_eq!(ran, 42);
     }
 }

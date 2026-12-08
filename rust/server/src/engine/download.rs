@@ -11,9 +11,10 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// The block is this large, as is the largest chunk a source hands out.
 pub const BLOCK_BYTES: usize = 256 << 10;
-/// Backing file tiles `BLOCK_BYTES` to this extent so plain HTTP/1.1 `sendfile` moves up to 4 MiB per syscall.
+/// Backing file tiles `BLOCK_BYTES` to this extent so plain HTTP/1.1 `sendfile` moves up to 2 MiB
+/// per syscall from a single x86_64 PMD large page-cache folio while keeping `file` RAM slim.
 #[cfg(target_os = "linux")]
-const SENDFILE_BYTES: usize = 4 << 20;
+const SENDFILE_BYTES: usize = 2 << 20;
 
 /// Read-only backing copy of the download block for zero-copy `sendfile` on plain TCP sockets.
 #[cfg(target_os = "linux")]
@@ -55,15 +56,16 @@ fn create_tmpfile(bytes: &[u8], repeats: usize) -> Option<(Arc<OwnedFd>, usize)>
     use rustix::fs::{Advice, FsWord, Mode, OFlags, fadvise, open, statfs};
     use std::{fs::File, io::Write, num::NonZeroU64};
 
-    const TMPFS_MAGIC: FsWord = 0x0102_1994;
+    // Linux `<linux/magic.h>`: `RAMFS_MAGIC` is not re-exported by `libc`.
     const RAMFS_MAGIC: FsWord = 0x8584_58f6u32 as FsWord;
+    let tmpfs_magic = nix::libc::TMPFS_MAGIC as FsWord;
 
     let total_len = bytes.len() * repeats;
     for dir in ["/var/tmp", "/tmp"] {
         let Ok(fs) = statfs(dir) else {
             continue;
         };
-        if matches!(fs.f_type, TMPFS_MAGIC | RAMFS_MAGIC) {
+        if fs.f_type == tmpfs_magic || fs.f_type == RAMFS_MAGIC {
             continue;
         }
         let Ok(fd) = open(
