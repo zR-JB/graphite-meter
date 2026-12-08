@@ -135,8 +135,8 @@ export type ProbeCommand =
   | {
       type: "start";
       url: string;
-      /** Optional HTTP `/probe` URL for sub-millisecond Resource Timing during idle probing. */
-      httpProbe?: string;
+      /** Enables same-origin HEAD `/probe` Resource Timing during reply-driven idle probing. */
+      sameOriginProbe?: boolean;
       transport: "websocket" | "webtransport";
       intervalMs: number | null;
       maxInFlight: number;

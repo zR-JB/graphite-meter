@@ -128,11 +128,12 @@ export function openProbeChannel(
     if (!websocket && handshakes.throttled.peek()) throw new Error(THROTTLED);
     const url = `${websocket ? target.origin.replace(/^http/, "ws") : target.origin}${route}`;
     const socketUrl = auth.socket(url);
+    const sameOrigin = typeof location !== "undefined" && target.origin === location.origin;
     dialing = !websocket;
     worker.postMessage({
       type: "start",
       url: socketUrl,
-      ...(websocket && socketUrl === url ? { httpProbe: `${target.origin}${ROUTES.probe}` } : {}),
+      ...(websocket && socketUrl === url && sameOrigin ? { sameOriginProbe: true } : {}),
       transport: target.transport,
       intervalMs,
       maxInFlight,

@@ -1,5 +1,6 @@
 // One latency bus (api/wire.md); each connection has its own controller, so a replaced one cannot act.
 import type { Ending, ProbeCommand, ProbeReport } from "../../protocol/messages";
+import { ROUTES } from "../../protocol/routes";
 import { abortable } from "../run/clock";
 import {
   CLOSE_GRACE_MS,
@@ -44,7 +45,10 @@ self.onmessage = ({ data }: MessageEvent<ProbeCommand>) => {
 function start(started: Start): void {
   command = started;
   httpMode =
-    started.transport === "websocket" && started.httpProbe && typeof fetch === "function"
+    started.transport === "websocket" &&
+    started.sameOriginProbe &&
+    typeof fetch === "function" &&
+    typeof self.location?.origin === "string"
       ? "probing"
       : "off";
   httpChecked = 0;
@@ -61,8 +65,8 @@ function start(started: Start): void {
   prober = new Prober(command, clock, {
     dial: () => dial(command),
     send: (text) => {
-      if (httpMode !== "off" && prober.isReplyDriven() && command.httpProbe && connection) {
-        return sendHttpProbe(text, command.httpProbe, connection.signal);
+      if (httpMode !== "off" && prober.isReplyDriven() && connection) {
+        return sendHttpProbe(text, connection.signal);
       }
       return send!(text);
     },
@@ -75,12 +79,13 @@ function start(started: Start): void {
   prober.start();
 }
 
-/** Sends one keep-alive HEAD `/probe` and extracts sub-millisecond network RTT via Resource Timing when available. */
-function sendHttpProbe(text: string, base: string, signal: AbortSignal): void {
+/** Sends one same-origin keep-alive HEAD `/probe` and extracts network RTT via Resource Timing when available. */
+function sendHttpProbe(text: string, signal: AbortSignal): void {
   const id = Number(text.slice(5));
-  const probeUrl = `${base}?p=${id}`;
+  const path = `${ROUTES.probe}?p=${id}`;
+  const fullUrl = new URL(path, self.location.origin).href;
   const sentAt = performance.now();
-  void fetch(probeUrl, { method: "HEAD", cache: "no-store", credentials: "include", signal })
+  void fetch(path, { method: "HEAD", cache: "no-store", credentials: "include", signal })
     .then((res) => {
       if (signal.aborted) return;
       if (!res.ok) {
@@ -92,7 +97,7 @@ function sendHttpProbe(text: string, base: string, signal: AbortSignal): void {
       const wallMs = at - sentAt;
       const entries =
         typeof performance.getEntriesByName === "function"
-          ? (performance.getEntriesByName(probeUrl) as PerformanceResourceTiming[])
+          ? (performance.getEntriesByName(fullUrl) as PerformanceResourceTiming[])
           : [];
       const entry = entries[entries.length - 1];
       const netMs =

@@ -708,7 +708,6 @@ test("one latency bus serves the server's run: a later stage adopts and re-paces
     {
       type: "start",
       url: "wss://peer.example/ws/ping",
-      httpProbe: "https://peer.example/probe",
       transport: "websocket",
       intervalMs: 80,
       maxInFlight: 16,
