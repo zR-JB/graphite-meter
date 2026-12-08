@@ -129,11 +129,14 @@ export function openProbeChannel(
     const url = `${websocket ? target.origin.replace(/^http/, "ws") : target.origin}${route}`;
     const socketUrl = auth.socket(url);
     const sameOrigin = typeof location !== "undefined" && target.origin === location.origin;
+    const probeAuth =
+      websocket && sameOrigin ? auth.request(`${target.origin}${ROUTES.probe}`, "HEAD") : null;
+    const sameOriginProbe = probeAuth !== null && !("Authorization" in probeAuth.headers);
     dialing = !websocket;
     worker.postMessage({
       type: "start",
       url: socketUrl,
-      ...(websocket && socketUrl === url && sameOrigin ? { sameOriginProbe: true } : {}),
+      ...(sameOriginProbe ? { sameOriginProbe: true } : {}),
       ...(idle ? { idle: true } : {}),
       transport: target.transport,
       intervalMs,

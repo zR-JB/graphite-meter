@@ -477,14 +477,14 @@ pub struct PacedSendSock {
 impl PacedSendSock {
     pub const MIN_PACE: Duration = Duration::from_millis(8);
     pub const MAX_PACE: Duration = Duration::from_millis(80);
-    const TOKIO_WRITE_STEP: usize = 512 << 10;
+    const TOKIO_WRITE_STEP: usize = 1 << 20;
     const MIN_ENTER_BURST: u64 = 256 << 10;
     /// Keeps `notsent` oscillating between 50% and 100% (`640–1280 KiB` on 1G, up to `1.75 MiB`
     /// on high-BDP paths) so `tcp_ack` drives TX without starving or bloating `sk_write_queue`.
     const RAW_NOTSENT_MIN: u64 = 1280 << 10;
     const RAW_NOTSENT_MAX: u64 = 1792 << 10;
     const RAW_MIN_REFILL: u64 = 64 << 10;
-    const TAIL_BYTES: u64 = 2 << 20;
+    const TAIL_BYTES: u64 = 512 << 10;
     const MIN_ENTER_DT: Duration = Duration::from_millis(5);
     const MAX_ENTER_DT: Duration = Duration::from_millis(120);
     const DEREG_MIN_CWND: u32 = 100;
