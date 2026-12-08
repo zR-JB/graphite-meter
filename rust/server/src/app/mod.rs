@@ -406,6 +406,53 @@ impl App {
         }))
     }
 
+    /// Runs gate, auth, and finalize for a plain HTTP/1.1 `HEAD /probe` without JSON allocation.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn admit_fast_probe(
+        &self,
+        request: &Request<Body>,
+        connection: &Connection,
+    ) -> Response<Body> {
+        let mut response = match self.gate(request, connection) {
+            Err(answer) => answer,
+            Ok((route, peer)) => {
+                let access = self.auth.access(route, peer.auth(), request.headers());
+                let mut resp = if route != Some(Route::Probe) {
+                    response::status(StatusCode::NOT_FOUND)
+                } else if peer.address().source().is_none() {
+                    response::ambiguous()
+                } else {
+                    let mut ok = Response::new(Body::empty());
+                    let headers = ok.headers_mut();
+                    headers.insert(
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static("application/json"),
+                    );
+                    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                    ok
+                };
+                self.finalize(&mut resp, access.as_ref());
+                resp
+            }
+        };
+        if self.connection_log.is_some() {
+            let (peer, endpoint, status) = (
+                connection.peer,
+                connection.endpoint,
+                response.status().as_u16(),
+            );
+            log!(
+                Debug,
+                "request",
+                "HEAD {} from {peer} on {endpoint:?}: {status}",
+                request.uri().path()
+            );
+        }
+        // `HEAD` carries no response body on the wire even on error responses.
+        *response.body_mut() = Body::empty();
+        response
+    }
+
     /// The verbose throughput lines for the `window` since the last, for each direction that moved or runs.
     pub fn transfer_lines(
         &self,

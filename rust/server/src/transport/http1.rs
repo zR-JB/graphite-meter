@@ -244,6 +244,11 @@ enum ParsedFastHead {
         close: bool,
         body_offset: usize,
     },
+    Probe {
+        request: Request<Body>,
+        close: bool,
+        body_offset: usize,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -298,6 +303,7 @@ fn parse_fast_head(buf: &[u8], split: usize) -> Option<ParsedFastHead> {
     let method = match req.method? {
         "POST" => Method::POST,
         "GET" => Method::GET,
+        "HEAD" => Method::HEAD,
         _ => return None,
     };
     let path = req.path?;
@@ -310,7 +316,8 @@ fn parse_fast_head(buf: &[u8], split: usize) -> Option<ParsedFastHead> {
     }
     let is_upload = method == Method::POST && uri.path() == Route::Upload.path();
     let is_download = method == Method::GET && uri.path() == Route::Download.path();
-    if !is_upload && !is_download {
+    let is_probe = method == Method::HEAD && uri.path() == Route::Probe.path();
+    if !is_upload && !is_download && !is_probe {
         return None;
     }
     let mut builder = Request::builder()
@@ -347,6 +354,15 @@ fn parse_fast_head(buf: &[u8], split: usize) -> Option<ParsedFastHead> {
         Some(ParsedFastHead::Upload {
             request,
             content_length,
+            close,
+            body_offset: split + 4,
+        })
+    } else if is_probe {
+        if content_length.is_some_and(|len| len > 0) {
+            return None;
+        }
+        Some(ParsedFastHead::Probe {
+            request,
             close,
             body_offset: split + 4,
         })
@@ -475,10 +491,135 @@ fn is_fast_prefix(buf: &[u8]) -> bool {
         b"POST /upload?",
         b"GET /download ",
         b"GET /download?",
+        b"HEAD /probe ",
+        b"HEAD /probe?",
     ];
     PREFIXES
         .iter()
         .any(|prefix| buf.starts_with(prefix) || prefix.starts_with(buf))
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    /// Shared per-worker scratch buffer for Linux `recv(MSG_TRUNC)`, avoiding 6 × 256 KiB
+    /// per-connection allocations (the kernel never writes into it when `MSG_TRUNC` is set).
+    static UL_DISCARD: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(target_os = "linux")]
+struct FastProbe {
+    request: Request<Body>,
+    close: bool,
+    body_offset: usize,
+    started: Instant,
+}
+
+/// Serves consecutive `HEAD /probe` requests on the dedicated latency bus runtime (`nice 0`),
+/// re-arming `TCP_QUICKACK` per read so bulk worker preemption never inflates HTTP probe RTTs.
+#[cfg(target_os = "linux")]
+async fn serve_fast_probe_bus(
+    app: Arc<App>,
+    connection: Connection,
+    raw_socket: std::net::TcpStream,
+    mut buf: Vec<u8>,
+    first: FastProbe,
+) -> Option<(std::net::TcpStream, Vec<u8>)> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const MAX_PEEK: usize = 8 << 10;
+
+    let Ok(mut socket) = TcpStream::from_std(raw_socket) else {
+        return None;
+    };
+    let shutdown = app.shutdown().child_token();
+    let mut current = Some(first);
+
+    loop {
+        if let Some(FastProbe {
+            request,
+            close,
+            body_offset,
+            started,
+        }) = current.take()
+        {
+            if buf.len() > body_offset {
+                buf.copy_within(body_offset.., 0);
+                buf.truncate(buf.len() - body_offset);
+            } else {
+                buf.clear();
+            }
+            super::quickack(&socket);
+            let answer = app.admit_fast_probe(&request, &connection);
+            let resp_close = close || !answer.status().is_success();
+            let wire = encode_h1_head(&answer, resp_close);
+            let deadline = started + EXCHANGE_BOUND;
+            if !matches!(
+                tokio::time::timeout_at(deadline, socket.write_all(&wire)).await,
+                Ok(Ok(()))
+            ) {
+                return None;
+            }
+            if resp_close {
+                close_after_reply(&mut socket, false).await;
+                return None;
+            }
+        }
+
+        let wait_deadline = Instant::now() + CONNECTION_IDLE;
+        let mut request_started: Option<Instant> = (!buf.is_empty()).then(Instant::now);
+        let split = loop {
+            if !buf.is_empty()
+                && !buf.starts_with(b"HEAD /probe ")
+                && !buf.starts_with(b"HEAD /probe?")
+                && !b"HEAD /probe ".starts_with(&buf)
+                && !b"HEAD /probe?".starts_with(&buf)
+            {
+                return socket.into_std().ok().map(|raw| (raw, buf));
+            }
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                if pos + 4 > MAX_PEEK {
+                    return socket.into_std().ok().map(|raw| (raw, buf));
+                }
+                break pos;
+            }
+            if buf.len() >= MAX_PEEK {
+                return socket.into_std().ok().map(|raw| (raw, buf));
+            }
+            let deadline = request_started.map_or(wait_deadline, |s| s + EXCHANGE_BOUND);
+            let mut chunk = [0u8; 2048];
+            let read = tokio::select! {
+                biased;
+                () = shutdown.cancelled() => return None,
+                res = tokio::time::timeout_at(deadline, socket.read(&mut chunk)) => match res {
+                    Ok(Ok(n)) => n,
+                    _ => return None,
+                },
+            };
+            if read == 0 {
+                return None;
+            }
+            if request_started.is_none() {
+                request_started = Some(Instant::now());
+            }
+            buf.extend_from_slice(&chunk[..read]);
+        };
+        let started = request_started.unwrap_or_else(Instant::now);
+        match parse_fast_head(&buf, split) {
+            Some(ParsedFastHead::Probe {
+                request,
+                close,
+                body_offset,
+            }) => {
+                current = Some(FastProbe {
+                    request,
+                    close,
+                    body_offset,
+                    started,
+                });
+            }
+            _ => return socket.into_std().ok().map(|raw| (raw, buf)),
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -498,7 +639,6 @@ impl Http1 {
 
         let shutdown = self.app.shutdown().child_token();
         let mut buf: Vec<u8> = Vec::new();
-        let mut discard: Vec<u8> = Vec::new();
         let mut first = true;
 
         loop {
@@ -592,6 +732,40 @@ impl Http1 {
             let exchange = Exchange::until(req_start + EXCHANGE_BOUND);
             let exchange_deadline = exchange.deadline();
             match parsed {
+                ParsedFastHead::Probe {
+                    request,
+                    close,
+                    body_offset,
+                } => {
+                    let Ok(raw_socket) = socket.into_std() else {
+                        return;
+                    };
+                    let mut bus = JoinSet::new();
+                    bus.spawn_on(
+                        serve_fast_probe_bus(
+                            self.app.clone(),
+                            connection.clone(),
+                            raw_socket,
+                            buf,
+                            FastProbe {
+                                request,
+                                close,
+                                body_offset,
+                                started: req_start,
+                            },
+                        ),
+                        &self.buses,
+                    );
+                    let Some(Ok(Some((raw_socket, next_buf)))) = bus.join_next().await else {
+                        return;
+                    };
+                    let Ok(next_socket) = TcpStream::from_std(raw_socket) else {
+                        return;
+                    };
+                    socket = next_socket;
+                    buf = next_buf;
+                    continue;
+                }
                 ParsedFastHead::Download {
                     request,
                     close,
@@ -639,11 +813,11 @@ impl Http1 {
                     } else {
                         buf.clear();
                     }
-                    // On non-loopback paths (`min_rtt >= 1.5 ms`), enforce `TCP_NOTSENT_LOWAT` in
-                    // userspace so `sendfile` never stuffs 6 × 4 MiB into `sk_write_queue`, while
-                    // leaving Linux TCP `SO_SNDBUF` autotuning untouched and skipping local proxy
-                    // loopback hops. On shaped WAN paths (`min_rtt >= 4 ms`), also permit
-                    // epoll-deregistered `Raw` pacing.
+                    // On non-loopback paths (`min_rtt >= 1.5 ms`), enforce `TCP_NOTSENT_LOWAT`
+                    // (512 KiB) in userspace so `sendfile` never stuffs 6 × 4 MiB into
+                    // `sk_write_queue`, while leaving Linux TCP `SO_SNDBUF` autotuning untouched
+                    // and skipping local proxy loopback hops. Shaped WAN paths (`>= 4 ms`) also
+                    // permit epoll-deregistered `Raw` pacing.
                     const BOUNDED_MIN_RTT_US: u32 = 1_500;
                     const WAN_MIN_RTT_US: u32 = 4_000;
                     let path = tcp_path_info(&socket).ok();
@@ -840,10 +1014,22 @@ impl Http1 {
                     }
 
                     let mut remaining = content_length - initial as u64;
-                    if discard.capacity() < (256 << 10) {
-                        discard = Vec::with_capacity(256 << 10);
-                    }
-                    let mut paced = PacedSock::new(socket);
+                    // Skip `Raw` 2 ms sleeping on local reverse-proxy hops (loopback peers or
+                    // sub-1.5 ms peers carrying forwarding headers), where nginx's relayed 16 KiB
+                    // chunks would otherwise micro-stall and inflate loaded upload latency, while
+                    // keeping `PacedSock` active on direct high-speed LAN/veth paths.
+                    const LOCAL_PROXY_RTT_US: u32 = 1_500;
+                    const UL_DISCARD_CAP: usize = 256 << 10;
+                    let has_proxy_header = request.headers().contains_key("x-forwarded-for")
+                        || request.headers().contains_key("x-real-ip")
+                        || request.headers().contains_key("forwarded");
+                    let local_proxy = connection.peer.is_loopback()
+                        || (has_proxy_header
+                            && tcp_path_info(&socket)
+                                .ok()
+                                .is_some_and(|info| info.min_rtt_us < LOCAL_PROXY_RTT_US));
+                    let allow_raw = !local_proxy;
+                    let mut paced = PacedSock::new(socket, allow_raw);
                     let mut unrecorded: usize = 0;
                     let mut since_yield: u64 = 0;
                     let ending = {
@@ -856,8 +1042,15 @@ impl Http1 {
                                 }
                                 break Some(upload.lane.finish());
                             }
-                            let cap = remaining.min(discard.capacity() as u64) as usize;
-                            match paced.recv_trunc(&mut discard, cap) {
+                            let cap = remaining.min(UL_DISCARD_CAP as u64) as usize;
+                            let recv_res = UL_DISCARD.with(|cell| {
+                                let mut discard = cell.borrow_mut();
+                                if discard.capacity() < UL_DISCARD_CAP {
+                                    *discard = Vec::with_capacity(UL_DISCARD_CAP);
+                                }
+                                paced.recv_trunc(&mut discard, cap)
+                            });
+                            match recv_res {
                                 Ok(0) => {
                                     if unrecorded > 0 {
                                         upload.sink.record(unrecorded);
@@ -1290,7 +1483,11 @@ impl<S> Io<S> {
             State::Exchange(Some(watch), bulk) if watch.admitted().is_some() => {
                 let remaining = bulk.unwrap_or(0).saturating_sub(self.read_before_admission);
                 #[cfg(target_os = "linux")]
-                let batch = S::PLAIN && remaining > UPLOAD_READ_MIN;
+                let batch = S::PLAIN
+                    && remaining > UPLOAD_READ_MIN
+                    && tcp_path_info(self.inner.socket())
+                        .ok()
+                        .is_some_and(|info| info.min_rtt_us >= 1_500);
                 #[cfg(not(target_os = "linux"))]
                 let batch = false;
                 self.state = if batch {
