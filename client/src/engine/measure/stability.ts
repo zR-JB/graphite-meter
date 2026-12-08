@@ -8,11 +8,17 @@ export const BUCKET_MS = EDGE_MS;
 export const SCORE_WINDOW_MS = 4_000;
 export const SCORE_BUCKETS = SCORE_WINDOW_MS / BUCKET_MS;
 
-/** Keeps running statistics one value at a time (Welford), exact for any spread at any level. */
+/** Keeps running statistics one value at a time (Welford + anchor-shifted lag-1 cross-product), exact and O(1) memory. */
 export interface Moments {
   count: number;
   mean: number;
   squares: number;
+  /** First rate observed (shift anchor for numerically stable lag-1 autocovariance). */
+  anchor?: number;
+  /** Previous shifted rate `r_{i-1} - anchor`. */
+  last?: number;
+  /** Sum of adjacent shifted products `sum((r_i - anchor) * (r_{i-1} - anchor))`. */
+  adj?: number;
 }
 
 /** `restore` takes a series back to these moments over every rate and over the window open then. */
@@ -70,11 +76,23 @@ export class RateSeries {
     if (this.recent.length > this.keep) this.recent.shift();
   }
 
-  /** The open window's rate count, and its mean's standard error as a share of that mean. */
+  /** The open window's rate count, and its mean's lag-1-adjusted standard error as a share of that mean.
+   *  Browser chunk-holding across 250 ms edges creates negative lag-1 autocorrelation (`gamma1 < 0`) that cancels
+   *  in the window mean (`totalBytes / duration`); flooring at `gamma0 / n` keeps exact boundary variance while
+   *  positive drift (`gamma1 > 0`) stays strictly more conservative than i.i.d. SE. */
   get windowError(): { count: number; relative: number } {
     const m = this.#window;
     if (!m || m.count < 2 || !(m.mean > 0)) return { count: m?.count ?? 0, relative: Infinity };
-    return { count: m.count, relative: Math.sqrt(m.squares / (m.count - 1) / m.count) / m.mean };
+    const n = m.count;
+    const gamma0 = m.squares / n;
+    let varPerBucket = gamma0;
+    if (m.anchor !== undefined && m.last !== undefined && m.adj !== undefined) {
+      const d = m.mean - m.anchor;
+      const lag1Sum = m.adj + d * m.last - (n + 1) * d * d;
+      const gamma1 = lag1Sum / n;
+      varPerBucket = Math.max(gamma0 + 2 * gamma1, gamma0 / n);
+    }
+    return { count: n, relative: Math.sqrt(varPerBucket / (n - 1)) / m.mean };
   }
 
   /** Reads the stabilityPct of every 250 ms rate, or of the open window's. */
@@ -86,6 +104,15 @@ export class RateSeries {
 }
 
 export function add(m: Moments, rate: number): void {
+  if (m.count === 0) {
+    m.anchor = rate;
+    m.last = 0;
+    m.adj = 0;
+  } else if (m.anchor !== undefined && m.last !== undefined && m.adj !== undefined) {
+    const x = rate - m.anchor;
+    m.adj += x * m.last;
+    m.last = x;
+  }
   m.count++;
   const delta = rate - m.mean;
   m.mean += delta / m.count;

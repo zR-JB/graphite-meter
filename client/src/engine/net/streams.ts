@@ -15,11 +15,16 @@ export const BROWSER_POOL = 6;
 /** The server clamps a WebTransport session's lanes here in both directions. */
 export const SESSION_MAX_LANES = 16;
 export const MAX_STREAMS = 128;
-// Upload splits by protocol: under loss HTTP/2 gains from four lanes while HTTP/3 loses.
+// Upload splits by protocol: under loss HTTP/2 gains from four lanes; HTTP/3 uses two overlapping POST lanes to
+// eliminate 1-RTT inter-POST idle gaps and keep the server's QUIC receive window funded continuously.
 const MULTIPLEXED: Partial<Record<HttpProtocol, Record<Direction, number>>> = {
   http2: { down: 1, up: 4 },
-  http3: { down: 1, up: 1 },
+  http3: { down: 1, up: 2 },
 };
+
+/** True in Gecko (Firefox), where worker WebSockets proxy through MainThread IPC behind bulk fetch streams. */
+export const isGecko = (): boolean =>
+  typeof navigator !== "undefined" && /Firefox\//i.test(navigator.userAgent);
 
 type StreamPolicy = TestConfig["transferStreams"];
 

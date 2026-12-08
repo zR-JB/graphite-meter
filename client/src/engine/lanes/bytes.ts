@@ -2,8 +2,8 @@
 import type { Edges } from "../../protocol/messages";
 
 const READ_BYTES = 1024 * 1024;
-/** A server's lanes report together about this often: the page handles 100 a second, and exact counts come from flushes. */
-const REPORT_MS = 10;
+/** A server's lanes report together about this often: 40/s is well within Run's 60 ms tick and cuts Firefox IPC churn. */
+const REPORT_MS = 25;
 const MIB = 1024 * 1024;
 const BLOCK_BYTES = 4 * MIB;
 /** crypto.getRandomValues fills at most this much per call. */
@@ -177,10 +177,13 @@ export function largestPost(
   streams: number,
   sharing: number,
   deviceMemory: number | undefined,
+  chromium = false,
 ): number {
   const [pool, lanes] =
     deviceMemory === undefined
-      ? [128 * MIB, sharing]
+      ? chromium
+        ? [MAX_POST_BYTES, streams]
+        : [128 * MIB, sharing]
       : [deviceMemory <= 2 ? 16 * MIB : deviceMemory <= 4 ? 24 * MIB : MAX_POST_BYTES, streams];
   return Math.max(2 * MIB, Math.floor(pool / Math.max(1, lanes)));
 }

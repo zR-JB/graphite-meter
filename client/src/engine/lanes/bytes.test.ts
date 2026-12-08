@@ -3,17 +3,17 @@ import { ByteReports, largestPost, partBytes } from "./bytes";
 
 const MiB = 1024 * 1024;
 
-test("a server's reporters together report about every 10 ms, whatever their number", () => {
+test("a server's reporters together report about every 25 ms, whatever their number", () => {
   for (const [reporters, expected] of [
-    [1, [10, 20, 30, 40]],
-    [4, [40]],
+    [1, [25, 50, 75, 100]],
+    [4, [100]],
   ] as const) {
     const reported: number[] = [];
     const reports = new ByteReports(() => reported.push(at));
     let at = 0;
     reports.share(reporters);
     reports.flush(0);
-    for (at = 1; at <= 45; at++) reports.count(1, at);
+    for (at = 1; at <= 105; at++) reports.count(1, at);
     expect(reported).toEqual([...expected]);
   }
 });
@@ -103,6 +103,8 @@ test("a lane's largest POST is its device-memory share of its server's lanes, Fi
       largestPost(lanes, sharing, deviceMemory),
       `${lanes} of ${sharing} lanes, ${deviceMemory} GB`,
     ).toBe(expected);
+  // Plain-HTTP Chromium (deviceMemory omitted) uses the full 256 MiB pool per server rather than Firefox's 128 MiB cap.
+  expect(largestPost(6, 6, undefined, true)).toBe(Math.floor((256 * MiB) / 6));
 });
 
 test("no POST spans more than eight parts, which Firefox would copy through a pipe", () => {

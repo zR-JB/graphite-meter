@@ -149,9 +149,9 @@ test("a download counts bytes into the epoch they were read in, from the time it
   });
   await elapse(0);
   body.push("warmup");
-  await elapse(5);
+  await elapse(15);
   const at = performance.timeOrigin + performance.now();
-  await elapse(5);
+  await elapse(15);
   // Read after the window opened, before the lane heard of it.
   body.push("early");
   await elapse(5);
@@ -817,7 +817,7 @@ test("idle same-origin probe uses HEAD /probe Resource Timing at fixed cadence a
       type: "start",
       url: "ws://peer.example/ws/ping",
       sameOriginProbe: true,
-      idle: true,
+      httpProbe: true,
       transport: "websocket",
       intervalMs: 80,
       maxInFlight: 16,
