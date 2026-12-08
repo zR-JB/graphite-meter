@@ -28,9 +28,9 @@
   {
     "ecosystem": "cargo",
     "name": "rustfs-mimalloc",
-    "version": "0.7.6",
+    "version": "0.8.0",
     "upstream": "registry+https://github.com/rust-lang/crates.io-index",
-    "upstreamRevision": "9aa8e45f34b3d02f7d4b088223ecb5b82d0d3ce7",
+    "upstreamRevision": "5f27a0a4a19a87653d1e9de82dc404831e0ca06d",
     "licenseExpression": "Apache-2.0",
     "modified": false,
     "artifactScopes": [
@@ -44,14 +44,14 @@
         "kind": "license"
       }
     ],
-    "reviewNotes": "Published crate archive SHA-256 ff6d7f992eb2815f5228759a5d01d68ac45395af787f9e0819c26f66461e76c0. Exact source: https://github.com/houseme/rustfs-mimalloc/tree/9aa8e45f34b3d02f7d4b088223ecb5b82d0d3ce7 (tag v0.7.6). The package declares Apache-2.0 but omits its root LICENSE. Retain the exact revision's LICENSE, fetched from https://raw.githubusercontent.com/houseme/rustfs-mimalloc/9aa8e45f34b3d02f7d4b088223ecb5b82d0d3ce7/LICENSE, including houseme copyright, Apache grant, patent terms and disclaimer. No root NOTICE file exists at that revision. Third-party source is unmodified."
+    "reviewNotes": "Published crate archive SHA-256 75d37ee20ffc25ce4f25051be32fd2d736ee6a4625ff69cccbf7b1eb931aaf03. Exact source: https://github.com/houseme/rustfs-mimalloc/tree/5f27a0a4a19a87653d1e9de82dc404831e0ca06d (tag v0.8.0). The package declares Apache-2.0 but omits its root LICENSE. Retain the exact revision's LICENSE, fetched from https://raw.githubusercontent.com/houseme/rustfs-mimalloc/5f27a0a4a19a87653d1e9de82dc404831e0ca06d/LICENSE, including houseme copyright, Apache grant, patent terms and disclaimer. No root NOTICE file exists at that revision. Third-party source is unmodified."
   },
   {
     "ecosystem": "cargo",
     "name": "rustfs-mimalloc-sys",
-    "version": "0.7.6",
+    "version": "0.8.0",
     "upstream": "registry+https://github.com/rust-lang/crates.io-index",
-    "upstreamRevision": "9aa8e45f34b3d02f7d4b088223ecb5b82d0d3ce7",
+    "upstreamRevision": "5f27a0a4a19a87653d1e9de82dc404831e0ca06d",
     "licenseExpression": "Apache-2.0",
     "modified": false,
     "artifactScopes": [
@@ -70,7 +70,7 @@
         "kind": "license"
       }
     ],
-    "reviewNotes": "Published crate archive SHA-256 a777d2a90e549f4447d45257e6c3d4a01b41e35f398a7390b174401ea5dbf49e. Exact source: https://github.com/houseme/rustfs-mimalloc/tree/9aa8e45f34b3d02f7d4b088223ecb5b82d0d3ce7 (tag v0.7.6). The package declares Apache-2.0 but omits its root LICENSE. Retain the exact revision's LICENSE, fetched from https://raw.githubusercontent.com/houseme/rustfs-mimalloc/9aa8e45f34b3d02f7d4b088223ecb5b82d0d3ce7/LICENSE, including houseme copyright, Apache grant, patent terms and disclaimer. No root NOTICE file exists at that revision. Third-party source is unmodified. Also retain the packaged Microsoft Corporation/Daan Leijen MIT copyright, permission and disclaimer. The wrapper release pins Microsoft mimalloc commit 1ec5a5dac8b1c348f9535dd7f4275c91fa2982a3 (v3.7.3). Source: https://github.com/microsoft/mimalloc/tree/1ec5a5dac8b1c348f9535dd7f4275c91fa2982a3. The MIT license is unchanged. Both Apache-2.0 wrapper and MIT native obligations apply. The workspace enables no_profile, which builds with MI_PROFILE=0 and MI_PROFILE_USE_BUILTIN=1. Native link inputs and imports remain subject to release verification."
+    "reviewNotes": "Published crate archive SHA-256 fad89b8a01289986170f59f006bcf4c40d63cc3ff0dbc322dc0998bc54a4f7d1. Exact source: https://github.com/houseme/rustfs-mimalloc/tree/5f27a0a4a19a87653d1e9de82dc404831e0ca06d (tag v0.8.0). The package declares Apache-2.0 but omits its root LICENSE. Retain the exact revision's LICENSE, fetched from https://raw.githubusercontent.com/houseme/rustfs-mimalloc/5f27a0a4a19a87653d1e9de82dc404831e0ca06d/LICENSE, including houseme copyright, Apache grant, patent terms and disclaimer. No root NOTICE file exists at that revision. Third-party source is unmodified. Also retain the packaged Microsoft Corporation/Daan Leijen MIT copyright, permission and disclaimer. The wrapper release pins Microsoft mimalloc commit 8dc997f048c66dedf30d46904e334b180d121595 (v3.7.3). Source: https://github.com/microsoft/mimalloc/tree/8dc997f048c66dedf30d46904e334b180d121595. The MIT license is unchanged. Both Apache-2.0 wrapper and MIT native obligations apply. The workspace enables no_profile, which builds with MI_PROFILE=0 and MI_PROFILE_USE_BUILTIN=1. Native link inputs and imports remain subject to release verification."
   },
   {
     "ecosystem": "cargo",
