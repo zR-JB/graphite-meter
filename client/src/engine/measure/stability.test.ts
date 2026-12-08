@@ -36,3 +36,20 @@ test("a series keeps only its latest rates", () => {
   for (let bucket = 0; bucket < 240; bucket++) series.observe(bucket, 250);
   expect(series.recent).toEqual(Array.from({ length: 16 }, (_, i) => (224 + i) * 4));
 });
+
+test("windowError cancels negative lag-1 chunk-hold aliasing while staying conservative under drift", () => {
+  // Alternating ±2% across 250 ms edges (chunk-hold aliasing, true mean = 1000 B/s):
+  // naive i.i.d. SE over 16 buckets is 0.50% (> 0.25%), while lag-1-adjusted SE cancels interior aliasing.
+  const aliased = new RateSeries();
+  aliased.openWindow();
+  for (let i = 0; i < 16; i++) aliased.observe((i % 2 === 0 ? 980 : 1_020) / 4, 250);
+  expect(aliased.windowError.count).toBe(16);
+  expect(aliased.windowError.relative).toBeLessThan(0.0025);
+
+  // Positive autocorrelation (monotonic ramp / slow wave of the same ±2% amplitude):
+  // lag-1-adjusted SE must stay strictly above the naive i.i.d. SE (~0.50%) so it never early-finishes on drift.
+  const drifting = new RateSeries();
+  drifting.openWindow();
+  for (let i = 0; i < 16; i++) drifting.observe((i < 8 ? 980 : 1_020) / 4, 250);
+  expect(drifting.windowError.relative).toBeGreaterThan(0.005);
+});

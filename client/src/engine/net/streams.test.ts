@@ -99,11 +99,11 @@ test("one server's lanes: HTTP/1.1 keeps a control connection while it probes or
       { down: 1, up: 4 },
     ],
     [
-      "HTTP/3 keeps one each way",
+      "HTTP/3 overlaps two upload lanes and keeps one download lane",
       [server("A", "http3")],
       stage(["down", "up"]),
       auto(6),
-      { down: 1, up: 1 },
+      { down: 1, up: 2 },
     ],
     [
       "a WebTransport session runs one stream",

@@ -26,9 +26,9 @@ let queued = false;
 let send: Send | null = null;
 
 let command: Start;
-/** Idle HTTP Resource Timing mode: probes capability on warmup, active when Resource Timing is available, off otherwise. */
+/** HTTP Resource Timing mode: probes capability on warmup, active when Resource Timing is available, off otherwise. */
 let httpMode: "probing" | "active" | "off" = "off";
-let idleStage = false;
+let httpProbeStage = false;
 let httpChecked = 0;
 let httpCount = 0;
 const httpWaiters = new Map<string, (entry: PerformanceResourceTiming) => void>();
@@ -100,7 +100,7 @@ function readResourceTiming(fullUrl: string, signal: AbortSignal): Promise<numbe
       } else {
         done(null);
       }
-    }, 5);
+    }, 100);
     signal.addEventListener("abort", onAbort, { once: true });
     httpWaiters.set(fullUrl, (entry) => done(extractNetMs(entry)));
   });
@@ -114,14 +114,14 @@ self.onmessage = ({ data }: MessageEvent<ProbeCommand>) => {
   } else if (data.type === "measure") prober.measure();
   else if (data.type === "warm") prober.warm();
   else if (data.type === "pace") {
-    idleStage = Boolean(data.idle);
+    httpProbeStage = Boolean(data.httpProbe);
     prober.pace(data.intervalMs, data.maxInFlight);
   } else prober.stop(data.id);
 };
 
 function start(started: Start): void {
   command = started;
-  idleStage = Boolean(started.idle);
+  httpProbeStage = Boolean(started.httpProbe);
   httpMode =
     started.transport === "websocket" &&
     started.sameOriginProbe &&
@@ -146,7 +146,7 @@ function start(started: Start): void {
   prober = new Prober(command, clock, {
     dial: () => dial(command),
     send: (text) => {
-      if (httpMode !== "off" && idleStage && connection) {
+      if (httpMode !== "off" && httpProbeStage && connection) {
         return sendHttpProbe(text, connection.signal);
       }
       return send!(text);
@@ -171,8 +171,9 @@ function sendHttpProbe(text: string, signal: AbortSignal): void {
       method: "HEAD",
       cache: "no-store",
       credentials: "include",
+      priority: "high",
       signal,
-    });
+    } as RequestInit);
     if (signal.aborted) return;
     if (!res.ok) {
       httpMode = "off";

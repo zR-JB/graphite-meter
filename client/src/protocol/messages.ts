@@ -135,10 +135,10 @@ export type ProbeCommand =
   | {
       type: "start";
       url: string;
-      /** Enables same-origin HEAD `/probe` Resource Timing during idle latency stages. */
+      /** Enables same-origin HEAD `/probe` Resource Timing when a dedicated HTTP/1.1 slot is free. */
       sameOriginProbe?: boolean;
-      /** True while probing an idle latency stage (no concurrent bulk transfer lanes). */
-      idle?: boolean;
+      /** True when this stage can send HEAD `/probe` Resource Timing without contending with bulk lanes. */
+      httpProbe?: boolean;
       transport: "websocket" | "webtransport";
       intervalMs: number | null;
       maxInFlight: number;
@@ -146,7 +146,7 @@ export type ProbeCommand =
   | { type: "measure" }
   /** Reports replies before the window, for a latency warmup to show, until `measure` or `stop`. */
   | { type: "warm" }
-  | { type: "pace"; intervalMs: number | null; maxInFlight?: number; idle?: boolean }
+  | { type: "pace"; intervalMs: number | null; maxInFlight?: number; httpProbe?: boolean }
   /** Dials again after the bus stalled; the worker redials on its own only at the server's bound. */
   | { type: "dial" }
   /** Ends the measured window. `drained` acknowledges the latest stop once the window's probes resolved. */

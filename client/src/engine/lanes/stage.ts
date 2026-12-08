@@ -1,7 +1,7 @@
 // One server's resources for one stage; a failure or ended sign-in reaches the run once.
 import type { LaneCommand, SessionCommand } from "../../protocol/messages";
 import { ROUTES } from "../../protocol/routes";
-import { BROWSER_POOL, feedSocket, needsPings } from "../net/streams";
+import { BROWSER_POOL, feedSocket, isGecko, needsPings } from "../net/streams";
 import {
   CADENCE_MS,
   SignInRequired,
@@ -251,9 +251,14 @@ class Stage implements StageResources {
     };
     const { target } = server.latency;
     const idle = activity.stage === "latency";
+    const http1Transfer =
+      server.throughput.target.transport === "fetch-stream" &&
+      server.throughput.fetch.protocol !== "http2" &&
+      server.throughput.fetch.protocol !== "http3";
+    const httpProbe = idle || (isGecko() && target.transport === "websocket" && http1Transfer);
     // A handshake behind a stage's own transfers can take seconds, so a stage adopts the server's bus already open.
     const adopted = bus.adopt(target, own);
-    adopted?.pace(intervalMs, maxInFlight, idle);
+    adopted?.pace(intervalMs, maxInFlight, httpProbe);
     if (!adopted && target.transport !== "websocket" && handshakes.throttled.peek()) {
       // Loaded latency never holds throughput back.
       if (idle) throw new StageFailure("path-failed", THROTTLED);
@@ -262,7 +267,14 @@ class Stage implements StageResources {
     this.#probes =
       adopted ??
       bus.take(
-        { target, auth: server.auth, control: server.server.url, intervalMs, maxInFlight, idle },
+        {
+          target,
+          auth: server.auth,
+          control: server.server.url,
+          intervalMs,
+          maxInFlight,
+          httpProbe,
+        },
         own,
       );
     // The latency warmup shows its replies before its window counts any.

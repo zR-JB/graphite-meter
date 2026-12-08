@@ -280,8 +280,8 @@ export interface ProbeChannelOptions {
   intervalMs: number | null;
   /** Probes in flight at most; a full window skips a send, never times one out. */
   maxInFlight: number;
-  /** True while probing an idle latency stage (no concurrent bulk transfer lanes). */
-  idle?: boolean;
+  /** True when this stage can send HEAD `/probe` Resource Timing without contending with bulk lanes. */
+  httpProbe?: boolean;
 }
 export interface ProbeChannelEvents {
   ready(): void;
@@ -302,7 +302,7 @@ export interface ProbeChannel {
   /** Until `measure` or `stop`, replies arrive as `unmeasured` round trips: a latency warmup's live reading. */
   warm(): void;
   /** Probes at this start-to-start spacing (null: on each reply), at most `maxInFlight` in flight, from the next send on. */
-  pace(intervalMs: number | null, maxInFlight?: number, idle?: boolean): void;
+  pace(intervalMs: number | null, maxInFlight?: number, httpProbe?: boolean): void;
   /** Ends the measured window: its probes drain to their deadlines outside it, and the bus probes on, unmeasured, until disposed. */
   stop(): Promise<void>;
   /** Immediate release; `incomplete` first reports the probes it cuts off. */
