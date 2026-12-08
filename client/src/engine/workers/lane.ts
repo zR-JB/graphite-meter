@@ -13,12 +13,15 @@ import { downloadRefused, lost, refused } from "../lanes/endings";
 
 /** A POST sends for at least this long: each answer idles its lane for a turnaround the other lanes cannot fully cover. */
 const TARGET_POST_MS = 2_000;
-/** Longest POST target on high-RTT links: bounds ramp & stop latency while keeping turnaround overhead under 5%. */
+/** Longest POST target on high-RTT links: bounds ramp & stop latency while keeping 160 ms turnaround overhead ~3%. */
 const MAX_POST_MS = 5_000;
 /** Round trips a POST sends for, as each answer idles its lane for about one: keeps high-RTT lanes ≥ 96% busy. */
-const TURNAROUNDS = 25;
+const TURNAROUNDS = 30;
 /** The first and smallest POST, below which per-request overhead dominates. */
 const MIN_POST_BYTES = 128 * 1024;
+/** Initial POST size on high-RTT paths (>= 80 ms) so ramp completes inside warmup without oversized tail POSTs. */
+const HIGH_RTT_POST_BYTES = 512 * 1024;
+const HIGH_RTT_MS = 80;
 /** An upload's answer is a short record; a peer that sends more is not kept waiting for. */
 const MAX_ANSWER_BYTES = 64 * 1024;
 /** Bodies last at least this long: while the stage's end is unknown, so the last ends in its warmup, and past its end, so a stop waits for one. */
@@ -112,7 +115,12 @@ async function bodies(
 ): Promise<LaneReport> {
   reports.measure(epoch);
   reports.share(streams);
-  const init: RequestInit = { ...request, cache: "no-store", signal };
+  const init: RequestInit = {
+    ...request,
+    cache: "no-store",
+    priority: "low",
+    signal,
+  } as RequestInit;
   for (;;) {
     try {
       const sentAt = performance.now();
@@ -171,10 +179,13 @@ async function upload(
   { url, request, streams, sharing, rttMs, lane }: Extract<LaneCommand, { type: "upload" }>,
   signal: AbortSignal,
 ): Promise<LaneReport> {
+  const chromium =
+    typeof navigator !== "undefined" && /Chrom(?:e|ium)\//i.test(navigator.userAgent);
   const largest = largestPost(
     streams,
     sharing,
     (navigator as { deviceMemory?: number }).deviceMemory,
+    chromium,
   );
   const size = partBytes(largest);
   if (size !== partSize) {
@@ -187,7 +198,10 @@ async function upload(
       .then((file) => size === partSize && (body = repeated(file)), ignore);
   }
   const spread = laneSpread(lane, streams);
-  let bytes = MIN_POST_BYTES;
+  let bytes =
+    rttMs !== null && rttMs >= HIGH_RTT_MS
+      ? Math.min(largest, HIGH_RTT_POST_BYTES)
+      : MIN_POST_BYTES;
   let rate = 0;
   // Subtract turnaround only when a measured RTT exists; otherwise an unknown RTT would treat POST #1's transfer time as RTT.
   let turnaround = rttMs;
@@ -198,8 +212,9 @@ async function upload(
         ...request,
         method: "POST",
         body: body.slice(0, bytes),
+        priority: "low",
         signal,
-      });
+      } as RequestInit);
       // An unread echo pins the keep-alive connection the next POST needs; it is counted, never kept.
       if (!(await drained(response)))
         return { type: "broken", detail: "the upload answer was too large" };
@@ -219,7 +234,8 @@ async function upload(
       const weight = bytes < largest && elapsedMs < TARGET_POST_MS / 2 ? 0.5 : 0.3;
       rate = rate ? weight * instant + (1 - weight) * rate : instant;
       const want = (rate * sendMs * spread) / 1000;
-      const grow = elapsedMs < sendMs / 2 ? bytes * 4 : bytes * 2;
+      const grow =
+        elapsedMs < sendMs / 4 ? bytes * 8 : elapsedMs < sendMs / 2 ? bytes * 4 : bytes * 2;
       bytes = Math.floor(
         Math.min(largest, Math.max(MIN_POST_BYTES, bytes / 2, Math.min(grow, want))),
       );

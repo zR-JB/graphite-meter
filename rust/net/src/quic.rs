@@ -21,6 +21,9 @@ const STREAM_RECEIVE_WINDOW: u32 = 32 << 20;
 pub const RECEIVE_WINDOW: u32 = 48 << 20;
 /// The first connection receive window, from which autotuning starts.
 pub const INITIAL_RECEIVE_WINDOW: u32 = 768 << 10;
+/// Funded server uploads start at 2 MiB so high-BDP and lossy browser HTTP/3 or WebTransport
+/// uploads do not stall on slow receive-window autotuning while unadmitted peers stay at the floor.
+const SERVER_INITIAL_RECEIVE_WINDOW: u32 = 2 << 20;
 /// A server connection's receive window until an admitted upload reads: one maximal HTTP/3 frame.
 pub const RECEIVE_WINDOW_FLOOR: u32 = 64 << 10;
 /// The send window a server connection starts at and tunes back to.
@@ -58,7 +61,7 @@ pub fn server_transport(requests: u32) -> TransportConfig {
     transport.max_concurrent_uni_streams(SERVER_UNI_STREAMS.into());
     transport.stream_receive_window(STREAM_RECEIVE_WINDOW.into());
     transport.receive_window(RECEIVE_WINDOW_FLOOR.into());
-    transport.initial_receive_window(Some(INITIAL_RECEIVE_WINDOW.into()));
+    transport.initial_receive_window(Some(SERVER_INITIAL_RECEIVE_WINDOW.into()));
     transport.send_window(MIN_SEND_WINDOW);
     transport.datagram_receive_buffer_size(Some(SERVER_DATAGRAM_BUFFER));
     transport.datagram_send_buffer_size(SERVER_DATAGRAM_BUFFER);
