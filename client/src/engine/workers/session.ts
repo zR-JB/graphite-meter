@@ -250,14 +250,19 @@ class Session {
   }
 
   async #writeStream(transport: WebTransport, block: Uint8Array<ArrayBuffer>): Promise<void> {
+    /** 256 KiB slices keep Chromium's Mojo DataPipe filled continuously instead of draining on 4 MiB turns. */
+    const WT_CHUNK_BYTES = 256 * 1024;
     try {
       const writer = (await transport.createUnidirectionalStream()).getWriter();
       let yielded = performance.now();
       let unclocked = 0;
+      let offset = 0;
       while (this.#state === "open") {
         await writer.ready;
         if (this.#state !== "open") break;
-        writer.write(block).catch(this.#broken);
+        const end = Math.min(block.byteLength, offset + WT_CHUNK_BYTES);
+        writer.write(block.subarray(offset, end)).catch(this.#broken);
+        offset = end >= block.byteLength ? 0 : end;
         if (++unclocked < CLOCK_EVERY) continue;
         unclocked = 0;
         if (performance.now() - yielded < YIELD_MS) continue;

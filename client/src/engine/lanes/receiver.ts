@@ -68,6 +68,7 @@ export class Receiver {
   #advanced = true;
   #heard = () => {};
   #inFlight: Promise<Checkpoint | null> | null = null;
+  #slowCheckpoint: AbortController | null = null;
 
   constructor(
     host: ReceiverHost,
@@ -142,6 +143,7 @@ export class Receiver {
     if (final) return this.#final(AbortSignal.any([signal, AbortSignal.timeout(CHECKPOINT_MS)]));
     if (!this.#inFlight) {
       const done = new AbortController();
+      this.#slowCheckpoint = done;
       if (this.#host.onSlowCheckpoint)
         void delay(SLOW_CHECKPOINT_MS, AbortSignal.any([this.#closed.signal, done.signal])).then(
           () => {
@@ -151,6 +153,7 @@ export class Receiver {
         );
       this.#inFlight = this.#request().finally(() => {
         done.abort();
+        if (this.#slowCheckpoint === done) this.#slowCheckpoint = null;
         this.#inFlight = null;
       });
     }
@@ -199,6 +202,8 @@ export class Receiver {
     if (checkpoint.bytes < bytes || checkpoint.nanos < nanos) return false;
     if (checkpoint.nanos > nanos) {
       this.#advanced = true;
+      // The live feed already advanced, so a queued opening HTTP checkpoint must not park lane 6.
+      this.#slowCheckpoint?.abort();
       this.#heard();
     }
     this.#last = checkpoint;
