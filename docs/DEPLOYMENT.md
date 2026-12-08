@@ -255,14 +255,20 @@ endpoint directly when WebTransport is required.
 Merge this into your HTTPS server. The example omits certificate setup:
 
 ```nginx
+upstream graphite_meter {
+    server graphite-meter:7246;
+    keepalive 32;
+    keepalive_timeout 10s;
+}
+
 map $http_upgrade $connection_upgrade {
     default upgrade;
-    ''      close;
+    ''      '';
 }
 
 server {
     location / {
-        proxy_pass http://graphite-meter:7246;
+        proxy_pass http://graphite_meter;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
@@ -281,6 +287,9 @@ server {
     }
 }
 ```
+
+`keepalive 32` with `keepalive_timeout 10s` reuses upstream HTTP/1.1 connections across `POST /upload` and `HEAD /probe`
+requests while dropping idle ones before Graphite Meter closes them at 15 s.
 
 In Nginx Proxy Manager, create a Proxy Host with WebSocket support on and caching off, and put a complete
 `location / { ... }` block with the directives above under Advanced. Write
