@@ -899,7 +899,10 @@ async fn direct_download(
     let mut remaining = total - initial;
     // Linux `MSG_TRUNC` never writes to this buffer; uninitialized capacity touches zero physical pages.
     let mut discard: Vec<u8> = Vec::with_capacity(256 << 10);
-    let mut paced = PacedSock::new(socket);
+    let allow_raw = graphite_meter_net::lowat::tcp_path_info(&socket)
+        .ok()
+        .is_some_and(|info| info.min_rtt_us >= 1_500);
+    let mut paced = PacedSock::new(socket, allow_raw);
     let mut unrecorded: u64 = 0;
     let mut since_yield: u64 = 0;
     let mut pace_sleep = std::pin::pin!(tokio::time::sleep(PacedSock::PACE));

@@ -30,7 +30,20 @@ pub struct Served {
 
 struct Tagged {
     asset: &'static Asset,
-    tag: HeaderValue,
+    tag: OnceLock<HeaderValue>,
+}
+
+impl Tagged {
+    fn new(asset: &'static Asset) -> Self {
+        Self {
+            asset,
+            tag: OnceLock::new(),
+        }
+    }
+
+    fn etag(&self) -> &HeaderValue {
+        self.tag.get_or_init(|| tag(self.asset.bytes))
+    }
 }
 
 /// A served name's optional uncompressed copy and its precompressed brotli/gzip copies, in preference order.
@@ -91,11 +104,7 @@ impl Assets {
             let html = std::str::from_utf8(html).expect("the build checked the index");
             Bytes::from(html.replacen("</head>", &format!("{meta}</head>"), 1))
         });
-        let tagged = |asset: &'static Asset| Tagged {
-            asset,
-            tag: tag(asset.bytes),
-        };
-        let copy = |path: &str| files.iter().find(|file| file.path == path).map(tagged);
+        let copy = |path: &str| files.iter().find(|file| file.path == path).map(Tagged::new);
         let mut names: Vec<(&'static str, &'static str)> = Vec::new();
         for file in files {
             if file.path == "index.html" {
@@ -200,14 +209,14 @@ impl Assets {
                     copy.asset.content_type,
                     cache,
                     Bytes::from_static(copy.asset.bytes),
-                    Some(&copy.tag),
+                    Some(copy.etag()),
                 )
             } else if let Some(plain) = &file.plain {
                 (
                     plain.asset.content_type,
                     cache,
                     Bytes::from_static(plain.asset.bytes),
-                    Some(&plain.tag),
+                    Some(plain.etag()),
                 )
             } else {
                 let (bytes, tag) = file
