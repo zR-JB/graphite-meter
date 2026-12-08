@@ -20,7 +20,7 @@ import {
 const STOP_MARGIN_MS = 250;
 
 export function openProbeChannel(
-  { target, auth, control, intervalMs, maxInFlight }: ProbeChannelOptions,
+  { target, auth, control, intervalMs, maxInFlight, idle }: ProbeChannelOptions,
   events: ProbeChannelEvents,
 ): LatencyBus {
   const websocket = target.transport === "websocket";
@@ -134,6 +134,7 @@ export function openProbeChannel(
       type: "start",
       url: socketUrl,
       ...(websocket && socketUrl === url && sameOrigin ? { sameOriginProbe: true } : {}),
+      ...(idle ? { idle: true } : {}),
       transport: target.transport,
       intervalMs,
       maxInFlight,
@@ -154,9 +155,14 @@ export function openProbeChannel(
     warm() {
       if (!released.signal.aborted) worker.postMessage({ type: "warm" } satisfies ProbeCommand);
     },
-    pace(intervalMs, maxInFlight) {
+    pace(intervalMs, maxInFlight, idle) {
       if (!released.signal.aborted)
-        worker.postMessage({ type: "pace", intervalMs, maxInFlight } satisfies ProbeCommand);
+        worker.postMessage({
+          type: "pace",
+          intervalMs,
+          maxInFlight,
+          ...(idle ? { idle: true } : {}),
+        } satisfies ProbeCommand);
     },
     stop() {
       if (released.signal.aborted) return Promise.resolve();
@@ -205,7 +211,7 @@ export function createBusSlot(open: OpenProbeChannel, parked: ProbeChannelEvents
     take(options, events) {
       const adopted = slot.adopt(options.target, events);
       if (adopted) {
-        adopted.pace(options.intervalMs, options.maxInFlight);
+        adopted.pace(options.intervalMs, options.maxInFlight, options.idle);
         return adopted;
       }
       slot.dispose();

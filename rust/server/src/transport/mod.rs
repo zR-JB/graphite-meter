@@ -60,7 +60,7 @@ impl Burst {
 
 const FEED_NOTSENT_LOWAT: u32 = 1 << 10;
 /// Unsent bytes past this sit in kernel memory without making an HTTP/1.1 transfer faster.
-const NOTSENT_LOWAT: u32 = 768 << 10;
+const NOTSENT_LOWAT: u32 = 1 << 20;
 
 /// Caps the bytes a socket keeps unsent, which pile up only once its window is full.
 pub(crate) fn bound_unsent(socket: &TcpStream, bytes: u32) -> bool {

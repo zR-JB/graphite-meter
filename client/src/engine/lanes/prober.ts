@@ -125,11 +125,6 @@ export class Prober {
     this.#finish();
   }
 
-  /** True while probing in reply-driven idle mode (no fixed loaded cadence). */
-  isReplyDriven(): boolean {
-    return this.#pace.intervalMs === null;
-  }
-
   /** A message from the server, read at `at` before it was parsed. */
   frame(text: string, at: number): void {
     if (this.#state !== "open") return;

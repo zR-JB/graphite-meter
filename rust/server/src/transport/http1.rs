@@ -639,11 +639,12 @@ impl Http1 {
                     } else {
                         buf.clear();
                     }
-                    // On non-loopback paths (`min_rtt >= 1 ms`), enforce `TCP_NOTSENT_LOWAT` in
+                    // On non-loopback paths (`min_rtt >= 1.5 ms`), enforce `TCP_NOTSENT_LOWAT` in
                     // userspace so `sendfile` never stuffs 6 × 4 MiB into `sk_write_queue`, while
-                    // leaving Linux TCP `SO_SNDBUF` autotuning untouched. On shaped WAN paths
-                    // (`min_rtt >= 4 ms`), also permit epoll-deregistered `Raw` pacing.
-                    const BOUNDED_MIN_RTT_US: u32 = 1_000;
+                    // leaving Linux TCP `SO_SNDBUF` autotuning untouched and skipping local proxy
+                    // loopback hops. On shaped WAN paths (`min_rtt >= 4 ms`), also permit
+                    // epoll-deregistered `Raw` pacing.
+                    const BOUNDED_MIN_RTT_US: u32 = 1_500;
                     const WAN_MIN_RTT_US: u32 = 4_000;
                     let path = tcp_path_info(&socket).ok();
                     let wan = path.is_some_and(|info| info.min_rtt_us >= WAN_MIN_RTT_US);

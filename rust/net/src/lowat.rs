@@ -435,6 +435,10 @@ fn set_internal_pacing_fd(socket: &impl AsFd, enabled: bool) -> io::Result<()> {
     setsockopt(socket, MaxPacingRate, &rate).map_err(io::Error::from)
 }
 
+fn set_notsent_lowat_fd(socket: &impl AsFd, bytes: u32) {
+    let _ = socket2::SockRef::from(socket).set_tcp_notsent_lowat(bytes);
+}
+
 /// Action returned by [`PacedSendSock::sendfile`] after one non-blocking write attempt.
 pub enum SendOutcome {
     /// Wrote `bytes` in `Tokio` mode (or wrapping around the sendfile tile in `Raw` mode); caller may keep looping.
@@ -462,6 +466,8 @@ pub struct PacedSendSock {
     last_wb: Option<Instant>,
     burst: u64,
     raw_burst: u64,
+    raw_drained: u64,
+    raw_last_notsent: Option<u64>,
     raw_was_empty: bool,
     steady_refills: u8,
     pace: Duration,
@@ -473,8 +479,10 @@ impl PacedSendSock {
     pub const MAX_PACE: Duration = Duration::from_millis(80);
     const TOKIO_WRITE_STEP: usize = 512 << 10;
     const MIN_ENTER_BURST: u64 = 256 << 10;
-    const RAW_NOTSENT_MIN: u64 = 768 << 10;
-    const RAW_NOTSENT_MAX: u64 = 1536 << 10;
+    /// Keeps `notsent` oscillating between 50% and 100% (`640–1280 KiB` on 1G, up to `1.75 MiB`
+    /// on high-BDP paths) so `tcp_ack` drives TX without starving or bloating `sk_write_queue`.
+    const RAW_NOTSENT_MIN: u64 = 1280 << 10;
+    const RAW_NOTSENT_MAX: u64 = 1792 << 10;
     const RAW_MIN_REFILL: u64 = 64 << 10;
     const TAIL_BYTES: u64 = 2 << 20;
     const MIN_ENTER_DT: Duration = Duration::from_millis(5);
@@ -491,6 +499,8 @@ impl PacedSendSock {
             last_wb: None,
             burst: 0,
             raw_burst: 0,
+            raw_drained: 0,
+            raw_last_notsent: None,
             raw_was_empty: false,
             steady_refills: 0,
             pace: Duration::from_millis(25),
@@ -529,12 +539,19 @@ impl PacedSendSock {
                 let cur = u64::from(info.notsent_bytes);
                 if self.raw_burst == 0 {
                     self.raw_was_empty = cur == 0;
+                    self.raw_drained = self
+                        .raw_last_notsent
+                        .map_or(target_notsent.saturating_sub(cur), |prev| {
+                            prev.saturating_sub(cur)
+                        });
                 }
                 let want = target_notsent.saturating_sub(cur);
                 if want < Self::RAW_MIN_REFILL {
                     if self.raw_burst > 0 {
                         let moved = std::mem::take(&mut self.raw_burst);
-                        self.adjust_pace(moved, target_notsent);
+                        let drained = self.raw_drained.max(moved);
+                        self.raw_last_notsent = Some(cur);
+                        self.adjust_pace(drained, target_notsent);
                         return Ok(SendOutcome::Sleep(self.pace));
                     }
                     self.stalls = self.stalls.saturating_add(1);
@@ -542,6 +559,7 @@ impl PacedSendSock {
                         self.reattach()?;
                         return Ok(SendOutcome::Writable);
                     }
+                    self.raw_last_notsent = Some(cur);
                     self.pace = (self.pace * 2).min(Self::MAX_PACE);
                     return Ok(SendOutcome::Sleep(self.pace));
                 }
@@ -562,7 +580,9 @@ impl PacedSendSock {
                             return Ok(SendOutcome::Wrote(n));
                         }
                         let moved = std::mem::take(&mut self.raw_burst);
-                        self.adjust_pace(moved, target_notsent);
+                        let drained = self.raw_drained.max(moved);
+                        self.raw_last_notsent = Some(cur.saturating_add(n as u64));
+                        self.adjust_pace(drained, target_notsent);
                         Ok(SendOutcome::WroteAndSleep {
                             bytes: n,
                             wait: self.pace,
@@ -574,7 +594,9 @@ impl PacedSendSock {
                             let moved = std::mem::take(&mut self.raw_burst);
                             if moved > 0 {
                                 self.stalls = 0;
-                                self.adjust_pace(moved, target_notsent);
+                                let drained = self.raw_drained.max(moved);
+                                self.raw_last_notsent = Some(cur);
+                                self.adjust_pace(drained, target_notsent);
                                 return Ok(SendOutcome::Sleep(self.pace));
                             }
                             self.stalls = self.stalls.saturating_add(1);
@@ -582,6 +604,7 @@ impl PacedSendSock {
                                 self.reattach()?;
                                 Ok(SendOutcome::Writable)
                             } else {
+                                self.raw_last_notsent = Some(cur);
                                 self.pace = (self.pace * 2).min(Self::MAX_PACE);
                                 Ok(SendOutcome::Sleep(self.pace))
                             }
@@ -644,14 +667,14 @@ impl PacedSendSock {
         }
     }
 
-    fn adjust_pace(&mut self, moved: u64, target_notsent: u64) {
+    fn adjust_pace(&mut self, drained: u64, target_notsent: u64) {
         if self.raw_was_empty {
             self.raw_was_empty = false;
             self.pace = (self.pace * 2 / 3).max(Self::MIN_PACE);
             return;
         }
-        let refill_goal = target_notsent * 2 / 3;
-        let next_us = (self.pace.as_micros() * u128::from(refill_goal) / u128::from(moved.max(1)))
+        let refill_goal = target_notsent / 2;
+        let next_us = (self.pace.as_micros() * u128::from(refill_goal) / u128::from(drained.max(1)))
             .clamp(Self::MIN_PACE.as_micros(), Self::MAX_PACE.as_micros())
             as u64;
         let smoothed_us = (self.pace.as_micros() as u64 + next_us) / 2;
@@ -694,8 +717,11 @@ impl PacedSendSock {
                             if !self.pacing_enabled && set_internal_pacing_fd(&tok, true).is_ok() {
                                 self.pacing_enabled = true;
                             }
+                            if self.notsent_cap.is_some() {
+                                set_notsent_lowat_fd(&tok, u32::MAX);
+                            }
                             self.sock = Some(SockState::Raw(tok.into_std()?));
-                            let refill_goal = Self::raw_target_notsent(info.snd_cwnd) * 2 / 3;
+                            let refill_goal = Self::raw_target_notsent(info.snd_cwnd) / 2;
                             let target_us = (dt.as_micros() * u128::from(refill_goal)
                                 / u128::from(moved.max(1)))
                             .clamp(Self::MIN_PACE.as_micros(), Self::MAX_PACE.as_micros())
@@ -704,6 +730,8 @@ impl PacedSendSock {
                             self.pace = Duration::from_micros(target_us * 3 / 4)
                                 .clamp(Self::MIN_PACE, Self::MAX_PACE);
                             self.raw_burst = 0;
+                            self.raw_drained = 0;
+                            self.raw_last_notsent = Some(u64::from(info.notsent_bytes));
                             self.raw_was_empty = false;
                             self.stalls = 0;
                             return Ok(if wrote > 0 {
@@ -735,10 +763,15 @@ impl PacedSendSock {
                 let _ = set_internal_pacing_fd(&raw, false);
                 self.pacing_enabled = false;
             }
+            if let Some(cap) = self.notsent_cap {
+                set_notsent_lowat_fd(&raw, cap);
+            }
             self.sock = Some(SockState::Tokio(TcpStream::from_std(raw)?));
             self.last_wb = None;
             self.burst = 0;
             self.raw_burst = 0;
+            self.raw_drained = 0;
+            self.raw_last_notsent = None;
             self.raw_was_empty = false;
             self.steady_refills = 0;
             self.stalls = 0;
@@ -757,6 +790,7 @@ impl PacedSendSock {
     }
 
     pub fn into_tokio(mut self) -> io::Result<TcpStream> {
+        let was_raw = matches!(self.sock, Some(SockState::Raw(_)));
         let tok = match self.sock.take() {
             Some(SockState::Tokio(tok)) => tok,
             Some(SockState::Raw(raw)) => TcpStream::from_std(raw)?,
@@ -765,6 +799,9 @@ impl PacedSendSock {
         if self.pacing_enabled {
             let _ = set_internal_pacing_fd(&tok, false);
             self.pacing_enabled = false;
+        }
+        if was_raw && let Some(cap) = self.notsent_cap {
+            set_notsent_lowat_fd(&tok, cap);
         }
         Ok(tok)
     }

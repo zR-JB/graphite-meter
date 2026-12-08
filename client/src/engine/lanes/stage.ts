@@ -250,22 +250,23 @@ class Stage implements StageResources {
       incomplete: () => events.probesIncomplete(),
     };
     const { target } = server.latency;
+    const idle = activity.stage === "latency";
     // A handshake behind a stage's own transfers can take seconds, so a stage adopts the server's bus already open.
     const adopted = bus.adopt(target, own);
-    adopted?.pace(intervalMs, maxInFlight);
+    adopted?.pace(intervalMs, maxInFlight, idle);
     if (!adopted && target.transport !== "websocket" && handshakes.throttled.peek()) {
       // Loaded latency never holds throughput back.
-      if (activity.stage === "latency") throw new StageFailure("path-failed", THROTTLED);
+      if (idle) throw new StageFailure("path-failed", THROTTLED);
       return events.latencyStalled(THROTTLED);
     }
     this.#probes =
       adopted ??
       bus.take(
-        { target, auth: server.auth, control: server.server.url, intervalMs, maxInFlight },
+        { target, auth: server.auth, control: server.server.url, intervalMs, maxInFlight, idle },
         own,
       );
     // The latency warmup shows its replies before its window counts any.
-    if (activity.stage === "latency") this.#probes.warm();
+    if (idle) this.#probes.warm();
   }
 
   /** Mints an upload id and opens its receiver; HTTP lanes write only once the feed is open, so it reports from the first byte. */

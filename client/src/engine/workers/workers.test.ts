@@ -10,6 +10,7 @@ const GLOBALS = [
   "Response",
   "WebTransport",
   "WebSocket",
+  "location",
 ] as const;
 const saved = Object.fromEntries(GLOBALS.map((name) => [name, Reflect.get(globalThis, name)]));
 let realms = 0;
@@ -786,4 +787,59 @@ test("an upload lane without a measured RTT sizes from elapsed time without 4x o
   lane.send({ type: "stop" });
   resolveSecond();
   await elapse(0);
+});
+
+test("idle same-origin probe uses HEAD /probe Resource Timing at fixed cadence and switches back to WebSocket when loaded", async () => {
+  const fetched: { url: string; method?: string }[] = [];
+  const entries = new Map<string, PerformanceResourceTiming[]>();
+  const wsSent: string[] = [];
+  class RecordingWebSocket extends FakeWebSocket {
+    override send(text: string) {
+      wsSent.push(text);
+    }
+  }
+  const origGetEntries = performance.getEntriesByName?.bind(performance);
+  const probe = await boot<ProbeCommand>("./probe.ts", {
+    WebSocket: RecordingWebSocket,
+    location: { origin: "http://peer.example" },
+    fetch: async (url: string, init?: RequestInit) => {
+      fetched.push({ url, method: init?.method });
+      const full = new URL(url, "http://peer.example").href;
+      await new Promise((resolve) => setTimeout(resolve, 21));
+      entries.set(full, [{ requestStart: 10, responseStart: 30.05 } as PerformanceResourceTiming]);
+      return new Response(null, { status: 200 });
+    },
+  });
+  performance.getEntriesByName = ((name: string) =>
+    entries.get(name) ?? []) as typeof performance.getEntriesByName;
+  try {
+    probe.send({
+      type: "start",
+      url: "ws://peer.example/ws/ping",
+      sameOriginProbe: true,
+      idle: true,
+      transport: "websocket",
+      intervalMs: 80,
+      maxInFlight: 16,
+    });
+    const ws = RecordingWebSocket.opened.at(-1)!;
+    ws.onopen!();
+    probe.send({ type: "measure" });
+    await elapse(160);
+    expect(fetched.length).toBeGreaterThanOrEqual(2);
+    expect(fetched[0]).toEqual({ url: "/probe?p=0", method: "HEAD" });
+    expect(wsSent).toEqual([]);
+    const outcomes = probe.posted
+      .filter((r) => r.type === "outcomes")
+      .flatMap((r) => r.outcomes as { rttMs: number }[]);
+    expect(outcomes.length).toBeGreaterThanOrEqual(1);
+    expect(outcomes[0]!.rttMs).toBeCloseTo(20.05, 2);
+
+    // Switching to loaded pacing (no idle flag) reverts probes to WebSocket.
+    probe.send({ type: "pace", intervalMs: 80, maxInFlight: 2 });
+    await elapse(100);
+    expect(wsSent.length).toBeGreaterThanOrEqual(1);
+  } finally {
+    if (origGetEntries) performance.getEntriesByName = origGetEntries;
+  }
 });
