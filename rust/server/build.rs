@@ -5,13 +5,7 @@ mod scan;
 
 use std::{env, fs, path::Path};
 
-fn main() {
-    if let Err(error) = embed() {
-        panic!("server build inputs: {error}");
-    }
-}
-
-fn embed() -> Result<(), String> {
+fn main() -> Result<(), String> {
     println!("cargo:rerun-if-env-changed=GM_ASSET_DIR");
     let configured = env::var_os("GM_ASSET_DIR");
     let reviewed = graphite_meter_legal::embed(configured.is_some())?;

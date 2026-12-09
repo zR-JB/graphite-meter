@@ -220,11 +220,7 @@ mod tests {
 
     /// `api/password.testvectors.json`: a pinned hash and the passwords refused and accepted.
     fn vectors() -> serde_json::Value {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../api/password.testvectors.json"
-        );
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        serde_json::from_str(include_str!("../../../../api/password.testvectors.json")).unwrap()
     }
 
     fn bytes(case: &serde_json::Value) -> Vec<u8> {

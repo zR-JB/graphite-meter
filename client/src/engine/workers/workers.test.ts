@@ -37,10 +37,10 @@ async function boot<Command>(
   });
   Object.assign(globalThis, globals);
   await import(`${module}?realm=${realms++}`);
-  const port = globalThis.onmessage as unknown as (event: { data: Command }) => void;
+  const port = globalThis.onmessage as unknown as (event: { data: Command; source: null }) => void;
   return {
     posted,
-    send: (data: Command) => port({ data }),
+    send: (data: Command) => port({ data, source: null }),
     types: () => posted.map(({ type }) => type),
   };
 }

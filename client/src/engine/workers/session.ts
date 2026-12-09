@@ -31,7 +31,9 @@ const counter = (): ByteReports => {
 };
 let reports = counter();
 
-self.onmessage = ({ data }: MessageEvent<SessionCommand>) => {
+self.onmessage = (event: MessageEvent<SessionCommand>) => {
+  if (event.source !== null) return;
+  const { data } = event;
   if (data.type === "measure") {
     reports.measure(data.epoch, data.at - performance.timeOrigin);
     reports.edgesFrom(data.at - performance.timeOrigin);

@@ -22,7 +22,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from fixture import ROOT, Fixture, Server, build_server, planned_endpoints
+from fixture import Fixture, Server, build_server, planned_endpoints
 
 PAGE = (Path(__file__).parent / "browser.html").read_bytes()
 # Chrome for Testing as setup-chrome puts it on PATH, then a distribution's Chromium.
@@ -43,9 +43,12 @@ CHECKS: dict[str, Callable[[Any], bool]] = {
 class Pages(http.server.ThreadingHTTPServer):
     """Serves the page over HTTPS, stops the measured server on request and keeps the page's report."""
 
-    def __init__(self, context: ssl.SSLContext, measured: Server) -> None:
+    def __init__(self, context: ssl.SSLContext, measured: Server, certificate: Path) -> None:
         super().__init__(("127.0.0.1", 0), Handler)
         self.context, self.measured = context, measured
+        digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate.read_text())).digest()
+        self.page = PAGE.replace(b"GM_HTTP3_PORT", str(measured.h3).encode("ascii")).replace(
+            b"GM_CERTIFICATE_HASH", json.dumps(list(digest)).encode("ascii"))
         self.report: dict[str, Any] = {}
         self.received = threading.Event()
 
@@ -57,11 +60,13 @@ class Pages(http.server.ThreadingHTTPServer):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
+        pages = self.server
+        assert isinstance(pages, Pages)
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(PAGE)))
+        self.send_header("Content-Length", str(len(pages.page)))
         self.end_headers()
-        self.wfile.write(PAGE)
+        self.wfile.write(pages.page)
 
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -85,9 +90,7 @@ def chromium(binary: str, fixture: Fixture, pages: Pages, server: Server) -> dic
                                 capture_output=True).stdout
     spki = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "der"], input=public_key, check=True,
                           capture_output=True).stdout
-    certificate = hashlib.sha256(ssl.PEM_cert_to_DER_cert(fixture.cert.read_text())).digest()
-    page = (f"https://127.0.0.1:{pages.server_address[1]}/?base={server.origin('http3')}"
-            f"&hash={','.join(map(str, certificate))}")
+    page = f"https://127.0.0.1:{pages.server_address[1]}/"
     command = [
         binary, "--headless=new", "--no-sandbox", "--no-first-run", "--disable-gpu",
         f"--user-data-dir={fixture.directory / 'chromium'}",
@@ -122,7 +125,7 @@ def main() -> None:
         planned, endpoints = planned_endpoints(), server.endpoints()
         if endpoints != planned:
             raise RuntimeError(f"{endpoints} HTTP/3 endpoints, {planned} planned")
-        pages = Pages(context, server)
+        pages = Pages(context, server, fixture.cert)
         threading.Thread(target=pages.serve_forever, daemon=True).start()
         try:
             report = chromium(browser, fixture, pages, server)

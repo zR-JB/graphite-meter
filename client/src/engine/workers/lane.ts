@@ -51,7 +51,9 @@ let until: number | null = null;
 /** Page ms the current body ends at on the server's clock, or null while no download runs. */
 let bodyEnd: number | null = null;
 
-self.onmessage = ({ data }: MessageEvent<LaneCommand>) => {
+self.onmessage = (event: MessageEvent<LaneCommand>) => {
+  if (event.source !== null) return;
+  const { data } = event;
   if (data.type === "measure") {
     reports.measure(data.epoch, data.at - performance.timeOrigin);
     return reports.edgesFrom(data.at - performance.timeOrigin);

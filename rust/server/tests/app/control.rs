@@ -9,9 +9,8 @@ use graphite_meter_server::config::ENGINE_VERSION;
 use http::StatusCode;
 use serde_json::json;
 
-fn golden(name: &str) -> Value {
-    let path = format!("{}/../../api/{name}", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+fn golden(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
 }
 
 const GOLDEN: [(&str, &str); 7] = [
@@ -39,7 +38,7 @@ async fn the_preflight_matches_the_golden_document_with_a_fixed_generation() {
                 .bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
     );
-    let mut expected = golden("preflight.golden.json");
+    let mut expected = golden(include_str!("../../../../api/preflight.golden.json"));
     expected["engineVersion"] = ENGINE_VERSION.into();
     expected["generation"] = generation.clone().into();
     assert_eq!(document, expected);
@@ -69,7 +68,10 @@ async fn servers_publishes_the_catalog_with_self_approving_its_own_targets() {
     let response = send(&app, Endpoint::H1, empty(request("GET", "/servers"))).await;
     assert_eq!(header(&response, "cache-control"), Some("no-store"));
     let document = json(response).await;
-    assert_eq!(document, golden("servers.golden.json"));
+    assert_eq!(
+        document,
+        golden(include_str!("../../../../api/servers.golden.json"))
+    );
     assert!(ServerCatalog::decode(document.to_string().as_bytes()).is_ok());
 }
 
@@ -94,7 +96,7 @@ async fn the_probe_reports_the_client_the_transport_and_the_handler_load() {
         json(response).await
     };
     let document = probe(Endpoint::Quic, "::ffff:198.51.100.4").await;
-    let mut expected = golden("probe.golden.json");
+    let mut expected = golden(include_str!("../../../../api/probe.golden.json"));
     expected["engineVersion"] = ENGINE_VERSION.into();
     assert_eq!(document, expected);
     assert!(Probe::decode(document.to_string().as_bytes()).is_ok());
