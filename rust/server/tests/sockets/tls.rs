@@ -142,7 +142,7 @@ async fn a_pair_outside_its_validity_is_refused_and_a_complete_renewal_is_served
     let half = certificates.reload(now).unwrap_err();
     assert!(
         half.ends_with("the private key does not match the certificate"),
-        "{half}"
+        "a mismatched key must be rejected"
     );
     assert!(
         handshake(&acceptor, &first).await,
@@ -152,7 +152,7 @@ async fn a_pair_outside_its_validity_is_refused_and_a_complete_renewal_is_served
     let refused = certificates.reload(now + years).unwrap_err();
     assert!(
         refused.starts_with("TLS certificate expired at "),
-        "{refused}"
+        "an expired certificate must be rejected"
     );
     assert_eq!(certificates.reload(now), Ok(true));
     assert!(

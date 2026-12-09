@@ -168,5 +168,8 @@ async fn a_websocket_upgraded_during_the_drain_closes_with_the_server() {
     .await
     .expect("the socket closes with the server")
     .unwrap();
-    assert!(received.starts_with(b"HTTP/1.1 101"), "{received:?}");
+    assert!(
+        received.starts_with(b"HTTP/1.1 101"),
+        "the upgrade completed"
+    );
 }

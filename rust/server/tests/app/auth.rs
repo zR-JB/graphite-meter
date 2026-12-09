@@ -12,11 +12,7 @@ pub(super) const PUBLIC: &str = "https://meter.example";
 pub(super) const BROWSER: &str = "https://app.example";
 pub(super) static VECTORS: std::sync::LazyLock<serde_json::Value> =
     std::sync::LazyLock::new(|| {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../api/password.testvectors.json"
-        );
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        serde_json::from_str(include_str!("../../../../api/password.testvectors.json")).unwrap()
     });
 pub(super) static HASH: std::sync::LazyLock<&str> =
     std::sync::LazyLock::new(|| VECTORS["hash"].as_str().unwrap());

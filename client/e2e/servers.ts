@@ -45,7 +45,7 @@ export async function freePort(): Promise<number> {
   for (let tries = 0; tries < PORT_TRIES; tries++) {
     const port = FIRST_PORT + Math.floor(Math.random() * PORTS);
     try {
-      closeSync(openSync(join(tmpdir(), `gm-port-${port}`), "wx"));
+      closeSync(openSync(join(tmpdir(), `gm-port-${port}`), "wx", 0o600));
       Bun.listen({ hostname: host, port, socket: { data() {} } }).stop(true);
       (await Bun.udpSocket({ hostname: host, port })).close();
       return port;
