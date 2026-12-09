@@ -106,7 +106,9 @@ function readResourceTiming(fullUrl: string, signal: AbortSignal): Promise<numbe
   });
 }
 
-self.onmessage = ({ data }: MessageEvent<ProbeCommand>) => {
+self.onmessage = (event: MessageEvent<ProbeCommand>) => {
+  if (event.source !== null) return;
+  const { data } = event;
   if (data.type === "start") start(data);
   else if (data.type === "dial") {
     if (connection) queued = true;

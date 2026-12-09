@@ -289,8 +289,7 @@ mod tests {
         );
         assert!(
             generated(&root).ends_with(&expected),
-            "{}",
-            generated(&root)
+            "browser notice metadata"
         );
         let static_gz: &'static [u8] = Box::leak(compressed.into_boxed_slice());
         let notices = crate::Notices::new(
@@ -317,7 +316,10 @@ mod tests {
         scratch.file("legal/LEGAL.txt", "project\n").unwrap();
         assert_eq!(run(&root, &[], false), Ok(None));
         let marker = format!(", None, \"graphite-meter reviewed notices sha256:{DIGEST}\");\n");
-        assert!(generated(&root).ends_with(&marker), "{}", generated(&root));
+        assert!(
+            generated(&root).ends_with(&marker),
+            "build provenance marker"
+        );
         let refusal = "LEGAL.sha256 must hold 64 lowercase hexadecimal digits";
         for digest in [&DIGEST[1..], &DIGEST.to_uppercase(), &format!("{DIGEST}\n")] {
             scratch.file("legal/LEGAL.sha256", digest).unwrap();
@@ -334,7 +336,10 @@ mod tests {
         let marker = format!(
             ", None, \"graphite-meter reviewed notices sha256:{DIGEST} graphite-meter pgo profile sha256:{profile}\");\n"
         );
-        assert!(generated(&root).ends_with(&marker), "{}", generated(&root));
+        assert!(
+            generated(&root).ends_with(&marker),
+            "build provenance marker"
+        );
         assert_eq!(
             run(&root, &[("GM_PGO_SHA256", &profile[1..])], false),
             Err("GM_PGO_SHA256 must hold 64 lowercase hexadecimal digits".into())

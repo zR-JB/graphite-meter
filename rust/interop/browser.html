@@ -2,12 +2,10 @@
 <meta charset="utf-8" />
 <title>transports</title>
 <script>
-  const query = new URLSearchParams(location.search);
-  const base = query.get("base");
-  const hash = query.get("hash");
+  const base = `https://127.0.0.1:${GM_HTTP3_PORT}`;
   const options = {
     serverCertificateHashes: [
-      { algorithm: "sha-256", value: Uint8Array.from(hash.split(","), Number) },
+      { algorithm: "sha-256", value: new Uint8Array(GM_CERTIFICATE_HASH) },
     ],
   };
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
