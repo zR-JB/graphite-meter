@@ -45,11 +45,11 @@ body {
 }
 .mark {
   flex: none;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
 }
-.mark .hex {
-  stroke: var(--phase-latency);
+.mark .facet {
+  fill: var(--phase-latency);
 }
 .card > .brand + * {
   margin-top: var(--space-5);

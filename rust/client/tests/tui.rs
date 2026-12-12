@@ -82,12 +82,16 @@ fn checked(effects: Vec<Effect>) -> Config {
 }
 
 fn rows(app: &mut App, now: Instant) -> Vec<String> {
-    let mut buffer = Buffer::empty(FULL);
+    rows_at(app, now, FULL)
+}
+
+fn rows_at(app: &mut App, now: Instant, area: Rect) -> Vec<String> {
+    let mut buffer = Buffer::empty(area);
     app.draw(&mut buffer, now);
     let row = |cells: &[Cell]| cells.iter().map(Cell::symbol).collect::<String>();
     buffer
         .content()
-        .chunks(usize::from(FULL.width))
+        .chunks(usize::from(area.width))
         .map(row)
         .collect()
 }
@@ -104,10 +108,14 @@ fn shows(app: &mut App, now: Instant, text: &str) -> bool {
 
 fn find(app: &mut App, now: Instant, text: &str) -> (u16, u16) {
     let rows = rows(app, now);
-    let found = rows.iter().enumerate().find_map(|(row, line)| {
-        let at = line.find(text)?;
-        Some((line[..at].chars().count() as u16, row as u16))
-    });
+    let found = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(row, line)| {
+            let at = line.find(text)?;
+            Some((line[..at].chars().count() as u16, row as u16))
+        })
+        .min();
     found.unwrap_or_else(|| panic!("{text:?} is not on screen: {rows:#?}"))
 }
 
@@ -829,6 +837,58 @@ fn a_first_start_asks_for_the_server_and_remembers_it_only_when_asked() {
 }
 
 #[test]
+fn the_ready_console_shows_the_checked_path_until_the_next_check() {
+    let (mut app, now) = app();
+    let mut server = prepared_server("a", &Origin::parse("https://a.example").unwrap());
+    server.path.as_mut().unwrap().idle_rtt = Some(Duration::from_micros(400));
+    app.event(
+        &Event::Prepared {
+            servers: Arc::new([server]),
+            catalog: Arc::new([]),
+        },
+        now,
+    );
+    for (width, height) in [(60, 16), (80, 24), (96, 30), (120, 40)] {
+        let view = rows_at(&mut app, now, Rect::new(0, 0, width, height)).join("\n");
+        assert!(!view.split_whitespace().any(|field| field == "–"), "{view}");
+        assert!(
+            view.contains("Start test") && view.contains("settings"),
+            "{view}"
+        );
+        if width >= 80 {
+            assert!(view.contains("HTTP/2") && view.contains("0.4 ms"), "{view}");
+        }
+    }
+    app.event(&Event::Checking(Kind::Check), now);
+    assert!(!shows(&mut app, now, "0.4 ms"));
+}
+
+#[test]
+fn a_static_notice_wakes_once_and_stopping_ends_the_frame_clock() {
+    let (mut app, now) = app();
+    app.event(&prepared(), now);
+    press(&mut app, KeyCode::Char('v'), now);
+    let at = now + REST;
+    checked(app.tick(at));
+    app.event(&prepared(), at);
+    let notice = rows(&mut app, at);
+    let due = app.next_frame(at, false).unwrap();
+    app.tick(due);
+    assert_ne!(notice, rows(&mut app, due));
+    assert_eq!(app.next_frame(due, false), None);
+
+    let mut app = running(&["a"], &[(Stage::Download, 10 * SECOND)], due);
+    measuring(&mut app, Stage::Download, 10 * SECOND, due);
+    rows(&mut app, due);
+    assert!(app.next_frame(due, false).is_some());
+    assert_eq!(command(&press(&mut app, KeyCode::Esc, due)), &Command::Stop);
+    assert_eq!(app.next_frame(due, false), None);
+    app.event(&ended(Outcome::Stopped), due);
+    rows(&mut app, due);
+    assert_eq!(app.next_frame(due, false), None);
+}
+
+#[test]
 fn idle_latency_fills_its_lane_live_from_the_replies() {
     let now = Instant::now();
     let mut app = running(&["a"], &[(Stage::Latency, SECOND * 4)], now);
@@ -915,6 +975,17 @@ fn the_console_follows_a_download_and_takes_presses() {
         );
     }
 
+    let small = Rect::new(0, 0, 60, 16);
+    press(&mut app, KeyCode::Char('d'), later);
+    press(&mut app, KeyCode::End, later);
+    let details = rows_at(&mut app, later, small).join(" ");
+    let facts = details.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        facts.contains("Peak 104.0 Mbit/s") && facts.contains("Transferred 125.0 MB"),
+        "{details}"
+    );
+    press(&mut app, KeyCode::Esc, later);
+
     // The key, a chip, a bar's cap and a sheet's backdrop each take a press.
     let key = find(&mut app, later, "Run again");
     assert_matches!(command(&click(&mut app, later, key)), Command::Run(_));
@@ -922,7 +993,7 @@ fn the_console_follows_a_download_and_takes_presses() {
     app.event(&prepared(), now);
     let chip = find(&mut app, now, "↑ Upload");
     assert_eq!(click(&mut app, now, chip), [], "a chip switches its stage");
-    assert!(shows(&mut app, now, "↑ Upload Skipped"));
+    assert!(shows(&mut app, now, "↑ Upload Off"));
     assert_eq!(
         checked(app.tick(now + REST)).stages,
         [Stage::Latency, Stage::Download]
@@ -935,9 +1006,14 @@ fn the_console_follows_a_download_and_takes_presses() {
         !shows(&mut app, now, "Settings esc close"),
         "a press beside a sheet closes it"
     );
-    let moved = pointer(MouseEventKind::Moved, find(&mut app, now, "Start test"));
+    let start = find(&mut app, now, "Start test");
+    let moved = pointer(MouseEventKind::Moved, start);
     app.input(moved, now);
     assert!(app.hovered().is_some(), "the key lights under the pointer");
+    assert_matches!(
+        command(&click(&mut app, now, start)),
+        Command::Run(config) if config.stages == [Stage::Latency, Stage::Download]
+    );
 }
 
 #[test]
@@ -1025,6 +1101,190 @@ fn result_of(stage: Stage) -> StageResult {
         servers: Vec::new(),
         failures: Vec::new(),
     }
+}
+
+#[test]
+fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
+    let now = Instant::now();
+    let plan = Stage::ALL
+        .iter()
+        .map(|&stage| (stage, SECOND * 10))
+        .collect::<Vec<_>>();
+    let mut app = running(&["a"], &plan, now);
+    measuring(&mut app, Stage::Bidirectional, SECOND * 10, now);
+    let frames = |app: &mut App, at| {
+        [
+            (60, 16),
+            (80, 24),
+            (96, 30),
+            (100, 30),
+            (110, 34),
+            (112, 30),
+            (120, 40),
+        ]
+        .map(|(width, height)| rows_at(app, at, Rect::new(0, 0, width, height)).join("\n"))
+    };
+    for frame in frames(&mut app, now + SECOND * 5) {
+        let compact = frame.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            compact.contains("↕ Bidirectional Running") || compact.contains("↕ Bi-dir Running"),
+            "{frame}"
+        );
+        assert!(
+            frame
+                .lines()
+                .zip(frame.lines().skip(1))
+                .any(|(above, row)| {
+                    row.contains("↕ Bi")
+                        && (row.contains("5.0 s")
+                            || row.contains("5.0 / 10 s")
+                            || above.trim_end().ends_with("5.0 s"))
+                }),
+            "{frame}"
+        );
+    }
+    let mut result = result_of(Stage::Bidirectional);
+    result.throughput.up = result.throughput.down;
+    let end = now + SECOND * 10;
+    app.event(&Event::StageFinished(result), end);
+    app.event(&ended(Outcome::Complete), end);
+    press(&mut app, KeyCode::Char('4'), end);
+    for frame in frames(&mut app, end + SECOND) {
+        assert!(
+            frame.contains("↓100.0 ↑100.0 Mbit/s")
+                || (frame.contains("↓100.0 Mbit/s") && frame.contains("↑100.0 Mbit/s")),
+            "{frame}"
+        );
+    }
+    assert_matches!(
+        command(&press(&mut app, KeyCode::Enter, end + SECOND)),
+        Command::Run(config) if !config.stages.contains(&Stage::Bidirectional)
+    );
+    let rows = rows_at(&mut app, end + SECOND, Rect::new(0, 0, 60, 16));
+    assert!(
+        rows.iter().any(|row| row.contains('≈')
+            && row.contains('↓')
+            && row.contains('↑')
+            && !row.contains('↕')),
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn short_and_long_stages_end_at_their_own_tick_on_the_same_clock() {
+    let mut now = Instant::now();
+    let plan = [(Stage::Download, 4 * SECOND), (Stage::Upload, 8 * SECOND)];
+    let mut app = running(&["a"], &plan, now);
+    for (stage, duration) in plan {
+        measuring(&mut app, stage, duration, now);
+        let mut result = result_of(stage);
+        result.measured = duration;
+        if stage == Stage::Upload {
+            result.throughput.up = result.throughput.down.take();
+        }
+        let rates = Dir {
+            down: result.throughput.down.map(|_| 12.5e6),
+            up: result.throughput.up.map(|_| 12.5e6),
+        };
+        for tick in 1..=duration.as_secs() * 10 {
+            let at = Duration::from_millis(tick * 100);
+            app.event(&Event::Sample { at, rates }, now + at);
+        }
+        now += duration;
+        app.event(&Event::StageFinished(result), now);
+    }
+    app.event(&ended(Outcome::Complete), now);
+    let rows = rows_at(&mut app, now, Rect::new(0, 0, 80, 24));
+    let axis = rows
+        .iter()
+        .find(|row| row.split_whitespace().eq(["0", "4", "8", "s"]))
+        .unwrap();
+    let ends: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            row.chars()
+                .enumerate()
+                .filter_map(|(x, ch)| {
+                    matches!(ch, '\u{2801}'..='\u{28ff}' | '⎺'..='⎽').then_some(x)
+                })
+                .max()
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        [axis.find('4').unwrap(), axis.find('8').unwrap()],
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn equal_rates_are_selectable_without_changing_the_plan() {
+    let now = Instant::now();
+    let mut app = running(
+        &["a"],
+        &[(Stage::Download, SECOND), (Stage::Upload, SECOND)],
+        now,
+    );
+    for stage in [Stage::Download, Stage::Upload] {
+        measuring(&mut app, stage, SECOND, now);
+        let mut result = result_of(stage);
+        if stage == Stage::Upload {
+            result.throughput.up = result.throughput.down.take();
+        }
+        app.event(&Event::StageFinished(result), now);
+    }
+    app.event(&ended(Outcome::Complete), now);
+    let at = now + SECOND;
+    let next = find(&mut app, at, "↓ Download →");
+    assert!(press(&mut app, KeyCode::Right, at).is_empty());
+    assert!(shows(&mut app, at, "← ↑ Upload →"));
+    assert!(click(&mut app, at, next).is_empty());
+    assert!(shows(&mut app, at, "← ↓ Download →"));
+}
+
+#[test]
+fn a_result_change_reverses_from_the_displayed_arc_and_settles_after_a_pause() {
+    let now = Instant::now();
+    let plan = [(Stage::Download, 10 * SECOND), (Stage::Upload, 10 * SECOND)];
+    let mut app = running(&["a"], &plan, now);
+    for (stage, duration) in plan {
+        measuring(&mut app, stage, duration, now);
+        let mut result = result_of(stage);
+        if stage == Stage::Upload {
+            let mut up = result.throughput.down.take().unwrap();
+            up.rate = Some(Rate {
+                mean: 125e6,
+                peak: 130e6,
+            });
+            result.throughput.up = Some(up);
+        }
+        app.event(&Event::StageFinished(result), now);
+    }
+    app.event(&ended(Outcome::Complete), now);
+    let first = rows(&mut app, now);
+    press(&mut app, KeyCode::Right, now);
+    let start = rows(&mut app, now);
+    let turn = now + Duration::from_millis(80);
+    assert_ne!(rows(&mut app, turn), start);
+    press(&mut app, KeyCode::Left, turn);
+    assert_ne!(rows(&mut app, turn), first);
+    assert_eq!(rows(&mut app, turn + SECOND), first);
+    assert_eq!(app.next_frame(turn + SECOND, false), None);
+    rows_at(&mut app, turn + SECOND, Rect::new(0, 0, 80, 24));
+    press(&mut app, KeyCode::Right, turn + SECOND);
+    rows_at(&mut app, turn + SECOND, Rect::new(0, 0, 80, 24));
+    assert_eq!(app.next_frame(turn + SECOND, false), None);
+}
+
+#[test]
+fn the_dial_identifies_a_lone_direction_in_a_failed_bidirectional_stage() {
+    let now = Instant::now();
+    let mut app = running(&["a"], &[(Stage::Bidirectional, SECOND * 10)], now);
+    measuring(&mut app, Stage::Bidirectional, SECOND * 10, now);
+    let end = now + SECOND * 10;
+    app.event(&Event::StageFinished(result_of(Stage::Bidirectional)), end);
+    app.event(&ended(Outcome::Failed), end);
+    assert!(shows(&mut app, end + SECOND, "↓ Download only"));
 }
 
 #[test]
@@ -1165,17 +1425,17 @@ fn a_finished_run_keeps_its_loaded_latency_lanes_whatever_the_next_run_s_setting
     measuring(&mut app, Stage::Download, SECOND * 10, now);
     app.event(&Event::StageFinished(result_of(Stage::Download)), now);
     app.event(&ended(Outcome::Complete), now);
-    assert!(shows(&mut app, now, "Loaded down"));
+    assert!(shows(&mut app, now, "↓ Download – – – –"));
     press(&mut app, KeyCode::Char('1'), now);
     assert!(
-        shows(&mut app, now, "Loaded down"),
+        shows(&mut app, now, "↓ Download – – – –"),
         "turning the Latency stage off, which skips loaded latency next time, leaves this run's"
     );
     let mut app = running(&["a"], &plan[1..], now);
     app.event(&ended(Outcome::Complete), now);
     press(&mut app, KeyCode::Char('1'), now);
     assert!(
-        !shows(&mut app, now, "Loaded down"),
+        !shows(&mut app, now, "↓ Download – – – –"),
         "a run that skipped loaded latency gets no lane from the next run's settings"
     );
 }
@@ -1313,18 +1573,27 @@ fn results_stay_until_the_next_run_starts_and_a_start_that_ends_first_keeps_them
 }
 
 #[test]
-fn the_bidirectional_chip_follows_its_setting_after_a_run() {
+fn only_settings_can_restore_the_bidirectional_switch() {
     let now = Instant::now();
     let mut app = downloaded(now);
-    assert!(!shows(&mut app, now, "↕ Bidire"));
     press(&mut app, KeyCode::Char('4'), now);
+    assert!(!shows(&mut app, now, "↕"));
+    press(&mut app, KeyCode::Char('s'), now);
+    let setting = find(&mut app, now, "Bidirectional");
+    click(&mut app, now, setting);
+    press(&mut app, KeyCode::Char(' '), now);
+    press(&mut app, KeyCode::Esc, now);
+    let later = now + REST;
     assert!(
-        shows(&mut app, now, "↕ Bidire"),
-        "{:#?}",
-        frame(&mut app, now)
+        checked(app.tick(later))
+            .stages
+            .contains(&Stage::Bidirectional)
     );
-    press(&mut app, KeyCode::Char('4'), now);
-    assert!(!shows(&mut app, now, "↕ Bidire"));
+    assert!(shows(&mut app, later, "Download ✓"));
+    let chip = find(&mut app, later, "↕ Bidirectional");
+    click(&mut app, later, chip);
+    click(&mut app, later, chip);
+    assert!(!shows(&mut app, later, "↕"));
 }
 
 #[test]
@@ -1361,6 +1630,30 @@ fn the_sign_in_card_stays_for_a_press_beside_it_and_ctrl_c_while_typing_stops_a_
     press(&mut app, KeyCode::Char('s'), now);
     press(&mut app, KeyCode::Enter, now);
     assert_eq!(command(&app.key(ctrl_c(), now)), &Command::Stop);
+}
+
+#[test]
+fn an_inline_edit_keeps_its_field_until_applied_or_canceled() {
+    let (mut app, now) = app();
+    press(&mut app, KeyCode::Char('s'), now);
+    press(&mut app, KeyCode::Enter, now);
+    app.input(Input::Paste(":8443".into()), now);
+    let field = find(&mut app, now, "Server address");
+    app.input(pointer(MouseEventKind::ScrollDown, field), now);
+    click(&mut app, now, field);
+    let apply = find(&mut app, now, "apply");
+    click(&mut app, now, apply);
+    let next = Origin::parse("https://meter.example:8443").unwrap();
+    assert_eq!(checked(app.tick(now + REST)).url, Some(next));
+    press(&mut app, KeyCode::Enter, now + REST);
+    app.input(Input::Paste("5".into()), now + REST);
+    let cancel = find(&mut app, now + REST, "cancel");
+    click(&mut app, now + REST, cancel);
+    assert!(shows(
+        &mut app,
+        now + REST,
+        "Server address https://meter.example:8443"
+    ));
 }
 
 #[test]

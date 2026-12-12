@@ -285,7 +285,7 @@ export class Locator {
         await document.fonts.ready;
         el.scrollIntoView({ block: "center", inline: "center" });
         const before = el.getBoundingClientRect();
-        await new Promise((done) => requestAnimationFrame(done));
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
         const box = el.getBoundingClientRect();
         const x = box.x + box.width / 2;
         const y = box.y + box.height / 2;

@@ -100,6 +100,7 @@ test("explanations on click open only when asked, while a control still names it
     .poll(() => page.evaluate(() => document.documentElement.dataset.explanations))
     .toBe("click");
 
+  await run(page);
   const fact = page.locator('.results .card[data-tone="latency"] dt[data-tip]');
   const { x, y } = await center(fact);
   await moveMouse(page, x, y);
@@ -121,6 +122,13 @@ test.chrome(
   async (page) => {
     await open(page, home.http, { config: downloadOnly });
     await run(page);
+    const stop = page.locator('.results [data-tip][tabindex="0"]');
+    await expect(stop).toBeVisible();
+    await stop.evaluate((el: HTMLElement) => el.focus());
+    await page.press("End");
+    await expect(stop).toBeVisible();
+    expect(await stop.evaluate((el: HTMLElement) => el === document.activeElement)).toBe(true);
+    await page.press("Escape");
     const label = page.locator('.stage-track [data-tone="download"] .chip-label');
     await label.evaluate((node: HTMLElement) =>
       Object.assign(node.style, { flex: "none", maxWidth: "2ch" }),
@@ -134,7 +142,17 @@ test.chrome(
     await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
     await page.touch("start", x, y);
     await expect(tip(page)).toContainText("Complete");
+    const chip = page.getByRole("switch", { name: /^Download stage/ });
+    await expect(chip).toHaveAttribute("aria-disabled", "true");
+    const reason = await chip.evaluate((el: Element) => el.getAttribute("aria-description"));
+    expect(reason).toBeTruthy();
+    await expect(tip(page)).toContainText(reason!);
     await page.touch("end");
+    const upload = page.getByRole("switch", { name: /^Upload stage/ });
+    await upload.click();
+    await expect(upload).toHaveAttribute("aria-checked", "true");
+    await expect(chip).toHaveAttribute("aria-disabled", "false");
+    await expect(page.locator(".results .card")).toHaveCount(1);
   },
 );
 
@@ -171,30 +189,45 @@ test.chrome(
           }),
         ),
       );
-    // Wide cards stack their facts 22 px apart; a phone's wrap them in columns.
-    for (const width of [1000, 390]) {
+    for (const width of [1000, 320, 390]) {
       await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: false });
       await page.setViewportSize({ width, height: 900 });
       await page.evaluate(settled);
+      const clipped = await page
+        .locator(".latency-card .lane-name")
+        .all((names: HTMLElement[]) =>
+          names
+            .filter((name) => name.scrollWidth > name.clientWidth + 1)
+            .map((name) => name.textContent),
+        );
+      expect(clipped).toEqual([]);
       const before = await layout();
       await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
       expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
       expect(await layout()).toEqual(before);
     }
-    const targets = await page
-      .locator(".results .card .facts dt[data-tip]")
-      .all((terms: HTMLElement[]) =>
-        terms.map((term) => {
-          term.scrollIntoView({ block: "center" });
-          const box = term.getBoundingClientRect();
-          const hits = (y: number) =>
-            term.contains(document.elementFromPoint(box.x + box.width / 2, y));
-          const middle = box.y + box.height / 2;
-          return { tall: box.height >= 24, reached: hits(middle - 11) && hits(middle + 11) };
-        }),
+    for (const stage of ["latency", "download", "upload"]) {
+      await page.locator(`.dial-choices [data-tone="${stage}"]`).click();
+      await expect(page.locator(`.results .card[data-tone="${stage}"]`)).toBeVisible();
+      await expect(page.locator(".terminal-direction")).toHaveText(
+        stage[0]!.toUpperCase() + stage.slice(1),
       );
-    expect(targets.length).toBeGreaterThan(0);
-    for (const target of targets) expect(target).toEqual({ tall: true, reached: true });
+      await page.evaluate(settled);
+      const targets = await page
+        .locator(".results .card[data-current] .facts dt[data-tip]")
+        .all((terms: HTMLElement[]) =>
+          terms.map((term) => {
+            term.scrollIntoView({ block: "center" });
+            const box = term.getBoundingClientRect();
+            const hits = (y: number) =>
+              term.contains(document.elementFromPoint(box.x + box.width / 2, y));
+            const middle = box.y + box.height / 2;
+            return { tall: box.height >= 24, reached: hits(middle - 11) && hits(middle + 11) };
+          }),
+        );
+      expect(targets.length).toBeGreaterThan(0);
+      for (const target of targets) expect(target).toEqual({ tall: true, reached: true });
+    }
   },
 );
 
@@ -208,10 +241,22 @@ test.chrome(
     });
     await open(page, home.http);
     await run(page);
+    const plan = page.getByRole("button", { name: "Stages", exact: true });
+    const chips = page.locator(".stage-track:popover-open .chip");
+    await expect(chips).toHaveCount(0);
+    await plan.click();
+    await expect(chips).toHaveCount(3);
+    await page.press("Escape");
+    await expect(chips).toHaveCount(0);
     const readout = page.locator(".graph .readout.shown");
     const stage = page.locator(".measurement-stage");
-    const graph = page.locator(".results .graph");
-
+    await expect
+      .poll(() => stage.evaluate((el: Element) => el.scrollHeight - el.clientHeight))
+      .toBe(0);
+    await page.locator('.dial-choices [data-tone="latency"]').click();
+    await page.locator(".latency-comparison").click();
+    const graph = page.locator('.results .card[data-tone="latency"] .graph');
+    await stage.evaluate((el: Element) => el.scrollTo(0, 0));
     const before = await stage.evaluate((el: Element) => el.scrollTop);
     const from = await center(graph);
     const scrolled = await stage.evaluate((el: Element) => {
@@ -241,6 +286,58 @@ test.chrome(
     await expect(tip(page)).toHaveCount(0);
   },
 );
+
+test("a folding field refuses focus until its switch reopens it", async (page) => {
+  await open(page, home.http);
+  const settings = await openSettings(page);
+  const automatic = settings.getByRole("switch", { name: "Scale throughput automatically" });
+  await expect(automatic).toHaveCount(1);
+  await automatic.evaluate((input: HTMLInputElement) => input.click());
+  await page.evaluate(settled);
+  const focus = await automatic.evaluate((input: HTMLInputElement) => {
+    const focusLimit = () => {
+      const field = input.closest(".kv")!.querySelector<HTMLInputElement>('input[type="number"]');
+      field?.focus();
+      return document.activeElement === field;
+    };
+    input.focus();
+    input.click();
+    const closing = focusLimit();
+    input.click();
+    return { closing, reopened: focusLimit() };
+  });
+  expect(focus).toEqual({ closing: false, reopened: true });
+});
+
+test.chrome("dragging a sheet mid-entry keeps its position and shade together", async (page) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await open(page, home.http);
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  await expect(settings).toBeVisible();
+  const start = await settings.evaluate((button: HTMLButtonElement) => {
+    button.click();
+    const sheet = document.querySelector("dialog.panel[open]")!;
+    const slide = sheet
+      .getAnimations()
+      .find((run) => run instanceof CSSTransition && run.transitionProperty === "transform")!;
+    slide.pause();
+    slide.currentTime = Number(slide.effect!.getComputedTiming().duration) / 5;
+    const head = sheet.querySelector(".sheet-head")!.getBoundingClientRect();
+    const top = sheet.getBoundingClientRect().top;
+    return { x: head.x + head.width / 2, y: head.y + head.height / 2, top };
+  });
+  await page.touch("start", start.x, start.y);
+  for (const dy of [24, 48, 72]) await page.touch("move", start.x, start.y + dy);
+  const held = await page.evaluate(() => {
+    const box = document.querySelector("dialog.panel[open]")!.getBoundingClientRect();
+    const shade = Number(getComputedStyle(document.querySelector(".scrim.open")!).opacity);
+    return { top: box.top, visible: (innerHeight - box.top) / box.height, shade };
+  });
+  await page.touch("end");
+  expect(held.top).toBeGreaterThan(start.top);
+  expect(held.shade).toBeCloseTo(held.visible, 2);
+});
 
 test.chrome(
   "a phone's sheet leaves on a short quick flick and springs back from a slow short drag",
@@ -277,6 +374,7 @@ test.chrome(
 
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(sheet).toHaveCount(1);
+    await page.evaluate(settled);
     await drag(120, 1200);
     await expect
       .poll(() => sheet.evaluate((el: Element) => getComputedStyle(el).transform))
@@ -370,10 +468,42 @@ test.chrome("a pinch on a phone's sheet zooms the page and leaves the sheet open
 });
 
 test("a graph's reading stays inside a narrow card wherever it reads", async (page) => {
-  await page.setViewportSize({ width: 900, height: 800 });
-  await open(page, home.http);
+  await page.setViewportSize({ width: 960, height: 720 });
+  await open(page, home.http, {
+    config: { ...baseConfig, stages: { ...baseConfig.stages, bidirectional: true } },
+  });
   await run(page);
-  const graph = page.locator('.results .card[data-tone="download"] .graph');
+  const graph = page.locator('.results .card[data-tone="bidirectional"] .graph');
+  await expect
+    .poll(() =>
+      graph.evaluate((el: Element) => {
+        const plot = el.querySelector(".plot")!.getBoundingClientRect();
+        const zero = plot.top + plot.height / 2;
+        const bounds = (selector: string) => el.querySelector(selector)!.getBoundingClientRect();
+        const down = bounds(".plot .line:not(.second)");
+        const up = bounds(".plot .line.second");
+        return down.width > 0 && up.width > 0 && down.top >= zero - 0.5 && up.bottom <= zero + 0.5;
+      }),
+    )
+    .toBe(true);
+  await graph.evaluate((el: HTMLElement) => el.focus());
+  const position = () => graph.evaluate((el: Element) => Number(el.getAttribute("aria-valuenow")));
+  await page.press("Home");
+  const first = await position();
+  await page.press("ArrowRight");
+  expect(await position()).toBeGreaterThan(first);
+  const guides = page.locator('.results .plot .cursor[visibility="visible"]');
+  await expect(guides).toHaveCount(3);
+  const [down, up] = await guides.all((nodes: Element[]) =>
+    nodes.map((line) => Number(line.getAttribute("x1"))),
+  );
+  expect(Math.abs(down! - up!)).toBeLessThanOrEqual(1);
+  await page.press("ArrowLeft");
+  expect(await position()).toBe(first);
+  await page.press("End");
+  expect(await position()).toBeGreaterThan(first);
+  await page.press("Escape");
+  await expect(guides).toHaveCount(0);
   for (const at of [0.05, 0.5, 0.95]) {
     const box = await graph.evaluate((el: Element) => {
       el.scrollIntoView({ block: "center" });
@@ -385,21 +515,31 @@ test("a graph's reading stays inside a narrow card wherever it reads", async (pa
     await expect
       .poll(() =>
         graph.evaluate((el: Element) => {
-          const card = el.closest(".card")!.getBoundingClientRect();
+          const card = el.closest(".strip")!.getBoundingClientRect();
           const plate = el.querySelector(".readout")!.getBoundingClientRect();
           return plate.left >= card.left && plate.right <= card.right;
         }),
       )
       .toBe(true);
   }
+  const twoWay = page.locator('.chip[data-tone="bidirectional"]');
+  await twoWay.click();
+  await expect(twoWay).toHaveCount(0);
+  await expect(graph).toBeVisible();
+  const settings = await openSettings(page);
+  await settings
+    .getByRole("switch", { name: "Bidirectional stage" })
+    .evaluate((input: HTMLElement) => input.click());
+  await closeSettings(page);
+  await expect(twoWay).toHaveAttribute("aria-checked", "true");
 });
 
 test.chrome(
-  "a phone's top bar keeps every key in view, with a live run seen from History",
+  "a phone aligns finished, live and upcoming stages and keeps the History return key in view",
   async (page) => {
     await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
     await open(page, home.http, {
-      config: { ...baseConfig, duration: { ...baseConfig.duration, latencyMs: 30_000 } },
+      config: { ...baseConfig, duration: { ...baseConfig.duration, downloadMs: 10_000 } },
     });
     await ready(page);
     const overflow = () =>
@@ -411,13 +551,45 @@ test.chrome(
             ),
           ) - innerWidth,
       );
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.evaluate(settled);
+    await expect
+      .poll(() =>
+        page
+          .locator(".run-button")
+          .evaluate((key: HTMLElement) => key.getBoundingClientRect().bottom),
+      )
+      .toBeLessThanOrEqual(390);
     const widths = [280, 300, 320, 340, 360, 390];
     for (const width of widths) {
       await page.setViewportSize({ width, height: 800 });
       expect(await overflow(), `idle at ${width}`).toBeLessThanOrEqual(0);
     }
+    await page.setViewportSize({ width: 320, height: 800 });
     await page.press("r");
-    await expect(phase(page, "latency")).toHaveCount(1, { timeout: 10_000 });
+    await expect(phase(page, "download")).toHaveCount(1, { timeout: 10_000 });
+    const aligned = () =>
+      page.evaluate(() => {
+        const labels = document.querySelectorAll(
+          ".chip--complete .chip-reading, .chip--active .chip-tag:has(.figure), .chip--pending .chip-tag",
+        );
+        if (labels.length !== 3) return false;
+        const row = labels[0]!.getBoundingClientRect();
+        return [...labels].every((label) => {
+          const box = label.closest(".chip")!.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(label);
+          const text = range.getBoundingClientRect();
+          const { top, height } = label.getBoundingClientRect();
+          return (
+            text.width > 0 &&
+            text.left >= box.left &&
+            text.right <= box.right &&
+            Math.abs(top + height / 2 - row.top - row.height / 2) <= 1
+          );
+        });
+      });
+    await expect.poll(aligned).toBe(true);
     await page.evaluate(() => (location.hash = "#/history"));
     await expect(page.locator(".return-live")).toHaveCount(1);
     for (const width of widths) {
@@ -470,30 +642,26 @@ test("the diagnostic report copies on a page without the Clipboard API, and says
   await expect.poll(shown).toBe("Could not copy");
 });
 
-test("a Settings change that reshapes the console moves it as a stage chip does", async (page) => {
+test("changing loaded latency in Settings keeps the ready instrument in place", async (page) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await open(page, home.http);
   await ready(page);
-  // With the Latency stage off, the switch that keeps loaded latency brings the lanes back.
-  await page
-    .locator(".chips")
-    .evaluate((chips: Element) =>
-      [...chips.querySelectorAll<HTMLElement>("button")]
-        .find((key) =>
-          /^Latency/.test((key.getAttribute("aria-label") ?? key.textContent ?? "").trim()),
-        )!
-        .click(),
-    );
-  await expect(page.locator(".latency-panel")).toHaveCount(0);
+  const paths = page.locator(".connection dl > div");
+  await expect(paths).toHaveCount(3);
+  await expect(page.locator(".result-cards")).toHaveCount(0);
+  await page.getByRole("switch", { name: /^Latency stage/ }).click();
+  await expect(paths).toHaveCount(1);
   const settings = await openSettings(page);
   await page.evaluate(settled);
+  const position = () =>
+    page.locator(".run-button").evaluate((key: HTMLElement) => {
+      const { x, y } = key.getBoundingClientRect();
+      return { x, y };
+    });
+  const before = await position();
   await settings
     .getByRole("switch", { name: "Skip loaded latency if the Latency stage is off" })
     .evaluate((input: HTMLElement) => input.click());
-  expect(
-    await page
-      .locator('[data-flip="controls"]')
-      .evaluate((el: Element) => el.getAnimations().length),
-  ).toBeGreaterThan(0);
-  await expect(page.locator(".latency-panel")).toHaveCount(1);
+  expect(await position()).toEqual(before);
+  await expect(paths).toHaveCount(3);
 });

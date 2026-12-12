@@ -1,19 +1,11 @@
 // The result cards: the live console's carry strips and follow the frame clock; History's show a saved result.
 import type { App } from "../../app/app";
-import { grid, type RunResult } from "../../engine/run/result";
+import type { Grid, RunResult } from "../../engine/run/result";
 import { STAGES, type Stage, type TransferStage } from "../../engine/run/schedule";
 import { For, Show } from "../../lib/dom";
-import { computed, effect, untrack, type Read } from "../../lib/signal";
-import {
-  fmtMs,
-  fmtRate,
-  fmtSpeed,
-  MISSING,
-  rateUnit,
-  toRateUnit,
-  type RateUnits,
-} from "../../view/format";
-import { replyTrackMs } from "../../view/scales";
+import { computed, effect, signal, untrack, type Read } from "../../lib/signal";
+import { fmtMs, fmtSpeed, MISSING, rateUnit, toRateUnit, type RateUnits } from "../../view/format";
+import { latencyCeilingMs, replyTrackMs } from "../../view/scales";
 import { STAGE, TIP, type StageState, type Word } from "../../view/words";
 import { announce } from "../kit/announce";
 import { Icon } from "../kit/icon";
@@ -25,8 +17,6 @@ import {
   gridView,
   liveCard,
   resultSentence,
-  runEvidence,
-  serverEvidence,
   settled,
   settledCard,
   shownEvidence,
@@ -39,6 +29,7 @@ import { CARDS, GRID } from "./copy";
 import type { Live } from "./live";
 import { Figure, painter, setText } from "./paint";
 import { StageGraph, type Head } from "./strip";
+import { sharedSpan } from "./strip-model";
 
 interface Figures {
   num: Figure;
@@ -145,20 +136,18 @@ function Card(props: {
   const line = computed(() =>
     reason() ? "reason" : change() ? "change" : wire() ? "wire" : jitter() ? "jitter" : null,
   );
-  const strip = computed(() => props.strip?.() ?? null);
+  const strip = props.strip ?? (() => null);
   const element = (
     <article
-      class={() => `card panel ${status()}${strip() ? " with-strip" : ""}`}
+      class={() => `card reading ${status()}${strip() ? " with-strip" : ""}`}
       data-tone={stage}
       data-flip={`card-${stage}`}
       data-flip-resize=""
     >
       <span class="face">
         <span class="name">
-          <span class="tone-icon" aria-hidden="true">
-            <Icon name={STAGE[stage].icon} />
-          </span>
-          <h3>{STAGE[stage].label}</h3>
+          <Icon tone name={STAGE[stage].icon} />
+          <h3 data-short={STAGE[stage].short}>{STAGE[stage].label}</h3>
           <Show when={word}>
             {(shown) => (
               <span class="status">
@@ -233,36 +222,42 @@ function Card(props: {
   return { element, figures };
 }
 
-/** The cards in a grid of up to four across, pairing up and then stacking as the console narrows. */
 function Summary(props: {
-  stages: Read<readonly Stage[]>;
+  stages: () => readonly Stage[];
   card: (stage: Stage) => HTMLElement;
-  issues?: Node;
 }): Node {
-  const grid = (
-    <div class="result-cards" ref={tipGroup}>
-      <For each={props.stages} by={(stage) => stage}>
-        {(stage) => props.card(stage())}
-      </For>
-    </div>
-  ) as HTMLElement;
-  const summary = (
+  return (
     <div class="result-summary">
-      {grid}
-      {props.issues}
+      <div class="result-cards" ref={tipGroup}>
+        <For each={props.stages} by={(stage) => stage}>
+          {(stage) => props.card(stage())}
+        </For>
+      </div>
     </div>
-  ) as HTMLElement;
-  effect(() => {
-    const count = String(Math.min(4, props.stages().length));
-    summary.style.setProperty("--cards", count);
-    grid.dataset.cards = count;
-  });
-  return summary;
+  );
 }
 
-function ServerResults(props: { view: Read<GridView> }): Node {
-  const several = computed(() => props.view().rows.length > 1);
+let serverResults = 0;
+
+export function ServerResults(props: {
+  result: () => RunResult | null;
+  table: () => Grid | null;
+  units: () => RateUnits;
+}): Node {
+  const view = computed(() => {
+    const result = props.result();
+    const table = props.table();
+    if (!result || !table || (table.rows.length < 2 && table.outcome === "complete")) return null;
+    return gridView(result, table, props.units());
+  });
+  return <Show when={view}>{(shown) => <ServerComparison view={shown} />}</Show>;
+}
+
+function ServerComparison(props: { view: Read<GridView> }): Node {
+  const id = `server-results-${++serverResults}`;
   const issues = computed(() => props.view().rows.filter((row) => row.word).length);
+  const summary = computed(() => GRID.summary(props.view().rows.length, issues()));
+  const label = () => (issues() ? `${GRID.title}, ${summary()}` : GRID.title);
   const dot = (word: Word | null) =>
     word?.tone && word.tone !== "neutral" ? (
       <span class="status-dot inline" data-tone={word.tone} />
@@ -279,79 +274,97 @@ function ServerResults(props: { view: Read<GridView> }): Node {
       </ul>
     );
   return (
-    <details class="server-results enter">
-      <summary class="link-row">
-        <Icon name="chevron" />
-        <span>{GRID.title} </span>
-        <span class="aside">
-          {() =>
-            issues()
-              ? `${issues()} of ${props.view().rows.length} with issues`
-              : `${props.view().rows.length} servers`
-          }
-        </span>
-      </summary>
-      <div class="server-grid">
-        <Show when={several}>
-          {() => (
-            <table ref={tipGroup}>
-              <caption class="sr-only">{GRID.label}</caption>
-              <thead>
-                <tr>
-                  <th scope="col">{GRID.server}</th>
-                  {() =>
-                    props.view().stages.map((stage) => (
-                      <th scope="col">
-                        {STAGE[stage].short}
-                        <span class="unit">{props.view().units[stage]}</span>
-                      </th>
-                    ))
-                  }
-                </tr>
-              </thead>
-              <tbody>
+    <>
+      <button
+        type="button"
+        class="btn btn-icon btn-quiet server-compare"
+        aria-haspopup="dialog"
+        aria-label={label}
+        popovertarget={id}
+        style={`anchor-name: --${id}`}
+        ref={tip(label)}
+      >
+        <Icon name="table" />
+        {() => issues() > 0 && <span class="status-dot" data-tone="warn" />}
+      </button>
+      <div
+        id={id}
+        class="float popover server-results"
+        popover="auto"
+        role="dialog"
+        aria-label={GRID.title}
+        style={`position-anchor: --${id}`}
+      >
+        <header>
+          <h3>{GRID.title}</h3>
+          <span>{summary}</span>
+          <button
+            type="button"
+            class="btn btn-icon btn-quiet"
+            aria-label={GRID.close}
+            popovertarget={id}
+            popovertargetaction="hide"
+            autofocus=""
+          >
+            <Icon name="close" />
+          </button>
+        </header>
+        <div class="server-grid">
+          <table ref={tipGroup} style={() => `--columns: ${props.view().stages.length}`}>
+            <caption class="sr-only">{GRID.label}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{GRID.server}</th>
                 {() =>
-                  props.view().rows.map((row) => (
-                    <tr>
-                      <th scope="row">
-                        <div class="server-heading">
-                          <span class="name">{row.name}</span>
-                          {row.word && (
-                            <span class="word">
-                              {dot(row.word)}
-                              {row.word.label}
-                            </span>
-                          )}
-                        </div>
-                        {notes(row.notes)}
-                      </th>
-                      {row.cells.map((cell) => (
-                        <td
-                          data-label={`${STAGE[cell.stage].short} ${props.view().units[cell.stage]}`}
-                          class={cell.measured ? undefined : "word"}
-                          aria-label={cell.measured ? undefined : cell.tip}
-                          ref={cell.tip ? tip(() => cell.tip) : undefined}
-                        >
-                          <span>
-                            {dot(cell.word)}
-                            {cell.text}
-                            {cell.measured && cell.word && (
-                              <span class="sr-only">, {cell.word.label.toLowerCase()}</span>
-                            )}
-                          </span>
-                        </td>
-                      ))}
-                    </tr>
+                  props.view().stages.map((stage) => (
+                    <th scope="col">
+                      {STAGE[stage].short}
+                      <span class="unit">{props.view().units[stage]}</span>
+                    </th>
                   ))
                 }
-              </tbody>
-            </table>
-          )}
-        </Show>
-        <Show when={() => !several()}>{() => notes(props.view().rows[0]?.notes ?? [])}</Show>
+              </tr>
+            </thead>
+            <tbody>
+              {() =>
+                props.view().rows.map((row) => (
+                  <tr>
+                    <th scope="row">
+                      <div class="server-heading">
+                        <span class="name">{row.name}</span>
+                        {row.word && (
+                          <span class="word">
+                            {dot(row.word)}
+                            {row.word.label}
+                          </span>
+                        )}
+                      </div>
+                      {notes(row.notes)}
+                    </th>
+                    {row.cells.map((cell) => (
+                      <td
+                        class={cell.measured ? undefined : "word"}
+                        aria-label={cell.measured ? undefined : cell.tip}
+                        ref={cell.tip ? tip(() => cell.tip) : undefined}
+                      >
+                        <span>
+                          {dot(cell.word)}
+                          {cell.text}
+                          {cell.measured && cell.word && (
+                            <span class="sr-only">, {cell.word.label.toLowerCase()}</span>
+                          )}
+                        </span>
+                      </td>
+                    ))}
+                  </tr>
+                ))
+              }
+            </tbody>
+          </table>
+        </div>
       </div>
-    </details>
-  ) as HTMLElement;
+    </>
+  );
 }
 
 /** The cards of a stage no server's result holds: not reached, or off for the run. */
@@ -367,27 +380,27 @@ const NONE: LiveEvidence = {
 
 /** A saved result's cards as History shows them; `lens` "" shows every server together. */
 export function ResultSummary(props: {
-  result: () => RunResult;
+  result: RunResult;
+  table: Grid;
   lens: Read<string>;
   units: () => RateUnits;
   showWire: () => boolean;
 }): Node {
-  const { lens } = props;
-  const table = computed(() => grid(props.result()));
+  const { lens, result, table } = props;
   const evidence = computed<Evidence>(() =>
-    lens()
-      ? serverEvidence(table(), props.result().multiServer, lens())
-      : runEvidence(props.result()),
+    shownEvidence({
+      table,
+      details: result.multiServer,
+      lens: lens(),
+      focus: result.multiServer.latencyFocus,
+      run: { ...result, status: table.columns },
+      idle: result.latencyByStage.latency,
+    }),
   );
   // Every stage the run planned, the ones this server or the run never reached too.
   const stages = computed(() =>
     STAGES.filter((stage) => (evidence().status[stage] ?? "skipped") !== "skipped"),
   );
-  const view = computed(() => gridView(props.result(), table(), props.units()));
-  const shown = computed(() => {
-    const { rows } = view();
-    return rows.length > 1 || rows.some((row) => row.notes.length > 0);
-  });
   const card = (stage: Stage) =>
     Card({
       card: computed(() => {
@@ -396,17 +409,11 @@ export function ResultSummary(props: {
           ? settledCard(stage, status, evidence(), props.units(), props.showWire())
           : liveCard(stage, "unreached", NONE, props.units());
       }),
-      reason: computed(() => cardLine(table(), stage, lens())),
-      change: computed(() => changeLine(props.result().multiServer, stage, lens(), props.units())),
+      reason: computed(() => cardLine(table, stage, lens())),
+      change: computed(() => changeLine(result.multiServer, stage, lens(), props.units())),
       lens,
     }).element;
-  return (
-    <Summary
-      stages={stages}
-      card={card}
-      issues={<Show when={shown}>{() => <ServerResults view={view} />}</Show>}
-    />
-  );
+  return <Summary stages={stages} card={card} />;
 }
 
 const RUNNING_STATES = new Set<StageState>(["warmup", "running", "recovering"]);
@@ -418,22 +425,13 @@ export function ResultCards(props: { app: App; live: Live; away: Read<boolean> }
   const units = live.rateUnits;
   const details = run.details;
   const { lens } = live;
-  const evidence = computed<Evidence>(() =>
-    shownEvidence({
-      table: run.table(),
-      details: details(),
-      lens: lens(),
-      focus: live.focus(),
-      run: { ...run.results(), status: run.statuses() },
-      idle: live.summaries().latency ?? null,
-    }),
-  );
+  const { evidence } = live;
   const plan = computed(() => run.plan() ?? app.preferences.config());
 
   /** What a stage that has not settled shows, read from the run only while it runs or after it stopped. */
   const liveEvidence = (stage: Stage, state: StageState): LiveEvidence => {
     const running = RUNNING_STATES.has(state);
-    const idle = live.summaries().latency ?? null;
+    const idle = live.idle();
     const none = { ...NONE, idle };
     if (!running && state !== "stopped") return none;
     if (stage === "latency") {
@@ -441,7 +439,7 @@ export function ResultCards(props: { app: App; live: Live; away: Read<boolean> }
       return {
         ...none,
         // Its warmup's replies read too, muted, as a transfer warmup's rate does.
-        own: running && run.stage() === "latency",
+        own: running && run.stage() === "latency" && (replies.lost || replies.rttMs !== null),
         lost: replies.lost,
         spoken: replies.rttMs,
         held: idle?.p50Ms ?? null,
@@ -453,66 +451,92 @@ export function ResultCards(props: { app: App; live: Live; away: Read<boolean> }
       ...none,
       own: running && live.rateStage() === stage,
       spoken:
-        sample?.stage === stage ? (sample.down ?? 0) + (sample.bridgedUp ?? sample.up ?? 0) : null,
-      held: (trace && trace.latest.down + trace.latest.up) || null,
+        stage !== "bidirectional" && sample?.stage === stage
+          ? (sample.down ?? sample.bridgedUp ?? sample.up)
+          : null,
+      held: trace ? trace.latest.down + trace.latest.up : null,
       bytes: run.stageBytes(),
       shape: trace?.shape() ?? null,
     };
   };
-  const model = (stage: Stage) =>
-    computed<CardModel>(() => {
-      const status = evidence().status[stage];
-      if (settled(status))
-        return settledCard(stage, status, evidence(), units(), app.preferences.showWireEstimates());
-      // A server shown alone reads its own cell: one it never reached, or a stage off for the run.
-      const state: StageState =
-        status === "unreached" || status === "skipped" ? status : live.states()[stage];
-      return liveCard(stage, state, liveEvidence(stage, state), units());
-    });
-
-  // Strips share one rate and one latency scale, so heights compare.
   const ceiling = computed(() => live.scales().chartBytesPerSec);
   const latencyTop = computed(() =>
     replyTrackMs(live.buckets().map((bucket) => bucket.maxRttMs ?? bucket.medianRttMs)),
   );
-  const baseline = computed(() => live.summaries().latency?.p50Ms ?? null);
-  const rate = (bytesPerSec: number) => fmtRate(bytesPerSec, units());
+  const baseline = computed(() => live.idle()?.p50Ms ?? null);
+  // All strips start at their measured phase, even when the first reply or rate arrives later.
+  const stageTiming = (stage: Stage) => {
+    const origin = signal<number | null>(null);
+    effect(() => {
+      const phase = run.phase();
+      if (phase === stage) origin.set(run.shownAt());
+      else if (phase === "idle") origin.set(null);
+    });
+    const bucketKey = computed(() => live.bucketKeys()[stage] ?? 0);
+    const buckets = () => (live.focus(), bucketKey(), untrack(live.buckets));
+    const own = computed(() => {
+      if (stage === "latency") return 0;
+      const series = live.stageSamples()[stage];
+      return series ? `${series.count}:${series.first}:${series.last}` : "";
+    });
+    const start = computed(() => {
+      const at = origin();
+      if (at !== null) return at;
+      own();
+      return stage === "latency"
+        ? (buckets().find((bucket) => bucket.phase === stage)?.startT ?? 0)
+        : (live.stageSamples.peek()[stage]?.first ?? 0);
+    });
+    const span = computed(() => {
+      own();
+      const end =
+        stage === "latency"
+          ? buckets().findLast((bucket) => bucket.phase === stage)?.endT
+          : live.stageSamples.peek()[stage]?.last;
+      const state = live.states()[stage];
+      const waiting = RUNNING_STATES.has(state) || state === "upcoming";
+      return Math.max((end ?? 0) - start(), waiting ? plan().duration[`${stage}Ms`] : 0);
+    });
+    return { start, span, own, buckets, away: props.away, cursor };
+  };
+  const cursor = signal<{ stage: Stage; elapsedMs: number } | null>(null);
+  const timings = {
+    latency: stageTiming("latency"),
+    download: stageTiming("download"),
+    upload: stageTiming("upload"),
+    bidirectional: stageTiming("bidirectional"),
+  };
+  const common = computed(() =>
+    lens()
+      ? null
+      : sharedSpan([timings.download.span(), timings.upload.span(), timings.bidirectional.span()]),
+  );
   const strip = (stage: Stage): (() => Node | null) => {
-    const state = () => live.states()[stage];
-    // A stage spans its plan until it settles, then the time it took.
-    const waiting = () => RUNNING_STATES.has(state()) || state() === "upcoming";
-    const ownBuckets = computed(() => live.bucketKeys()[stage] ?? 0);
+    const timing = timings[stage];
     if (stage === "latency") {
-      const points = computed(() => {
-        ownBuckets();
-        const replies = untrack(live.buckets).filter(
-          (bucket) => bucket.phase === "latency" && bucket.medianRttMs !== null,
-        );
-        return { start: replies[0]?.startT ?? 0, end: replies.at(-1)?.endT ?? 0 };
-      });
-      const start = computed(() => points().start);
       const graph = StageGraph({
         stage,
         dirs: [],
         samples: () => run.throughput,
-        own: () => 0,
-        buckets: live.buckets,
-        ownBuckets,
-        start,
-        span: computed(
-          () => Math.max(points().end - start(), waiting() ? plan().duration.latencyMs : 0) || 1,
-        ),
+        ...timing,
+        common: () => null,
         ceiling,
-        latencyTop,
+        latencyTop: computed(() =>
+          latencyCeilingMs(
+            timing
+              .buckets()
+              .filter((bucket) => bucket.phase === stage)
+              .map((bucket) => bucket.maxRttMs ?? bucket.medianRttMs),
+          ),
+        ),
         baseline,
-        rate,
+        units,
         live: () => false,
         head: () => false,
         active: live.active,
-        beat: live.beat,
         label: CARDS.idleOverTime,
       });
-      return () => graph;
+      return () => (!lens() || lens() === live.focus() ? graph : null);
     }
     const transfer = stage as TransferStage;
     const dirs =
@@ -521,18 +545,9 @@ export function ResultCards(props: { app: App; live: Live; away: Read<boolean> }
         : transfer === "download"
           ? (["down"] as const)
           : (["up"] as const);
-    const own = computed(() => {
-      const series = live.stageSamples()[transfer];
-      return series ? `${series.count}:${series.first}:${series.last}` : "";
-    });
-    const start = computed(() => (own(), live.stageSamples.peek()[transfer]?.first ?? 0));
-    const span = computed(() => {
-      own();
-      const series = live.stageSamples.peek()[transfer];
-      const measured = series ? series.last - series.first : 0;
-      return Math.max(measured, waiting() ? plan().duration[`${transfer}Ms`] : 0) || 1;
-    });
-    const running = computed(() => RUNNING_STATES.has(state()) && live.rateStage() === transfer);
+    const running = computed(
+      () => RUNNING_STATES.has(live.states()[stage]) && live.rateStage() === transfer,
+    );
     const head = (now: number, into: Head) => {
       into.t = run.shownAt.peek() + live.phaseClock.at(now);
       dirs.forEach((dir, index) => {
@@ -544,19 +559,15 @@ export function ResultCards(props: { app: App; live: Live; away: Read<boolean> }
       stage,
       dirs,
       samples: () => run.throughput,
-      own,
-      buckets: live.buckets,
-      ownBuckets,
-      start,
-      span,
+      ...timing,
+      common,
       ceiling,
       latencyTop,
       baseline,
-      rate,
+      units,
       live: running,
       head,
       active: live.active,
-      beat: live.beat,
       label: CARDS.overTime(STAGE[stage].label),
     });
     // A server shown alone has no series of its own.
@@ -564,14 +575,16 @@ export function ResultCards(props: { app: App; live: Live; away: Read<boolean> }
   };
 
   const card = (stage: Stage) => {
-    const view = model(stage);
+    const state = computed(() => live.shownState(stage));
+    const view = computed<CardModel>(() => {
+      const now = state();
+      return settled(now)
+        ? settledCard(stage, now, evidence(), units(), app.preferences.showWireEstimates())
+        : liveCard(stage, now, liveEvidence(stage, now), units());
+    });
     const { element, figures } = Card({
       card: view,
-      // Lost latency probes are marked on the latency card's facts; a line names who failed or is missing.
-      reason: computed(() => {
-        const table = run.table();
-        return table ? cardLine(table, stage, lens()) : "";
-      }),
+      reason: computed(() => live.reason(stage)),
       change: computed(() =>
         settled(evidence().status[stage]) ? changeLine(details(), stage, lens(), units()) : "",
       ),
@@ -580,8 +593,8 @@ export function ResultCards(props: { app: App; live: Live; away: Read<boolean> }
     });
     // The running card's figures follow the frame clock; a figure is written only when what it shows changes.
     const glided = computed(() => view().live);
-    let first = Number.NaN;
-    let second = Number.NaN;
+    let first: number | null = Number.NaN;
+    let second: number | null = Number.NaN;
     const draw = (now: number) => {
       const shown = glided.peek();
       if (!shown) return false;
@@ -589,24 +602,32 @@ export function ResultCards(props: { app: App; live: Live; away: Read<boolean> }
       const tier = page.tier ?? 0;
       if (shown === "rtt") {
         const ms = live.rtt.at(now);
-        if (Math.round(ms * 10) !== first) {
-          first = Math.round(ms * 10);
+        if (ms !== first) {
+          first = ms;
           figures.num.set(fmtMs(ms));
         }
         return live.active(now);
       }
       const down = toRateUnit(live.down.at(now), page, tier);
       const up = toRateUnit(live.up.at(now), page, tier);
-      const a = Math.round((shown === "rate" ? down + up : down) * 100);
-      const b = shown === "rate" ? 0 : Math.round(up * 100);
-      if (a !== first || b !== second) {
-        first = a;
-        second = b;
-        if (shown === "rate") figures.num.set(fmtSpeed(down + up));
-        else {
-          figures.down.set(fmtSpeed(down));
-          figures.up.set(fmtSpeed(up));
-          figures.combined?.set(`${fmtSpeed(down + up)} ${rateUnit(page, tier)}`);
+      if (shown === "rate") {
+        const rate = down + up;
+        if (rate !== first) {
+          first = rate;
+          figures.num.set(fmtSpeed(rate));
+        }
+      } else {
+        const sample = run.live.peek();
+        const a = sample?.down == null ? null : down;
+        const b = (sample?.bridgedUp ?? sample?.up) == null ? null : up;
+        if (a !== first || b !== second) {
+          first = a;
+          second = b;
+          figures.down.set(a === null ? MISSING : fmtSpeed(a));
+          figures.up.set(b === null ? MISSING : fmtSpeed(b));
+          figures.combined?.set(
+            a === null || b === null ? MISSING : `${fmtSpeed(a + b)} ${rateUnit(page, tier)}`,
+          );
         }
       }
       return live.active(now);
@@ -619,6 +640,7 @@ export function ResultCards(props: { app: App; live: Live; away: Read<boolean> }
       first = Number.NaN;
       wake();
     });
+    effect(() => element.toggleAttribute("data-current", live.plotStage() === stage));
     return element;
   };
 
@@ -628,26 +650,13 @@ export function ResultCards(props: { app: App; live: Live; away: Read<boolean> }
     const result = run.result();
     if (run.phase() !== "complete" || !result || result === spoken) return;
     spoken = result;
-    const evidence = runEvidence(result);
+    const shown = untrack(evidence);
     const cards = STAGES.flatMap((stage) => {
-      const status = evidence.status[stage];
-      return settled(status) ? [settledCard(stage, status, evidence, untrack(units), false)] : [];
+      const status = shown.status[stage];
+      return settled(status) ? [settledCard(stage, status, shown, untrack(units), false)] : [];
     });
     untrack(() => announce(resultSentence(cards)));
   });
 
-  const view = computed(() => {
-    const result = run.result();
-    const table = run.table();
-    if (!result || !table) return null;
-    const view = gridView(result, table, units());
-    return view.rows.length > 1 || view.rows.some((row) => row.notes.length > 0) ? view : null;
-  });
-  return (
-    <Summary
-      stages={computed(() => STAGES.filter((stage) => live.visibility(stage).card))}
-      card={card}
-      issues={<Show when={view}>{(shown) => <ServerResults view={shown} />}</Show>}
-    />
-  );
+  return <Summary stages={live.stages} card={card} />;
 }

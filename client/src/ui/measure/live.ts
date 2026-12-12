@@ -19,6 +19,7 @@ import { batch, computed, effect, scope, signal, untrack, type Read } from "../.
 import type { RateUnits, Units } from "../../view/format";
 import { latencyAxisMs, throughputScales } from "../../view/scales";
 import { stageState, type StageFacts, type StageState } from "../../view/words";
+import { cardLine, shownEvidence } from "./cards-model";
 import { resultArcs } from "./dial-model";
 
 /** A stalled sample fades the rates to zero once, over this long. */
@@ -185,18 +186,51 @@ function createLive(app: App) {
     const newest = pulse().at(-1);
     // Until the window's first bucket closes, the latency warmup's own replies read.
     const warm = !newest && run.stage() === "latency" ? run.warmupRtt()[focus() ?? ""] : undefined;
-    const view = servers.views().get(servers.latencyServer() ?? "");
+    const view = run.phase() === "warmup" ? servers.views().get(focus() ?? "") : null;
     return {
-      rttMs: newest?.medianRttMs ?? warm ?? view?.latency.path?.rttMs ?? 0,
+      rttMs: newest ? newest.medianRttMs : (warm ?? view?.latency.path?.rttMs ?? null),
       lost: !!newest && newest.pingCount > 0 && newest.medianRttMs === null,
     };
   });
-  /** The dial reads the finished run's own latency when it measured no transfer. */
-  const completedRtt = computed(() => {
-    const result = run.phase() === "complete" ? run.result() : null;
-    return result && !resultArcs(result).length ? (result.latency?.reportedMs ?? null) : null;
+  /** Gives the streamed summaries while running, the saved ones once complete. */
+  const summaries = computed<Partial<Record<Stage, LatencySummary | null>>>(() => {
+    const id = focus();
+    const saved = run.details()?.servers.find((entry) => entry.server.id === id)?.latencyByStage;
+    const streamed = id ? run.latency(id).summaries() : {};
+    if (run.phase() === "complete" && saved) return saved;
+    return Object.keys(streamed).length ? streamed : (saved ?? {});
   });
-  /** The dial reads milliseconds through the latency stage, its warmup included, and after a latency-only run. */
+
+  const added = computed(() => {
+    if (!run.result()) return null;
+    return (
+      run.details()?.servers.find((entry) => entry.server.id === focus())?.addedLatency ?? null
+    );
+  });
+  const idle = computed(() => summaries().latency ?? null);
+  const evidence = computed(() =>
+    shownEvidence({
+      table: run.table(),
+      details: run.details(),
+      lens: lens(),
+      focus: focus(),
+      run: { ...run.results(), status: run.statuses() },
+      idle: idle(),
+    }),
+  );
+  const arcs = computed(() => (run.phase() === "complete" ? resultArcs(evidence()) : []));
+  const selected = signal<Stage | null>(null);
+  effect(() => {
+    run.result();
+    lens();
+    selected.set(null);
+  });
+  const resultStage = computed(() => selected() ?? arcs()[0]?.stage ?? "latency");
+  const completedRtt = computed(() =>
+    run.phase() === "complete" && resultStage() === "latency"
+      ? (evidence().latency?.reportedMs ?? null)
+      : null,
+  );
   const msScale = computed(() => {
     const phase = run.phase();
     return (
@@ -211,6 +245,7 @@ function createLive(app: App) {
   effect(() => {
     const ms = completedRtt() ?? replies().rttMs;
     const shown = msScale();
+    if (ms === null) return;
     untrack(() => {
       rtt.set(ms, { snap: !shown });
       if (shown) bump();
@@ -230,15 +265,6 @@ function createLive(app: App) {
         (bucket.minRttMs ?? 0) * 3 +
         (bucket.maxRttMs ?? 0) * 7;
     return keys;
-  });
-
-  /** Gives the streamed summaries while running, the saved ones once complete. */
-  const summaries = computed<Partial<Record<Stage, LatencySummary | null>>>(() => {
-    const id = focus();
-    const saved = run.details()?.servers.find((entry) => entry.server.id === id)?.latencyByStage;
-    const streamed = id ? run.latency(id).summaries() : {};
-    if (run.phase() === "complete" && saved) return saved;
-    return Object.keys(streamed).length ? streamed : (saved ?? {});
   });
 
   // Progress corrects the shown segment's clock, a running segment keeps it moving, a new segment starts it at zero.
@@ -320,15 +346,15 @@ function createLive(app: App) {
     return Object.fromEntries(entries) as Record<Stage, StageState>;
   });
 
-  /** Says which surfaces show a stage, one rule for each, side by side. */
-  const visibility = (stage: Stage) => {
-    const next = planned(preferences.config(), stage);
-    const shown = states()[stage] !== "skipped";
-    return {
-      card: next || shown,
-      chip: stage !== "bidirectional" || next || shown,
-      lane: planned(shownPlan(), stage),
-    };
+  const stages = computed(() => STAGES.filter((stage) => planned(shownPlan(), stage)));
+  const plotStage = computed(() => {
+    const current = run.phase() === "complete" ? resultStage() : run.stage();
+    return current && stages().includes(current) ? current : stages()[0];
+  });
+  const shownState = (stage: Stage) => evidence().status[stage] ?? states()[stage];
+  const reason = (stage: Stage) => {
+    const table = run.table();
+    return table ? cardLine(table, stage, lens()) : "";
   };
   /** A start the servers already refuse reads as blocked before anyone presses Start. */
   const preparation = computed<Preparation>(() => {
@@ -337,18 +363,16 @@ function createLive(app: App) {
       ? "blocked"
       : own;
   });
-  /** The servers the run indicates: its own selection, else the selected ones in catalog order, as discovery names them. */
-  const indicated = computed<readonly ServerIdentity[]>(() => {
-    const details = run.details();
-    if (details) return details.selection;
+  const targets = computed<readonly ServerIdentity[]>(() => {
     const views = servers.views();
-    const selected = servers.selected();
+    const selected = servers.upcoming();
     return (servers.catalog()?.servers ?? [])
       .filter((entry) => selected.includes(entry.id))
       .map((entry) => views.get(entry.id)?.server ?? entry);
   });
-  /** The lanes need probes the next run sends. */
-  const latencyEnabled = computed(() => activities(preferences.config()).some(needsPings));
+  const indicated = computed(() => run.details()?.selection ?? targets());
+  const latencyEnabled = computed(() => activities(shownPlan()).some(needsPings));
+  const latencyPlanned = computed(() => activities(preferences.config()).some(needsPings));
 
   return {
     units,
@@ -361,6 +385,10 @@ function createLive(app: App) {
     rtt,
     /** Gives the newest reply's median, unanimated, and whether the newest probes went unanswered. */
     replies,
+    arcs,
+    selected,
+    plotStage,
+    evidence,
     completedRtt,
     msScale,
     latencyAxis,
@@ -375,11 +403,16 @@ function createLive(app: App) {
     states,
     /** Keeps the phase the shown run was last in once it ends; a stop in a stage's warmup reached none of it. */
     endedIn: lastPhase as Read<Phase | null>,
-    visibility,
+    stages,
+    shownState,
+    reason,
+    ready: computed(() => run.phase() === "idle" && run.plan() === null),
     preparation,
     latencyEnabled,
+    latencyPlanned,
     /** The cards show this server; "" for every server together. */
     lens: lens as Read<string>,
+    targets,
     indicated,
     showServer,
     showLatency,
@@ -389,5 +422,7 @@ function createLive(app: App) {
     stageSamples,
     pulse,
     summaries,
+    added,
+    idle,
   };
 }

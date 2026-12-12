@@ -6,7 +6,6 @@ import { PHASE, TIP } from "../../view/words";
 export const PHASE_HINT: Partial<
   Record<ShownPhase, { status?: string; text: string; tip?: string }>
 > = {
-  idle: { text: "Ready to measure your connection" },
   connecting: { text: PHASE.connecting },
   warmup: { status: PHASE.warmup, text: "Not counted", tip: TIP.warmup },
 };
@@ -30,6 +29,14 @@ export const DIAL = {
 
 export const CHIPS = {
   legend: "Test stages",
+  off: "Off",
+  offNext: "Off next test",
+  purpose: {
+    latency: "Round trip to the server",
+    download: "Data received from the server",
+    upload: "Data sent to the server",
+    bidirectional: "Both directions at once",
+  },
   lockedRunning: "Locked while the test runs",
   lockedStarting: "Locked while the test starts",
   lockedUntilEnd: "Locked until the test ends",
@@ -38,7 +45,7 @@ export const CHIPS = {
 export const LANES = {
   label: "Latency, jitter and probe timeouts by stage",
   group: "Median, jitter, timeouts and spread by stage",
-  heads: ["", "Median", "Jitter", "Timeouts", "", "Added"],
+  heads: ["Stage", "Median", "Added", "Jitter", "Timeouts", ""],
   picker: "Show latency to",
 } as const;
 
@@ -66,9 +73,15 @@ export const CARDS = {
 
 export const LENS = "Servers shown in the results";
 
-/** The grid of servers by stages under a multi-server result, and the causes under it. */
 export const GRID = {
   title: "Server results",
+  close: "Close server results",
+  summary: (count: number, issues: number) =>
+    count === 1
+      ? "1 server with issues"
+      : issues
+        ? `${issues} of ${count} with issues`
+        : `${count} servers`,
   label: "Each server's result by stage",
   server: "Server",
 } as const;

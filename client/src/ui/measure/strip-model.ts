@@ -11,6 +11,29 @@ const REPLY_PX = 4;
 
 export const columnsFor = (width: number) => Math.max(8, Math.floor(width / BIN_PX));
 
+export function sharedSpan(durationsMs: readonly number[]): number | null {
+  let shortest = Infinity;
+  let longest = 0;
+  for (const ms of durationsMs) {
+    if (ms <= 0) continue;
+    shortest = Math.min(shortest, ms);
+    longest = Math.max(longest, ms);
+  }
+  return longest > 0 && longest <= shortest * 5 ? longest : null;
+}
+
+export function stripScale(start: number, span: number, common: number | null, width: number) {
+  const axisMs = Math.ceil((common ?? span) / 100) * 100;
+  const pxPerMs = width / (axisMs || 1);
+  const bound = (ms: number) => Math.min(span, Math.max(0, ms));
+  return {
+    axisMs,
+    covered: span * pxPerMs,
+    x: (t: number) => bound(t - start) * pxPerMs,
+    time: (ratio: number) => start + bound(ratio * axisMs),
+  };
+}
+
 /** One lane's non-empty bins: center time and mean rate in time order; buffers are kept so rebinning allocates nothing. */
 export class Lane {
   t = new Float64Array(0);

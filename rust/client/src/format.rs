@@ -201,13 +201,10 @@ pub fn place(stage: Stage, scope: Scope) -> &'static str {
     }
 }
 
-/// `population` where a lane's label column cannot hold it.
 pub fn compact_population(stage: Stage) -> &'static str {
     match stage {
         Stage::Latency => "Idle",
-        Stage::Download => "Loaded down",
-        Stage::Upload => "Loaded up",
-        Stage::Bidirectional => "Loaded bi-dir",
+        _ => label(stage),
     }
 }
 

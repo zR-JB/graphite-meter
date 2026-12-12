@@ -10,10 +10,7 @@ import { computed, effect, onCleanup, signal, untrack } from "../../lib/signal";
 import { fmtBytes, fmtCounted, fmtDuration, fmtMs } from "../../view/format";
 import {
   CONNECTIVITY,
-  OUTCOME,
-  PHASE,
   reasonLabel,
-  STAGE_STATE,
   statusLabel,
   type Connectivity,
   type Tone,
@@ -26,15 +23,6 @@ import { causePlace } from "./cards-model";
 import { TOAST } from "./copy";
 import { liveOf } from "./live";
 import { Figure, painter, setText } from "./paint";
-
-/** The word cell is as wide as the widest word it can say, so the figures stay where they are. */
-const WORDS = [
-  ...new Set([
-    ...Object.values(PHASE),
-    ...Object.values(OUTCOME).map((outcome) => outcome.label),
-    STAGE_STATE.failed.label,
-  ]),
-];
 
 /** The status strip; each figure's cell is as wide as its longest value, so counting never moves its neighbors. */
 export function StatusBar(props: { app: App; shell: Shell }): Node {
@@ -88,18 +76,11 @@ export function StatusBar(props: { app: App; shell: Shell }): Node {
 
   return (
     <>
-      <span class="label-cell">
-        {WORDS.map((word) => (
-          <span class="sizer" aria-hidden="true">
-            {word}
-          </span>
-        ))}
-        <span
-          class={() => (label.out() ? "label handoff handoff-out" : "label handoff")}
-          ref={tip(() => (refused() ? run.startError() || app.blocker() : ""))}
-        >
-          {label.shown}
-        </span>
+      <span
+        class={() => (label.out() ? "label handoff handoff-out" : "label handoff")}
+        ref={tip(() => (refused() ? run.startError() || app.blocker() : ""))}
+      >
+        {label.shown}
       </span>
       <span class={() => (left.shown().show ? "elapsed secondary" : "elapsed")}>{elapsed.box}</span>
       <span class="transferred">{moved.box}</span>

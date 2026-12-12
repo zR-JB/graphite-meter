@@ -1,20 +1,16 @@
-// The brand mark, "lattice needle": graphite's carbon hexagon in the latency hue with a meter's needle; one drawing for favicon and mark.
+export const FACET =
+  "M12 .48 22 6.25l-3.4 1.96L12 4.4 5.4 8.21v7.58L12 19.6l6.6-3.81V13.6h-5.67l1.85-3.2H22v7.35l-10 5.77-10-5.77V6.25Z";
+export const NEEDLE = "M6.87 15.83 11.76 7.36h3.47l-4.9 8.47Z";
+const glyph = `<path class="facet" d="${FACET}"/><path fill="currentColor" d="${NEEDLE}"/>`;
 
-const glyph = (hexagon: number, needle: number, hub: number) =>
-  `<path class="hex" d="M12 2.6 3.9 7.3v9.4l8.1 4.7 8.1-4.7V7.3Z" fill="none" stroke-width="${hexagon}" ` +
-  `stroke-linejoin="round"/><path d="M12 12 18.6 8.2" stroke="currentColor" stroke-width="${needle}" ` +
-  `stroke-linecap="round"/><circle cx="12" cy="12" r="${hub}" fill="currentColor"/>`;
+export const BRAND_LINE = `<p class="brand"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true">${glyph}</svg>Graphite Meter</p>`;
 
-/** The auth pages' brand line; their stylesheet strokes the hexagon, and the needle takes the text color. */
-export const BRAND_LINE = `<p class="brand"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true">${glyph(2, 2.2, 2.1)}</svg>Graphite Meter</p>`;
-
-/** The favicon from the latency and text tokens; drawn apart from any page, so each scheme's colors are baked in as sRGB, stroked heavier for 16 px. */
 export function favicon(latency: string, text: string): string {
-  const [hexagon, ink] = [schemes(latency), schemes(text)];
-  const paint = (scheme: 0 | 1) => `svg{color:${ink[scheme]}}.hex{stroke:${hexagon[scheme]}}`;
+  const [facet, ink] = [schemes(latency), schemes(text)];
+  const paint = (scheme: 0 | 1) => `svg{color:${ink[scheme]}}.facet{fill:${facet[scheme]}}`;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>${paint(0)}` +
-    `@media (prefers-color-scheme:dark){${paint(1)}}</style>${glyph(2.4, 2.6, 2.4)}</svg>`
+    `@media (prefers-color-scheme:dark){${paint(1)}}</style>${glyph}</svg>`
   );
 }
 

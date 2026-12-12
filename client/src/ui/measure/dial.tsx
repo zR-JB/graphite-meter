@@ -1,12 +1,13 @@
 // The dial; per frame its painter writes a path, a transform, a text node and a class.
 import type { App } from "../../app/app";
 import { CHECK_FAILED } from "../../engine/net/checks";
-import type { Stage } from "../../engine/run/schedule";
+import { STAGES, type Stage } from "../../engine/run/schedule";
 import { For, Show } from "../../lib/dom";
 import { pageMs } from "../../lib/frame";
 import { HANDOFF_OUT_MS, handoff, reducedMotion } from "../../lib/motion";
 import { computed, effect, type Read } from "../../lib/signal";
 import {
+  compactTime,
   fmtDuration,
   fmtMs,
   fmtSpeed,
@@ -17,32 +18,29 @@ import {
   withUnit,
 } from "../../view/format";
 import { latencyCeilingMs } from "../../view/scales";
-import { PHASE, runWord, STAGE, statusLabel, TIP } from "../../view/words";
+import { compactStage, PHASE, runWord, STAGE, statusLabel, TIP } from "../../view/words";
 import { announceChanges } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { tip } from "../kit/tip";
-import { serverEvidence } from "./cards-model";
 import { DIAL, PHASE_HINT } from "./copy";
 import {
   ARC_START,
   ARC_SWEEP,
   arcLabel,
-  beadKinds,
   DIAL_LABELS,
   dialLayout,
   endingHint,
   gaugeFraction,
   gaugeValue,
-  headlineArc,
   Needle,
   reachMs,
   RESCALE_MS,
-  resultArcs,
   resultSweepMs,
   SWEEP_DEG,
   type DialLayout,
   type ResultArc,
 } from "./dial-model";
+import { Horizon } from "./horizon";
 import type { Live } from "./live";
 import { beatFrame, Figure, inView, measure, painter, svg } from "./paint";
 
@@ -57,8 +55,8 @@ export function Dial(props: {
   app: App;
   live: Live;
   away: Read<boolean>;
-  hung: Read<boolean>;
   lens: Node;
+  wide: Read<boolean>;
 }): HTMLElement {
   const { app, live } = props;
   const { run } = app;
@@ -69,21 +67,18 @@ export function Dial(props: {
     fmtSpeed(toRateUnit(bytesPerSec, units(), units().tier ?? 0));
   const gaugeScale = computed(() => live.scales().gaugeBytesPerSec);
 
-  // A finished run's arcs read what the lens shows: every server together, or the one chosen under the dial.
-  const shown = computed(() => {
-    const id = live.lens();
-    const table = run.table();
-    const details = run.details();
-    return id && table && details ? serverEvidence(table, details, id) : run.result();
+  const { arcs, selected, plotStage } = live;
+  const headline = computed(() => arcs().find((arc) => arc.stage === plotStage()) ?? null);
+  const choices = computed(() => (props.wide() ? arcs().map((arc) => arc.stage) : live.stages()));
+  effect(() => {
+    if (props.wide() && selected() && !headline()) selected.set(null);
   });
-  const arcs = computed(() => (phase() === "complete" ? resultArcs(shown()) : []));
-  const headline = computed(() => headlineArc(arcs()));
   // A failed stage, or a finished run that measured nothing, has no value to show.
   const unusable = computed(() => {
     const stage = run.stage();
     return (
-      (stage !== null && live.states()[stage] === "failed") ||
-      (phase() === "complete" && !arcs().length && !run.result()?.latency)
+      (run.running() && stage !== null && live.states()[stage] === "failed") ||
+      (phase() === "complete" && !headline() && live.completedRtt() === null)
     );
   });
   // A stage's warmup already reads its stage, muted: the checked round trip, or the rate nothing counts yet.
@@ -97,11 +92,16 @@ export function Dial(props: {
   // What the needle points at: the round trip on the millisecond scale, the stage's own rate, or nothing.
   const pointing = computed<"rate" | "ms" | null>(() => {
     const now = reads();
-    if (now === "latency") return "ms";
-    if (TRANSFER.includes(now)) return live.rateStage() !== null ? "rate" : null;
+    if (now === "latency") return live.replies().rttMs === null ? null : "ms";
+    if (now === "bidirectional") {
+      const sample = run.live();
+      if (sample && (sample.down === null || (sample.bridgedUp ?? sample.up) === null)) return null;
+    }
+    if (TRANSFER.includes(now)) return live.rateStage() === now ? "rate" : null;
     return now === "complete" && live.completedRtt() !== null ? "ms" : null;
   });
-  const visible = computed(() => !unusable() && pointing() !== null);
+  const reading = computed(() => (unusable() ? null : pointing()));
+  const visible = computed(() => reading() !== null);
   // The millisecond scale: the shared axis once a bucket measured it, else a ladder step over the shown round trip.
   const scaleMs = computed(() => {
     const completed = live.completedRtt();
@@ -110,7 +110,9 @@ export function Dial(props: {
       completed !== null
         ? buckets.some((bucket) => bucket.medianRttMs !== null)
         : phase() === "latency" && buckets.at(-1)?.phase === "latency";
-    return measured ? live.latencyAxis() : latencyCeilingMs([completed ?? live.replies().rttMs]);
+    return measured
+      ? live.latencyAxis()
+      : latencyCeilingMs([completed ?? live.replies().rttMs ?? 0]);
   });
 
   // Labels change in place with the scale or the unit; only a switch between rate and time ticks hands off.
@@ -132,12 +134,16 @@ export function Dial(props: {
       const arc = headline();
       return {
         terminal: arc && { arc, value: rate(arc.bytesPerSec), unit: unit() },
-        arcs: arcs(),
-        key: arc ? `${arc.stage}:${run.result()?.startedAt ?? ""}:${live.lens()}` : "live",
+        key: arc
+          ? `result:${run.result()?.startedAt ?? ""}:${live.lens()}`
+          : live.ready()
+            ? "plan"
+            : "live",
       };
     },
     (view) => view.key,
-    (leaving) => (leaving.arcs.length ? RESULT_DRAIN_MS : HANDOFF_OUT_MS),
+    (leaving) =>
+      leaving.terminal ? RESULT_DRAIN_MS : leaving.key === "plan" ? 160 : HANDOFF_OUT_MS,
   );
   // The stage's name and figure hand off apart: the name once per stage, the figure on its first value, so a lasting dash never blinks.
   const stageName = handoff<Stage | null>(
@@ -146,13 +152,6 @@ export function Dial(props: {
     (stage) => stage,
     (leaving) => (leaving === null ? 0 : HANDOFF_OUT_MS),
   );
-  const reading = computed<"rate" | "ms" | null>(() => {
-    if (unusable()) return null;
-    const now = reads();
-    if (now === "latency") return live.replies().lost ? null : "ms";
-    if (TRANSFER.includes(now)) return live.rateStage() !== null ? "rate" : null;
-    return now === "complete" && !headline() && live.completedRtt() !== null ? "ms" : null;
-  });
   const figure = handoff(
     () => {
       const shown = reading();
@@ -168,6 +167,7 @@ export function Dial(props: {
   );
   // A screen reader hears the unanimated value: the receiver's accounting, or the round trip shown.
   const spoken = computed(() => {
+    if (live.ready()) return `Estimated time ${fmtDuration(app.plannedMs(), 0)}`;
     const arc = headline();
     if (arc) return `${rate(arc.bytesPerSec)} ${unit()}, ${arcLabel(arc)}`;
     const shown = reading();
@@ -197,7 +197,7 @@ export function Dial(props: {
     if (preparation !== "failed") return null;
     const view = app.servers.views().get(app.servers.selected()[0] ?? "");
     const throughput = view?.throughput.state === "failed";
-    const latency = live.latencyEnabled() && view?.latency.state === "failed";
+    const latency = live.latencyPlanned() && view?.latency.state === "failed";
     if (!throughput && !latency) return { status: PHASE["start-failed"], detail };
     const roles = [throughput ? view.throughput : null, latency ? view.latency : null];
     const waiting = roles.find((role) => role?.waits && role.message);
@@ -228,6 +228,7 @@ export function Dial(props: {
         return { status: PHASE.waiting, tone: "preparation", hint: DIAL.otherTab };
       if (refused) return { status: refused.status, tone: "error", hint: refused.detail };
       if (ended) return { status: ended.status, tone: ended.tone, hint: ended.hint };
+      if (live.ready()) return {};
       const quiet = run.live()?.quietMs;
       if (quiet != null) return { hint: DIAL.noData(fmtDuration(quiet, 0)), tip: TIP.noData };
       const silent = unanswered();
@@ -237,7 +238,8 @@ export function Dial(props: {
       return known ? { status: known.status, hint: known.text, tip: known.tip } : {};
     },
     (view) => `${view.status}|${view.tip ?? view.hint}`,
-    (leaving) => (leaving.status || leaving.hint ? HANDOFF_OUT_MS : 0),
+    (leaving) =>
+      leaving.tone !== "preparation" && (leaving.status || leaving.hint) ? HANDOFF_OUT_MS : 0,
   );
   // Preparation speaks only through its outcome or its wait; the cards announce a completed run.
   announceChanges(() => {
@@ -251,21 +253,12 @@ export function Dial(props: {
     return now === "warmup" ? PHASE.warmup : STAGE[now as Stage].label;
   });
 
-  const face = (<div class="gauge-face" />) as HTMLElement;
+  const face = (<div class="gauge-face" data-flip="dial" data-flip-scale="" />) as HTMLElement;
   const footer = (<div class="gauge-footer handoff" />) as HTMLElement;
-  const sizes = measure({ face, footer });
+  const sizes = measure({ face });
   const layout = computed(() => {
     const { width, height } = sizes.face();
-    return dialLayout(width, height, props.hung() ? sizes.footer().height : 0);
-  });
-  effect(() => {
-    const { height, noteTop, noteWidth } = layout();
-    const hung = props.hung();
-    footer.style.top = hung ? `calc(100% - ${height - noteTop}px)` : "";
-    footer.style.setProperty(
-      "--note-width",
-      hung && ticks.shown().length > 1 ? `${noteWidth}px` : "",
-    );
+    return dialLayout(width, height);
   });
   effect(() => footer.classList.toggle("handoff-out", note.out()));
 
@@ -371,7 +364,7 @@ export function Dial(props: {
         shown === "rate"
           ? toRateUnit(live.down.at(now) + live.up.at(now), page, page.tier ?? 0)
           : (live.completedRtt.peek() ?? live.rtt.at(now));
-      const key = shown === null ? -1 : Math.round(amount * (shown === "ms" ? 10 : 100));
+      const key = shown === null ? -1 : amount;
       if (key !== written) {
         written = key;
         number.set(shown === null ? MISSING : shown === "ms" ? fmtMs(amount) : fmtSpeed(amount));
@@ -384,7 +377,7 @@ export function Dial(props: {
     needle.update(
       {
         visible: visible(),
-        hold: phase() === "complete" && arcs().length > 0,
+        hold: headline() !== null,
         motion: motion(),
         course: `${gaugeScale()}:${scaleMs()}`,
       },
@@ -393,10 +386,14 @@ export function Dial(props: {
     wake();
   });
   effect(() => {
-    live.moved();
-    run.running();
     figure.shown();
     units();
+    written = Number.NaN;
+    wake();
+  });
+  effect(() => {
+    live.moved();
+    run.running();
     figured = false;
     wake();
   });
@@ -450,6 +447,26 @@ export function Dial(props: {
     head.prepend(ripple);
   });
 
+  const planning = computed(() => hero.shown().key === "plan");
+  const estimate = computed(() => {
+    const seconds = Math.round(app.plannedMs() / 1000);
+    return seconds < 60
+      ? { value: String(seconds), unit: "s" }
+      : { value: compactTime(fmtDuration(app.plannedMs(), 0)), unit: "" };
+  });
+  const spans = computed(() => {
+    const total = app.plannedMs() || 1;
+    const segments = app.plannedSegments();
+    let start = 0;
+    return STAGES.map((stage) => {
+      const end = segments.find((segment) => segment.phase === stage)?.end ?? start;
+      const span = (SWEEP_DEG * (end - start)) / total;
+      const gap = Math.min(2.5, span / 4);
+      const offset = (SWEEP_DEG * start) / total + gap / 2;
+      start = end;
+      return { offset, length: span - gap };
+    });
+  });
   const art = (
     <svg class="dial-art" aria-hidden="true">
       <g fill="none" stroke-linecap="round">
@@ -457,6 +474,21 @@ export function Dial(props: {
         <path class="ticks" />
         <path class="major-ticks" />
       </g>
+      <Show when={planning}>
+        {() => (
+          <g class="plan-ring" fill="none" stroke-width={() => layout().arcWidth}>
+            {STAGES.map((stage, index) => (
+              <path
+                data-tone={stage}
+                d={() => layout().track}
+                pathLength={SWEEP_DEG}
+                stroke-dasharray={() => `${live.ready() ? spans()[index]!.length : 0} ${SWEEP_DEG}`}
+                stroke-dashoffset={() => (live.ready() ? -spans()[index]!.offset : 0)}
+              />
+            ))}
+          </g>
+        )}
+      </Show>
     </svg>
   ) as SVGSVGElement;
   effect(() => {
@@ -469,25 +501,22 @@ export function Dial(props: {
     majorTickPath!.setAttribute("d", majorTicks);
   });
 
-  const ids = `dial-${++dials}`;
-  let from = 0;
-  const shownArcs = computed(() => hero.shown().arcs);
+  const mask = `dial-${++dials}`;
+  const terminal = computed(() => hero.shown().terminal);
   const result = (
-    <Show when={() => shownArcs().length > 0}>
-      {() => {
-        // The result takes the ring over where the needle stands, and its sweep runs on from there.
-        from = needle.takeover(motion.peek(), pageMs());
+    <Show when={terminal}>
+      {(shown) => {
+        const from = needle.takeover(motion.peek(), pageMs());
         dial.style.setProperty("--from", String(from));
         dial.style.setProperty("--sweep-ms", `${resultSweepMs(from)}ms`);
         wake();
         return (
           <ResultLayer
-            arcs={shownArcs}
+            arc={() => shown().arc}
             out={hero.out}
             layout={layout}
             gaugeScale={gaugeScale}
-            label={(arc) => `${arcLabel(arc)}\n${rate(arc.bytesPerSec)} ${unit()}`}
-            masks={ids}
+            mask={mask}
             from={from}
           />
         );
@@ -521,19 +550,16 @@ export function Dial(props: {
     </Show>
   );
 
-  const terminal = computed(() => hero.shown().terminal);
   const readout = (
     <div class={() => (hero.out() ? "metric-wrap handoff handoff-out" : "metric-wrap handoff")}>
       <div
-        class={() =>
-          `hero${terminal() ? " terminal" : ""}${sizes.face().height < 180 ? " short" : ""}`
-        }
+        class={() => `hero${terminal() ? " terminal" : ""}${layout().radius < 60 ? " short" : ""}`}
       >
         <Show
           when={terminal}
           fallback={() => (
             <div class="terminal-readout" aria-hidden="true">
-              <Show when={stageName.shown}>
+              <Show when={() => (planning() ? null : stageName.shown())}>
                 {(stage) => (
                   <span
                     class={() =>
@@ -543,44 +569,43 @@ export function Dial(props: {
                     }
                     data-tone={stage}
                   >
-                    <span class="tone-icon" aria-hidden="true">
-                      {() => <Icon name={STAGE[stage()].icon} />}
-                    </span>
-                    {() => STAGE[stage()].label}
+                    {() => <Icon tone name={STAGE[stage()].icon} />}
+                    {() => (layout().radius < 60 ? STAGE[stage()].short : STAGE[stage()].label)}
                   </span>
                 )}
               </Show>
-              {value}
+              <Show when={planning} fallback={() => value}>
+                {() => (
+                  <>
+                    <span class="terminal-direction">
+                      {() => (layout().radius < 72 ? "Estimate" : "Estimated time")}
+                    </span>
+                    <span
+                      class={() => (estimate().unit ? "terminal-number" : "terminal-number long")}
+                    >
+                      {() => estimate().value}
+                    </span>
+                  </>
+                )}
+              </Show>
               <span
                 class={() =>
                   figure.out() ? "gauge-unit handoff handoff-out" : "gauge-unit handoff"
                 }
               >
-                {() => figure.shown().unit}
+                {() => (planning() ? estimate().unit : figure.shown().unit)}
               </span>
             </div>
           )}
         >
           {(shown) => (
-            <div
-              class={() => (shown().arc.dashed ? "terminal-readout partial" : "terminal-readout")}
-              aria-hidden="true"
-            >
+            <div class="terminal-readout" aria-hidden="true">
               <span class="terminal-direction" data-tone={() => shown().arc.direction}>
-                <span class="tone-icon" aria-hidden="true">
-                  {() => <Icon name={STAGE[shown().arc.direction].icon} />}
-                </span>
-                {() => STAGE[shown().arc.direction].label}
+                {() => <Icon tone name={STAGE[shown().arc.direction].icon} />}
+                {() => STAGE[shown().arc.direction].label + (shown().arc.dashed ? " only" : "")}
               </span>
               <span class="terminal-number">{() => shown().value}</span>
               <span class="terminal-unit">{() => shown().unit}</span>
-              <Show when={() => shown().arc.dashed}>
-                {() => (
-                  <span class="terminal-partial" data-tone="warn">
-                    {() => arcLabel(shown().arc)}
-                  </span>
-                )}
-              </Show>
             </div>
           )}
         </Show>
@@ -596,12 +621,85 @@ export function Dial(props: {
     readout.style.setProperty("--gauge-center-offset", `${center.y - height / 2}px`);
     readout.style.setProperty("--face-min", `${faceMin}px`);
   });
-  face.append(dial, labels, readout);
+  const stage = computed(() => (unusable() ? null : (headline()?.stage ?? stageName.shown())));
+  face.append(
+    <Horizon
+      app={app}
+      live={live}
+      stage={stage}
+      result={headline}
+      dial={dial}
+      visible={() => seen() && !props.away()}
+    />,
+    dial,
+    labels,
+    readout,
+  );
 
   footer.append(
-    <Show when={() => !!(note.shown().status || note.shown().hint)}>
+    <Show when={() => phase() === "complete" && choices().length > 1}>
       {() => (
-        <div class="gauge-notes">
+        <div class="dial-choices segmented" role="group" aria-label="Gauge result">
+          <For each={choices} by={(stage) => stage}>
+            {(item) => {
+              const stage = item();
+              const arc = computed(() => arcs().find((a) => a.stage === stage));
+              const value = computed(() => {
+                if (stage === "latency") return fmtMs(live.evidence().latency?.reportedMs);
+                const result = arc();
+                return result ? rate(result.bytesPerSec) : MISSING;
+              });
+              const suffix = () => (value() === MISSING ? "" : stage === "latency" ? "ms" : unit());
+              const label = () => {
+                const shown = arc();
+                const name = shown ? arcLabel(shown) : STAGE[stage].label;
+                return `${name}, ${withUnit(value(), suffix())}`;
+              };
+              return (
+                <button
+                  type="button"
+                  aria-pressed={() => String(plotStage() === stage)}
+                  aria-label={label}
+                  data-tone={stage}
+                  ref={tip(label)}
+                  onclick={() => selected.set(stage)}
+                  onkeydown={(event) => {
+                    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                    event.preventDefault();
+                    const buttons = event.currentTarget.parentElement!.children;
+                    const index = choices().indexOf(stage);
+                    const step = event.key === "ArrowRight" ? 1 : -1;
+                    const next = (index + step + buttons.length) % buttons.length;
+                    selected.set(choices()[next]!);
+                    (buttons[next] as HTMLElement).focus();
+                  }}
+                >
+                  <Icon tone name={STAGE[stage].icon} />
+                  <span>{() => (props.wide() ? STAGE[stage].short : compactStage(stage))}</span>
+                  <Show when={() => !props.wide()}>
+                    {() => (
+                      <span class="result-value">
+                        {value}
+                        <span>{suffix}</span>
+                      </span>
+                    )}
+                  </Show>
+                </button>
+              );
+            }}
+          </For>
+        </div>
+      )}
+    </Show>,
+    <Show
+      when={() => (live.ready() || !planning()) && !!(note.shown().status || note.shown().hint)}
+    >
+      {() => (
+        <div
+          class={() =>
+            note.shown().status === PHASE.warmup ? "gauge-notes warmup-note" : "gauge-notes"
+          }
+        >
           <Show when={() => note.shown().status}>
             {(status) => (
               <span class={() => `gauge-status ${note.shown().tone ?? ""}`.trimEnd()}>
@@ -622,7 +720,7 @@ export function Dial(props: {
   );
 
   return (
-    <div class={() => (props.hung() ? "dial hung" : "dial")} data-flip="dial">
+    <div class="dial">
       {props.lens}
       {face}
       {footer}
@@ -635,8 +733,6 @@ function sizeArt(art: SVGSVGElement, width: number, height: number): void {
   art.setAttribute("height", String(height));
   art.setAttribute("viewBox", `0 0 ${width} ${height}`);
 }
-
-const angle = (fraction: number) => ARC_START + ARC_SWEEP * fraction;
 
 const SECTOR_DEG = 30;
 /** Sectors round the whole circle, as a rescale can carry the needle past the ring's end. */
@@ -689,122 +785,75 @@ function boxArt(art: SVGSVGElement, [left, top, across, down]: number[]): void {
   art.setAttribute("viewBox", `${x} ${y} ${width} ${height}`);
 }
 
-/** Every result's arc, longest underneath, kept by stage so a scale change glides them without replaying the sweep. */
 function ResultLayer(props: {
-  arcs: Read<ResultArc[]>;
+  arc: () => ResultArc;
   out: Read<boolean>;
   layout: Read<DialLayout>;
   gaugeScale: Read<number>;
-  label: (arc: ResultArc) => string;
-  masks: string;
+  mask: string;
   from: number;
 }): Node {
-  const { arcs, layout } = props;
-  const fractions = computed(() =>
-    arcs().map((arc) =>
-      Math.min(1, Math.max(0, gaugeFraction(arc.bytesPerSec, props.gaugeScale()))),
-    ),
-  );
-  const kinds = computed(() => beadKinds(fractions(), layout().radius, layout().headRadius));
-  const fractionOf = (arc: ResultArc) => fractions()[arcs().indexOf(arc)] ?? 0;
-  const sweepMs = resultSweepMs(props.from);
+  const { arc, layout, mask } = props;
+  const fraction = () => gaugeFraction(arc().bytesPerSec, props.gaugeScale());
+  const width = () => layout().arcWidth;
+  const path = () => layout().track;
+  const stroke = (
+    <path
+      class="result-arc"
+      d={path}
+      stroke-width={width}
+      mask={() => (arc().dashed ? `url(#${mask})` : undefined)}
+    />
+  ) as SVGPathElement;
+  const bead = (
+    <circle
+      class={() => (arc().dashed ? "bead hollow" : "bead")}
+      cx={() => layout().radius}
+      r={() => layout().headRadius}
+    />
+  ) as SVGCircleElement;
+  const group = (<g class="head result">{bead}</g>) as SVGGElement;
+  bead.style.setProperty("--at", `${reachMs(fraction(), props.from, resultSweepMs(props.from))}ms`);
   const art = (
-    <svg class="dial-art" aria-hidden="true">
+    <svg class="dial-art" aria-hidden="true" data-tone={() => arc().stage}>
       <g fill="none" stroke-linecap="round">
-        <For each={arcs} by={(arc) => arc.stage}>
-          {(arc) => {
-            const mask = `${props.masks}-${arc().stage}`;
-            const path = (
+        <Show when={() => arc().dashed}>
+          {() => (
+            <mask
+              id={mask}
+              maskUnits="userSpaceOnUse"
+              x="0"
+              y="0"
+              width={() => layout().width}
+              height={() => layout().height}
+            >
               <path
-                class="result-arc"
-                data-tone={arc().stage}
-                d={() => layout().track}
-                stroke-width={() => layout().arcWidth}
-                mask={() => (arc().dashed ? `url(#${mask})` : undefined)}
+                d={path}
+                stroke="white"
+                stroke-width={width}
+                stroke-dasharray={() => `${width() * 0.5} ${width() * 2}`}
               />
-            ) as SVGPathElement;
-            effect(() => {
-              path.style.setProperty("--arc", `${layout().radius * ARC_SWEEP}px`);
-              path.style.setProperty("--fraction", String(fractionOf(arc())));
-            });
-            // A one-direction arc shows through a still dash mask, as a mask's paint may lag its style; round caps widen each dash.
-            return [
-              <Show when={() => arc().dashed}>
-                {() => (
-                  <mask
-                    id={mask}
-                    maskUnits="userSpaceOnUse"
-                    x="0"
-                    y="0"
-                    width={() => layout().width}
-                    height={() => layout().height}
-                  >
-                    <path
-                      d={() => layout().track}
-                      stroke="white"
-                      stroke-width={() => layout().arcWidth}
-                      stroke-dasharray={() => `${layout().arcWidth * 0.5} ${layout().arcWidth * 2}`}
-                    />
-                  </mask>
-                )}
-              </Show>,
-              path,
-            ];
-          }}
-        </For>
+            </mask>
+          )}
+        </Show>
+        {stroke}
+        <g transform={() => `translate(${layout().center.x} ${layout().center.y})`}>{group}</g>
       </g>
-      <For each={arcs} by={(arc) => arc.stage}>
-        {(arc) => {
-          const group = (<g class="head result" />) as SVGGElement;
-          effect(() => {
-            group.style.transform = `rotate(${angle(fractionOf(arc()))}rad)`;
-          });
-          const bead = (
-            <circle
-              class={() => {
-                const kind = kinds()[arcs().indexOf(arc())];
-                const ring = arc().dashed ? " hollow" : kind === "stacked" ? " stacked" : "";
-                return `bead${ring}${kind === "split" ? " split" : ""}`;
-              }}
-              data-tone={arc().stage}
-              cx={() => layout().radius}
-              r={() => layout().headRadius - (arc().dashed ? 1 : 0)}
-            />
-          ) as SVGCircleElement;
-          // Each bead pops on the spring as the sweep's front reaches it.
-          bead.style.setProperty("--at", `${reachMs(fractionOf(arc()), props.from, sweepMs)}ms`);
-          group.append(bead);
-          return (
-            <g transform={() => `translate(${layout().center.x} ${layout().center.y})`}>{group}</g>
-          );
-        }}
-      </For>
     </svg>
   ) as SVGSVGElement;
-  effect(() => sizeArt(art, layout().width, layout().height));
+  effect(() => {
+    const { width, height, radius } = layout();
+    sizeArt(art, width, height);
+    stroke.style.setProperty("--arc", `${radius * ARC_SWEEP}px`);
+  });
+  effect(() => {
+    const part = fraction();
+    stroke.style.setProperty("--fraction", String(part));
+    group.style.transform = `rotate(${ARC_START + part * ARC_SWEEP}rad)`;
+  });
   return (
     <div class={() => (props.out() ? "result-layer handoff handoff-out" : "result-layer handoff")}>
       {art}
-      <For each={arcs} by={(arc) => arc.stage}>
-        {(arc) => {
-          // Pointer-only: the cards and the announcement carry these values.
-          const target = (
-            <span
-              class="head-target"
-              aria-hidden="true"
-              tabindex="-1"
-              ref={tip(() => props.label(arc()))}
-            />
-          ) as HTMLElement;
-          effect(() => {
-            const { center, radius } = layout();
-            const at = angle(fractionOf(arc()));
-            target.style.left = `${center.x + Math.cos(at) * radius}px`;
-            target.style.top = `${center.y + Math.sin(at) * radius}px`;
-          });
-          return target;
-        }}
-      </For>
     </div>
   );
 }

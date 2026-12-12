@@ -1,7 +1,7 @@
 // The latency lanes: a row per probe population, its figures and its spread as a box plot on one shared axis.
 import type { App } from "../../app/app";
 import type { AddedLatency, LatencySummary } from "../../engine/measure/latency";
-import { STAGES, type Stage } from "../../engine/run/schedule";
+import type { Stage } from "../../engine/run/schedule";
 import { For, Show } from "../../lib/dom";
 import { Glide, handoff, reducedMotion } from "../../lib/motion";
 import { computed, effect, signal, type Read } from "../../lib/signal";
@@ -85,27 +85,15 @@ export function LatencyProfileView(props: {
   const idleCenter = computed(
     () => rows().find((row) => row.lane.stage === "latency")?.values.center ?? null,
   );
-  const idleActive = computed(
-    () => !!rows().find((row) => row.lane.stage === "latency")?.lane.active,
-  );
-  const measured = computed(() => rows().some((row) => row.values.center !== null));
-  const several = computed(() => rows().length > 1);
   const axis = computed(() => lanesAxisMs(rows().map((row) => row.values)));
-  // Lit like a stage card: dim until something is measured, brightest while the idle stage runs.
-  const light = computed(() => (idleActive() ? "active" : measured() ? "complete" : "pending"));
+  const idleMark = new Glide();
   const ticks = handoff(
     () => [0, axis() / 2, axis()].map((tick) => fmtTick(tick)),
     (texts) => texts.join(),
   );
   const head = computed(() => props.head?.() ?? NONE);
   const lanes = (
-    <div
-      class="lanes"
-      data-variant={live ? "bare" : "compact"}
-      role="group"
-      aria-label={LANES.group}
-      ref={tipGroup}
-    />
+    <div class="lanes" role="group" aria-label={LANES.group} ref={tipGroup} />
   ) as HTMLElement;
   const seen = live ? inView(lanes, false) : () => false;
   const motion = computed(() => seen() && !reducedMotion());
@@ -130,8 +118,7 @@ export function LatencyProfileView(props: {
           beat={props.beat}
           motion={motion}
           axis={axis}
-          idle={idleCenter}
-          several={several}
+          idle={() => (idleCenter() === null ? null : idleMark)}
           added={computed(() => {
             const { lane, values } = row();
             if (lane.stage === "latency") return null;
@@ -165,14 +152,12 @@ export function LatencyProfileView(props: {
 
   return (
     <section
-      class={() => `latency-card stage-area ${light()}`}
+      class="latency-card reading"
       data-tone="latency"
       aria-label={props.label ?? LANES.label}
     >
       <header class="card-head">
-        <span class="tone-icon" aria-hidden="true">
-          <Icon name={STAGE.latency.icon} />
-        </span>
+        <Icon tone name={STAGE.latency.icon} />
         <h3 ref={tip(() => TIP.latency)}>{STAGE.latency.label}</h3>
         {() => {
           const shown = head();
@@ -204,8 +189,7 @@ function Lane(props: {
   beat?: () => number | null;
   motion: () => boolean;
   axis: () => number;
-  idle: () => number | null;
-  several: () => boolean;
+  idle: () => Glide | null;
   added: Read<number | null>;
   reading: ReturnType<typeof signal<{ stage: Stage; metric: Metric } | null>>;
   keyboard: { get(): Stage | null; set(stage: Stage | null): void };
@@ -257,7 +241,8 @@ function Lane(props: {
             1,
             Math.max(0, (event.clientX - box.left - EDGE) / (box.width - 2 * EDGE)),
           );
-          const metric = nearestMetric(shown(), ratio * props.axis());
+          const axis = props.axis();
+          const metric = nearestMetric(shown(), ratio * axis, axis);
           if (metric) reading.set({ stage, metric });
           else if (props.keyboard.get() !== stage) reading.set(null);
         },
@@ -329,7 +314,11 @@ function Lane(props: {
         continue;
       }
       const target = pct(value);
-      if (!glide) glides.set(metric, (glide = new Glide(target)));
+      if (!glide) {
+        const idle = metric === "center" && stage === "latency" && props.idle();
+        if (idle) idle.set(target, { snap: true });
+        glides.set(metric, (glide = idle || new Glide(target)));
+      }
       if (snap || glide.target !== target) glide.set(target, { snap });
     }
     wake();
@@ -353,7 +342,6 @@ function Lane(props: {
     const at = (metric: (typeof GLIDED)[number]) => glides.get(metric)?.at(now) ?? null;
     let moving = false;
     for (const glide of glides.values()) moving ||= glide.at(now) !== glide.target;
-    const values = shown.peek();
     const min = at("min");
     const max = at("max");
     const whisker = min !== null && max !== null;
@@ -370,9 +358,14 @@ function Lane(props: {
     // Under the box, clear of the whisker: a bracket from the idle median to a loaded median, what the load added.
     const base = props.idle();
     const middle = at("center");
-    const from = base !== null && props.several() && (values.center ?? 0) > base ? pct(base) : null;
-    attach(span, from !== null && middle !== null);
-    if (from !== null && middle !== null) place(span, from, middle - from);
+    const from = base !== null && stage !== "latency" ? base.at(now) : null;
+    const comparison = from !== null && middle !== null && middle !== from;
+    attach(span, comparison);
+    if (from !== null && middle !== null) moving ||= from !== base?.target;
+    if (comparison) {
+      span.classList.toggle("negative", middle < from);
+      place(span, Math.min(from, middle), Math.abs(middle - from));
+    }
     attach(center, middle !== null);
     if (middle !== null) place(center, middle);
     const latest = props.live ? at("current") : null;
@@ -382,7 +375,6 @@ function Lane(props: {
   }
   effect(() => {
     props.idle();
-    props.several();
     overflow();
     wake();
   });
@@ -404,14 +396,12 @@ function Lane(props: {
       data-active={() => (lane().active ? "true" : "false")}
     >
       <span class="lane-name">
-        <span class="tone-icon" aria-hidden="true">
-          <Icon name={STAGE[stage].icon} />
-        </span>
+        <Icon tone name={STAGE[stage].icon} />
         <span
           class={() => (lane().failure ? "lane-label failed" : "lane-label")}
           ref={tip(() => (lane().failure ? `${label}\n${lane().failure}` : ""))}
         >
-          {label}
+          {stage === "latency" ? label : STAGE[stage].label}
         </span>
       </span>
       <strong
@@ -423,6 +413,12 @@ function Lane(props: {
       >
         {median}
       </strong>
+      <span
+        class={() => (plus() === null ? "lane-added quiet" : "lane-added")}
+        ref={tip(() => (stage === "latency" ? "" : TIP.addedLatency))}
+      >
+        {addedText}
+      </span>
       <em
         class={() => (summary()?.jitterMs == null ? "lane-jitter quiet" : "lane-jitter")}
         ref={tip(() => TIP.jitter)}
@@ -453,12 +449,6 @@ function Lane(props: {
         )}
       </Show>
       {track}
-      <span
-        class={() => (plus() === null ? "lane-added quiet" : "lane-added")}
-        ref={tip(() => (stage === "latency" ? "" : TIP.addedLatency))}
-      >
-        {addedText}
-      </span>
     </div>
   );
 }
@@ -494,7 +484,12 @@ function Reading(props: {
 }
 
 /** The live console's lanes, whose server to show when several run, and the idle stage's failure, heard once. */
-export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolean> }): Node {
+export function LatencyProfile(props: {
+  app: App;
+  live: Live;
+  wide: Read<boolean>;
+  away?: Read<boolean>;
+}): Node {
   const { app, live } = props;
   const { run } = app;
   const servers = live.indicated;
@@ -516,7 +511,7 @@ export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolea
   // The same lanes are the same array, so a reply that changes no lane redraws nothing downstream.
   let shown: LaneInput[] = [];
   const lanes = computed<LaneInput[]>(() => {
-    const next = STAGES.filter((stage) => live.visibility(stage).lane).map((stage) => {
+    const next = live.stages().map((stage) => {
       const state = live.states()[stage];
       const active = state === "warmup" || state === "running" || state === "recovering";
       // A settled lane draws like a saved one: the latest reply marks only a running stage.
@@ -579,22 +574,34 @@ export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolea
     return reason ? { kind: "failure", text: reason } : null;
   });
   const head = computed<LanesHead>(() => failed() ?? (several() ? picker : NONE));
-  const added = computed(() => {
-    if (!run.result()) return null;
-    return (
-      run.details()?.servers.find((entry) => entry.server.id === live.focus())?.addedLatency ?? null
-    );
-  });
+  const expanded = signal(false);
   return (
     <div class="live-profile">
-      <LatencyProfileView
-        lanes={lanes}
-        variant="bare"
-        added={added}
-        head={head}
-        away={props.away}
-        beat={live.beat}
-      />
+      <Show when={() => !props.wide()}>
+        {() => (
+          <button
+            type="button"
+            class="link-row latency-comparison"
+            aria-expanded={() => String(expanded())}
+            onclick={() => expanded.set(!expanded())}
+          >
+            <Icon name="chevron" />
+            Compare latency
+          </button>
+        )}
+      </Show>
+      <Show when={() => props.wide() || expanded()}>
+        {() => (
+          <LatencyProfileView
+            lanes={lanes}
+            variant="bare"
+            added={live.added}
+            head={head}
+            away={props.away}
+            beat={live.beat}
+          />
+        )}
+      </Show>
     </div>
   );
 }

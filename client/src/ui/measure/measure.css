@@ -1,130 +1,201 @@
+@font-face {
+  font-family: "Plex Decimal";
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/ibm-plex-sans-var-latin1.woff2") format("woff2");
+  unicode-range: U+002E;
+}
+
 /* The instrument: what moves every frame is a transform, a text node in a fixed cell or a small custom property, so nothing resizes. */
 @layer components {
-  /* Stacked on a narrow panel, the dial beside the lanes on a wide one; the dial's sizes are shares of the instrument. */
   .gauge-panel {
     height: 100%;
   }
   .instrument {
-    --dial-height: clamp(320px, 40svh, 380px);
     display: grid;
-    gap: var(--space-4);
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: var(--dial-height);
-    grid-template-areas: "dial" "controls" "results" "latency";
-    &.no-lanes {
-      grid-template-areas: "dial" "controls" "results";
-    }
-  }
-  /* A tall screen's spare height goes into even air between the sections, not under the cards. */
-  .wide .instrument {
-    --dial-ratio: 0.86;
-    min-height: 100%;
-    align-content: space-evenly;
-    grid-template-columns: clamp(300px, 30%, 560px) minmax(0, 1fr);
-    grid-template-rows: none;
-    grid-template-areas: "dial latency" "dial controls" "results results";
-    /* The dial is as tall as its ring wants, or as the lanes and the controls together, whichever is more. */
-    & .dial {
-      place-self: stretch;
-      aspect-ratio: 1 / var(--dial-ratio);
-    }
-    /* The lanes start a step under the dial's top, nearer the ring's crown than its box. */
-    & .latency-panel {
-      margin-top: var(--space-6);
-    }
-    &.no-lanes {
-      --dial-ratio: 0.6;
-      grid-template-columns: minmax(0, 1fr);
-      grid-template-areas: "dial" "controls" "results";
-      & .dial {
-        justify-self: center;
-        width: clamp(360px, 48%, 720px);
-      }
-    }
-  }
-  /* A phone on its side keeps the dial at the left, as tall as the screen, while the rest scrolls beside it. */
-  .wide.short .instrument,
-  .wide.short .instrument.no-lanes {
-    min-height: 0;
-    align-content: start;
-    grid-template-columns: clamp(240px, 38%, 360px) minmax(0, 1fr);
-    grid-template-areas: "dial latency" "dial controls" "dial results";
-    & .dial {
-      position: sticky;
-      top: var(--space-4);
-      align-self: start;
-      justify-self: stretch;
-      width: auto;
-      height: calc(100svh - var(--topbar-h) - var(--space-4) - var(--space-2));
-      min-height: 0;
-      aspect-ratio: auto;
-    }
-    & .latency-panel {
-      margin-top: 0;
-    }
-    & .gauge-footer {
-      min-height: 0;
-    }
-  }
-  /* A phone's ring is as wide as the face allows up to a share of the screen's height; the lens takes its own line. */
-  .compact .instrument {
-    --dial-height: auto;
-    gap: var(--space-2);
-    & .gauge-face {
-      flex: none;
-      aspect-ratio: 1 / 0.72;
-      min-height: 184px;
-      max-height: 44svh;
-    }
-  }
-  :is(.compact, .wide.short) .server-indicator {
-    position: static;
-    padding: var(--space-1) 0 0;
-  }
-  .controls {
-    grid-area: controls;
-    display: grid;
+    grid-template-areas: "dial" "station" "record" "latency";
     align-content: center;
+    gap: var(--space-5);
+    width: min(100%, 1440px);
+    margin-inline: auto;
+  }
+  .station {
+    display: grid;
+    grid-area: station;
+    grid-template-areas: "key" "plan";
+    gap: var(--space-3);
     justify-items: center;
+    align-items: center;
+    min-width: 0;
+  }
+  .stage-track {
+    grid-area: plan;
+    container: plan / inline-size;
+    width: 100%;
+    min-width: 0;
+  }
+  .record {
+    grid-area: record;
     min-width: 0;
   }
   .latency-panel {
     grid-area: latency;
-    display: flex;
-    flex-direction: column;
     min-width: 0;
-    min-height: 0;
+    display: grid;
   }
   .live-profile {
     display: grid;
-    flex: 1 1 auto;
     min-width: 0;
-    min-height: 0;
   }
-  .instrument > .results {
-    grid-area: results;
-    display: grid;
+  .wide:not(.short) .instrument {
+    --gap: var(--space-4);
+    --keys: 176px;
+    grid-template-areas: "station dial latency" "record record record";
+    grid-template-columns: var(--keys) minmax(274px, 29%) minmax(0, 1fr);
+    grid-template-rows: minmax(min-content, clamp(266px, 49svh - 92px, 340px)) auto;
+    @media (max-height: 840px) {
+      --gap: var(--space-3);
+    }
+    min-height: 100%;
+    gap: var(--gap);
+    & .run-button {
+      width: 100%;
+    }
+    &:not(.ready, :has(.latency-panel)) {
+      grid-template-areas: "station dial dial" "record record record";
+      & .dial {
+        justify-self: center;
+        width: min(100%, 780px);
+      }
+    }
+  }
+  .wide:not(.short, .tablet) .station {
+    align-self: center;
+    gap: var(--space-2);
+    & .run-button {
+      height: 48px;
+      padding-inline: var(--space-2);
+      gap: var(--space-2);
+    }
+    & .chips {
+      grid-template-columns: 1fr;
+      gap: 0;
+    }
+    & .chip {
+      height: var(--hit);
+      padding-inline: var(--space-2);
+      background: none;
+      box-shadow: none;
+      &:not(:last-child) {
+        border-bottom: var(--hairline) solid var(--border-subtle);
+        border-radius: 0;
+      }
+      @media (hover: hover) {
+        &:hover:not([aria-disabled="true"]) {
+          background: var(--tone-wash);
+        }
+      }
+    }
+  }
+  .wide:not(.short, .tablet) .instrument.ready {
+    max-width: 1080px;
+    grid-template-columns: var(--keys) minmax(0, 1.15fr) minmax(0, 1fr);
+    grid-template-areas: "station dial latency";
+    grid-template-rows: clamp(310px, 48svh, 440px);
+    gap: var(--space-5);
+  }
+  .instrument.ready {
+    & .dial-art .track {
+      stroke: none;
+    }
+    & .gauge-footer:empty {
+      display: none;
+    }
+  }
+  .connection {
+    grid-area: latency;
+    align-self: center;
     min-width: 0;
-    min-height: 0;
+    --row: var(--hit);
+    padding-block: var(--space-2);
+    & header,
+    & dl > div,
+    & .state {
+      display: flex;
+      align-items: center;
+      gap: var(--space-2);
+    }
+    & header,
+    & dl > div {
+      min-height: var(--row);
+    }
+    & h3,
+    & dt {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    & h3 {
+      font: var(--role-title);
+    }
+    & .state,
+    & dd {
+      margin-inline-start: auto;
+      flex: none;
+    }
+    & .state,
+    & dt {
+      color: var(--text-muted);
+      font-size: var(--type-sm);
+    }
+    & dl > div {
+      border-top: var(--hairline) solid var(--border-subtle);
+    }
+    & dd {
+      font-size: var(--type-body);
+    }
+  }
+  .plan-ring path {
+    stroke: var(--tone);
+  }
+  .gauge-dial.motion .plan-ring path {
+    transition:
+      stroke-dashoffset var(--dur-slide) var(--ease-out-head),
+      stroke-dasharray var(--dur-slide) var(--ease-out-head);
   }
 
   /* The dial: the face, the lens in its corner, and the note under the ring. */
   .dial {
     grid-area: dial;
+    container: station / inline-size;
+    justify-self: stretch;
     position: relative;
     display: flex;
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    overflow: hidden;
   }
   .server-indicator {
     position: absolute;
     z-index: 1;
-    inset: var(--space-2) auto auto var(--space-2);
+    inset: 0 auto auto 0;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 0;
+    max-width: calc(50% - var(--space-5));
+    & .lens {
+      min-width: 0;
+      gap: var(--space-1);
+    }
+    & .server-scope {
+      gap: 6px;
+      padding-inline: var(--space-1);
+      font-size: var(--type-sm);
+    }
+    &:has(option:checked:not([value=""])) {
+      max-width: 100%;
+    }
     color: var(--text-soft);
     font: var(--w-normal) var(--type-sm) / 1.4 var(--font-sans);
     & :where(svg) {
@@ -154,14 +225,43 @@
   :is(.dial-art, .graph .art, .live > svg, .live-head svg) {
     max-width: none;
   }
-  /* The track takes a faint tint of the running stage from its warmup on. */
+  .horizon {
+    overflow: clip;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    pointer-events: none;
+    color: var(--tone);
+    background: radial-gradient(
+      ellipse 52% 28% at 50% 56%,
+      color-mix(in srgb, currentColor 23%, transparent),
+      transparent
+    );
+    mask-image: linear-gradient(
+      90deg,
+      transparent,
+      black 13%,
+      transparent 35% 65%,
+      black 87%,
+      transparent
+    );
+    &:not(:has(path[d])) {
+      background: radial-gradient(ellipse 46% 44%, var(--tone-wash), transparent);
+      mask: none;
+    }
+    @media (forced-colors: active) {
+      display: none;
+    }
+  }
   .dial-art .track {
-    stroke: color-mix(in oklab, var(--ring, var(--border-strong)) 22%, var(--border-strong));
+    stroke: color-mix(in oklab, var(--ring, var(--text-soft)) 37%, var(--canvas));
   }
   .dial-art .ticks {
     stroke: var(--border-strong);
     stroke-width: 1;
-    stroke-opacity: 0.7;
+    stroke-opacity: 0.95;
   }
   /* The longer marks name the labeled scale positions; shorter marks split them. */
   .dial-art .major-ticks {
@@ -229,13 +329,36 @@
       overflow: visible;
     }
   }
-  .head-target {
-    position: absolute;
-    z-index: 1;
-    width: 24px;
-    height: 24px;
-    border-radius: var(--r-full);
-    translate: -50% -50%;
+  .dial-choices {
+    justify-self: center;
+    width: min(100%, 300px);
+    & button {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--space-1);
+      padding-inline: var(--space-1);
+    }
+    & button[aria-pressed="true"] {
+      color: var(--tone-ink);
+    }
+  }
+  @container station (max-width: 290px) {
+    .dial-choices button {
+      font-size: var(--type-xs);
+    }
+    .dial-choices svg {
+      display: none;
+    }
+  }
+  .gauge-footer:has(.dial-choices) {
+    gap: var(--space-1);
+    padding-inline: 0;
+  }
+  @media (pointer: coarse) {
+    .wide:not(.short) .gauge-footer {
+      min-height: calc(var(--hit) + var(--space-4));
+    }
   }
   /* A result arc draws its share up to the sweep's front in lengths: Firefox drops a dash array over bare numbers. */
   .result-arc {
@@ -244,19 +367,12 @@
   }
   .bead {
     fill: var(--tone);
-    paint-order: stroke;
-    &.stacked {
-      stroke: var(--canvas);
-      stroke-width: 3;
-    }
+    stroke: var(--canvas);
+    stroke-width: 1;
     &.hollow {
-      fill: none;
+      fill: var(--canvas);
       stroke: var(--tone);
       stroke-width: 2;
-    }
-    /* Almost level with the head beneath, a bead shows its trailing half: one bead in both hues. */
-    &.split {
-      clip-path: inset(0 0 50% 0);
     }
   }
   @media (prefers-reduced-motion: no-preference) {
@@ -296,8 +412,8 @@
     --y: -50%;
     position: absolute;
     translate: var(--x) var(--y);
-    color: var(--text-soft);
-    font: var(--w-normal) var(--type-xs) / 1 var(--font-sans);
+    color: var(--text-muted);
+    font: var(--w-normal) var(--type-xs) / 1 var(--font-mono);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     &[data-anchor-x="end"] {
@@ -327,7 +443,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    max-width: 100%;
+    width: 100%;
     border-radius: var(--r-chrome);
     pointer-events: auto;
     &.terminal {
@@ -336,24 +452,30 @@
   }
   .terminal-readout {
     position: relative;
+    width: 100%;
     display: grid;
     justify-items: center;
-    gap: var(--space-1);
+    --caption-gap: clamp(6px, var(--face-min) * 0.03, 14px);
     max-width: 100%;
   }
   .gauge-value,
   .terminal-number {
     max-width: 100%;
     color: var(--text);
-    font-family: var(--font-mono);
-    font-size: clamp(24px, calc(var(--face-min) * 0.17), 76px);
+    font-family: "Plex Decimal", var(--font-mono);
+    font-size: clamp(22px, calc(var(--face-min) * 0.18), 80px);
     font-weight: 500;
     font-variant-numeric: lining-nums tabular-nums;
     letter-spacing: var(--track-tight);
     line-height: 1;
     white-space: nowrap;
   }
+  .terminal-number.long {
+    font-size: clamp(16px, calc(var(--face-min) * 0.14), 60px);
+  }
   .gauge-value {
+    display: grid;
+    place-items: center;
     text-align: center;
     &.quiet {
       color: var(--text-soft);
@@ -391,14 +513,14 @@
   /* The stage named over the figure, out of its flow, so a result lands where the live value stood. */
   .terminal-direction {
     position: absolute;
-    bottom: calc(100% + clamp(10px, var(--face-min) * 0.04, 16px));
+    bottom: calc(100% + var(--caption-gap));
     display: flex;
     align-items: center;
     gap: 6px;
-    color: var(--text-muted);
-    font: var(--w-strong) clamp(var(--type-xs), var(--face-min) * 0.036, 14px) / 1 var(--font-sans);
+    color: var(--tone-ink);
+    font: var(--w-strong) clamp(var(--type-sm), var(--face-min) * 0.041, 16px) / 1 var(--font-sans);
     white-space: nowrap;
-    .hero.short & {
+    .hero.short & svg {
       display: none;
     }
   }
@@ -410,41 +532,27 @@
   /* Unit symbols are case-significant: Mbit/s, kB/s, MiB/s. */
   .terminal-unit,
   .gauge-unit {
+    position: absolute;
+    top: calc(100% + var(--caption-gap));
+    white-space: nowrap;
     color: var(--text-muted);
     font:
       var(--w-normal) clamp(var(--type-sm), var(--face-min) * 0.04, var(--type-lg)) / var(--type-md)
       var(--font-sans);
   }
-  /* Empty, it keeps its line, so the missing-value dash sits where the value arrives. */
-  .gauge-unit {
-    min-height: 1lh;
-    margin-top: var(--space-1);
-  }
-  .terminal-partial {
-    position: absolute;
-    top: calc(100% + var(--space-1));
-    color: var(--tone-ink);
-    font-size: var(--type-xs);
-  }
-  /* The note holds two lines, so a longer one never shrinks the ring. */
   .gauge-footer {
     display: grid;
     align-items: center;
-    min-height: calc(var(--space-2) + 2.7 * var(--type-body));
+    min-height: 48px;
     padding: var(--space-1) var(--space-3) var(--space-2);
-    .hung > & {
-      position: absolute;
-      inset-inline: 0;
-      align-items: start;
-      height: calc(var(--space-2) + 2.7 * var(--type-body));
-    }
   }
   .gauge-notes {
     display: grid;
     gap: 2px;
-    max-width: var(--note-width, none);
-    margin-inline: auto;
+    min-width: 0;
+    justify-items: center;
     text-align: center;
+    overflow-wrap: anywhere;
   }
   .gauge-hint {
     color: var(--text-muted);
@@ -465,13 +573,21 @@
   }
 
   /* The latency lanes: one ruled row per population in the lanes' area, a box plot per row on one shared axis. */
+  .reading {
+    padding-inline: var(--space-4);
+    background:
+      linear-gradient(90deg, var(--tone), var(--tone-line) 70%, transparent) top / 100%
+      var(--hairline) no-repeat,
+      linear-gradient(180deg, color-mix(in oklab, var(--tone) 8%, transparent), transparent 104px),
+      linear-gradient(180deg, light-dark(#fff, #0c0c0c), transparent);
+  }
   .latency-card {
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
-    gap: var(--space-3);
+    grid-template-rows: auto 1fr;
+    gap: var(--space-2);
     min-width: 0;
     height: 100%;
-    padding: var(--space-3) var(--space-4) var(--space-5);
+    padding-block: var(--space-3);
     container: latency / inline-size;
     & .card-head {
       display: flex;
@@ -483,6 +599,7 @@
     & h3 {
       color: var(--text);
       font: var(--role-title);
+      font-size: var(--type-md);
       line-height: 22px;
       white-space: nowrap;
     }
@@ -520,12 +637,12 @@
     display: grid;
     align-self: center;
     max-height: 100%;
-    grid-template-columns: repeat(4, max-content) [track] minmax(120px, 1fr) minmax(
-        64px,
-        max-content
+    grid-template-columns: repeat(2, max-content) minmax(64px, max-content) repeat(2, max-content) [track] minmax(
+        120px,
+        1fr
       );
-    grid-template-rows: auto repeat(var(--lanes), minmax(36px, 52px)) auto;
-    column-gap: var(--space-3);
+    grid-template-rows: auto repeat(var(--lanes), clamp(32px, 5svh, 52px)) auto;
+    column-gap: var(--space-2);
     min-width: 0;
     isolation: isolate;
   }
@@ -537,6 +654,9 @@
     align-items: center;
   }
   .lane-head {
+    & > :first-child {
+      text-align: start;
+    }
     padding-bottom: var(--space-1);
     color: var(--text-soft);
     font: var(--w-normal) var(--type-xs) / 1 var(--font-sans);
@@ -547,24 +667,8 @@
     & + & {
       border-top: var(--hairline) solid var(--border-subtle);
     }
-    /* The active reading casts a short pool of stage color behind its name and figures. */
-    &::before {
-      content: "";
-      position: absolute;
-      z-index: -1;
-      inset: 0 calc(-1 * var(--space-4));
-      background: linear-gradient(
-        90deg,
-        color-mix(in oklab, var(--tone) 12%, transparent),
-        transparent 75%
-      );
-      opacity: 0;
-      transition: opacity calc(0.54 * var(--dur-graph)) var(--ease-out-head);
-      pointer-events: none;
-    }
-    &[data-active="true"]::before {
-      opacity: 1;
-      transition: opacity calc(0.54 * var(--dur-stage)) var(--ease-out-head) var(--beat);
+    &[data-active="true"] .lane-name {
+      color: var(--tone-ink);
     }
   }
   /* Every figure in a row sits on the median's baseline. */
@@ -699,6 +803,9 @@
       border: 0 solid color-mix(in oklab, var(--tone) 60%, transparent);
       border-width: 0 0 1.5px 1.5px;
       border-left-color: var(--phase-latency);
+      &.negative {
+        scale: -1 1;
+      }
     }
     & .center-marker {
       top: calc(50% - 10px);
@@ -763,7 +870,7 @@
       top: 4px;
       translate: -50%;
       color: var(--text-soft);
-      font: 500 var(--type-2xs) / 1.2 var(--font-mono);
+      font: 500 var(--type-xs) / 1.2 var(--font-mono);
       white-space: nowrap;
       &:first-child {
         translate: none;
@@ -774,20 +881,21 @@
     }
   }
   /* A narrow panel drops jitter, never timeouts. */
-  @container latency (max-width: 560px) {
+  @container latency (max-width: 531px) {
     .lanes {
-      grid-template-columns: repeat(3, max-content) [track] minmax(80px, 1fr) max-content;
+      grid-template-columns: repeat(4, max-content) [track] minmax(80px, 1fr);
     }
     .lane-jitter,
-    .lane-head > :nth-child(3) {
+    .lane-head > :nth-child(4) {
       display: none;
     }
   }
   /* A phone's row is two lines: its figures, then a plot tall enough that an overflow's value clears the row's rule. */
-  @container latency (max-width: 440px) {
+  @container latency (max-width: 442px) {
     .lanes {
       grid-template-columns: minmax(0, 1fr) repeat(3, max-content);
       grid-template-rows: none;
+      column-gap: var(--space-2);
     }
     .lane {
       row-gap: 2px;
@@ -795,11 +903,12 @@
     }
     .lane-name {
       white-space: normal;
+      overflow-wrap: anywhere;
     }
     .lane-median {
       min-width: 0;
     }
-    .lane-head > :nth-child(5) {
+    .lane-head > :nth-child(6) {
       display: none;
     }
     .lanes .track {
@@ -816,65 +925,92 @@
     }
   }
 
-  /* The run key over the chips, both as wide as the chip row: as many chips to a line as fit, 140 to 172 px each. */
-  .stage-track {
-    container: track / inline-size;
-    display: grid;
-    gap: var(--space-3);
-    width: min(100%, calc(var(--chips) * 172px + (var(--chips) - 1) * var(--space-2)));
-  }
-  .chips {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: 6px var(--space-2);
-    & .legend {
-      grid-column: 1 / -1;
+  @container latency (min-width: 297px) and (max-width: 442px) {
+    .wide:not(.short) .lane {
+      padding-top: var(--space-1);
+      row-gap: 0;
+    }
+    .wide:not(.short) .lanes .track {
+      height: 26px;
     }
   }
+
+  @container latency (min-width: 297px) and (max-width: 364px) {
+    .lane-name {
+      font-size: var(--type-sm);
+      & .tone-icon {
+        display: none;
+      }
+    }
+  }
+  @container latency (max-width: 296px) {
+    .lanes {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .lane-head > :first-child {
+      display: none;
+    }
+    .lane-name {
+      grid-column: 1 / -1;
+      margin-bottom: var(--space-1);
+    }
+    .lanes .track {
+      grid-row: 3;
+    }
+  }
+
   .track-refusal {
+    grid-column: 1 / -1;
     color: var(--err);
     font: var(--w-normal) var(--type-sm) / 1.35 var(--font-sans);
     text-align: center;
   }
-  /* Four chips that cannot stand in one row stand two and two, never three and one. */
-  @container track (max-width: 583px) {
-    .chips[data-count="4"] {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
+  .chips {
+    display: grid;
+    gap: var(--space-3);
+  }
+  :is(.compact, .tablet) .chips {
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
   }
   .chip {
+    position: relative;
     display: grid;
     container-type: inline-size;
-    gap: 7px;
-    align-content: center;
+    align-items: center;
     min-width: 0;
-    height: 46px;
-    padding: 8px 10px;
-    overflow: hidden;
-    border: var(--hairline) solid var(--border);
-    border-radius: var(--r-chrome);
-    background: var(--control-surface);
+    height: 50px;
+    border: 0;
+    padding: 0 var(--space-3);
+    background: var(--surface-data);
+    border-radius: var(--r-row);
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      var(--elev-thumb);
+    --check: 16px;
+    & .check {
+      --brand: var(--tone-ink);
+    }
     color: var(--text);
     text-align: start;
     transition: var(--transition-control);
-    /* One off stays operable, so it reads soft. */
     &.chip--off {
-      border-color: var(--border-subtle);
       color: var(--text-soft);
+      & .tone-icon,
+      & .chip-tag.time {
+        color: inherit;
+      }
     }
     &[aria-disabled="true"] {
       cursor: default;
+      box-shadow: var(--edge-data);
     }
-    &.chip--off[aria-disabled="true"] {
-      opacity: 0.5;
-    }
-    &:is(.chip--active, .chip--warmup, .chip--recovering) {
-      border-color: color-mix(in oklab, var(--tone) 55%, var(--border));
-    }
-  }
-  @media (hover: hover) {
-    .chip:hover:not([aria-disabled="true"]) {
-      border-color: var(--border-strong);
+    @media (hover: hover) {
+      &:hover:not([aria-disabled="true"]) {
+        box-shadow:
+          inset 0 0 0 1px var(--tone-ink),
+          inset 0 0 0 60px var(--tone-wash);
+      }
     }
   }
   /* A press never moves what it presses: a key's contents give and spring back. */
@@ -891,11 +1027,12 @@
     }
   }
   .chip-bar {
-    position: relative;
+    position: absolute;
+    inset: auto var(--space-2) 3px;
     height: 3px;
     overflow: hidden;
     border-radius: var(--r-full);
-    background: var(--surface-inset);
+    background: var(--track);
   }
   .chip-fill {
     position: absolute;
@@ -943,46 +1080,47 @@
   .chip-row {
     display: flex;
     align-items: center;
-    gap: 6px;
-    height: 16px;
+    gap: var(--space-2);
     min-width: 0;
-  }
-  .chip-ico {
-    display: grid;
-    flex: none;
-    place-items: center;
-    color: var(--tone);
-    & :where(svg) {
-      width: 14px;
-      height: 14px;
-    }
   }
   .chip-label {
     flex: 1 1 auto;
     min-width: 0;
-    margin-block: -0.2em;
     padding-block: 0.2em;
-    overflow: hidden;
-    font: var(--w-heavy) var(--type-sm) / 1 var(--font-sans);
+    font: var(--role-title);
+    font-size: 15px;
     letter-spacing: var(--track-tight);
-    text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .chip-reading,
+  .phone-stage,
+  .short-stage {
+    display: none;
+  }
   .chip-check {
-    display: grid;
     flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
     color: var(--ok);
-    & :where(svg) {
-      width: 12px;
-      height: 12px;
+    & svg {
+      width: 15px;
+      height: 15px;
     }
   }
-  /* A word on a well, in the instrument's caps; a time is a bare figure. */
+  .chip:has(.check) .chip-bar {
+    display: none;
+  }
+  .chip--complete .chip-bar {
+    background: var(--tone);
+    & > span {
+      display: none;
+    }
+  }
   .chip-tag {
     flex: none;
     padding: 2px 5px;
-    border-radius: var(--r-well);
-    background: var(--surface-inset);
+    color: var(--text-soft);
     line-height: 1;
     white-space: nowrap;
     &[data-tone] {
@@ -999,94 +1137,84 @@
       display: none;
     }
   }
-  /* A narrow chip keeps the time into the stage and drops its length. */
-  @container (max-width: 172px) {
+  @container (max-width: 184px) {
     .chip-tag .full {
       display: none;
     }
     .chip-tag .short {
-      display: inline;
+      display: inline-block;
     }
   }
-  /* Narrower still, the name takes its own line over the time; nothing goes under the 10 px floor. */
-  @container (max-width: 124px) {
-    .chip-ico {
+  @container (max-width: 215px) {
+    .chip .full-stage {
+      display: none;
+    }
+    .chip .short-stage {
+      display: inline-block;
+    }
+    .chip-label {
+      font-size: var(--type-body);
+    }
+    .chip-row {
+      gap: 6px;
+    }
+  }
+  @container (max-width: 177px) {
+    .chip-tag.caps {
+      font: var(--role-label);
+      letter-spacing: normal;
+      text-transform: none;
+      padding-inline: 0;
+    }
+  }
+  @container (max-width: 148px) {
+    .phone-stage {
+      display: inline;
+    }
+    .transfer-stage {
+      display: none;
+    }
+    .chip-label {
+      font-size: var(--type-sm);
+    }
+    .chip .tone-icon {
       display: none;
     }
     .chip-row {
-      flex-wrap: wrap;
-      row-gap: 3px;
-      height: auto;
+      gap: 4px;
     }
-    .chip-label {
-      flex-basis: 100%;
+    .chip-tag.time {
       font-size: var(--type-xs);
     }
-    .chip-tag {
-      font-size: var(--type-2xs);
-      &:not(.time) {
-        padding: 1px 3px;
-      }
-    }
   }
-  .tight .chips {
-    grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
-    & .legend {
-      display: none;
-    }
-  }
-  .tight .chip {
-    gap: 5px;
-    padding: 6px 8px;
-  }
-
-  /* The primary action stays integrated with the instrument; its outline and mark identify it. */
   .run-button {
-    position: relative;
-    isolation: isolate;
-    overflow: hidden;
+    grid-area: key;
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: var(--space-3);
-    width: 100%;
-    height: 48px;
-    padding-inline: 14px;
-    border: 0;
+    gap: var(--space-4);
+    width: min(100%, 288px);
+    height: 50px;
+    padding-inline: var(--space-4);
+    --key: var(--phase-latency);
+    border: 1px solid color-mix(in oklab, var(--key) 40%, var(--border-strong));
     border-radius: var(--r-chrome);
-    background: none;
+    background: color-mix(in oklab, var(--key) 9%, var(--surface-1));
     color: var(--text);
-    font: var(--w-strong) var(--type-md) / 1 var(--font-sans);
+    transition: var(--transition-control);
+    font: var(--role-panel-title);
     &[aria-disabled="true"] {
-      opacity: 0.5;
+      opacity: 0.55;
       cursor: not-allowed;
     }
-    & .skin {
-      position: absolute;
-      inset: 0;
-      z-index: -1;
-      border-radius: inherit;
-      background: var(--control-surface);
-      box-shadow: inset 0 0 0 var(--hairline) var(--border-strong);
-      transition:
-        background-color var(--dur-hover) var(--ease-out),
-        box-shadow var(--dur-hover) var(--ease-out);
-      &.stop {
-        background: var(--control-surface);
-        box-shadow: inset 0 0 0 var(--hairline) var(--border-strong);
-        opacity: 0;
+    &.running {
+      --key: var(--border-strong);
+    }
+    @media (hover: hover) {
+      &:hover:not([aria-disabled="true"]) {
+        background: color-mix(in oklab, var(--key) 16%, var(--surface-2));
+        border-color: var(--key);
       }
-    }
-    &.running .skin.stop {
-      opacity: 1;
-    }
-    .compact & {
-      height: var(--hit);
-    }
-  }
-  @media (hover: hover) {
-    .run-button:hover:not(.pending, [aria-disabled="true"]) .skin {
-      background: linear-gradient(var(--hover-wash) 0 0), var(--control-surface);
     }
   }
   .run-button-content {
@@ -1096,16 +1224,16 @@
   }
   .run-button:not(.running) .run-button-content::before {
     content: "";
-    width: 9px;
-    height: 11px;
-    background: currentColor;
+    width: 11px;
+    height: 13px;
+    background: var(--key);
     clip-path: polygon(0 0, 100% 50%, 0 100%);
   }
   .stop-sq {
-    width: 9px;
-    height: 9px;
-    border-radius: 1px;
-    background: currentColor;
+    width: 11px;
+    height: 11px;
+    border-radius: 2px;
+    background: var(--err);
   }
   .run-button .duration {
     font: var(--role-figure-sm);
@@ -1113,79 +1241,30 @@
     opacity: 0.85;
   }
 
-  /* The cards: one per stage across the console, pairing up and then stacking as it narrows. */
   .result-summary {
     display: grid;
-    grid-template-rows: minmax(0, 1fr) auto;
     gap: var(--space-4);
-    width: 100%;
-    height: 100%;
+    min-width: 0;
     container: results / inline-size;
   }
   .result-cards {
     display: grid;
-    grid-template-columns: repeat(var(--cards), minmax(0, 1fr));
-    gap: var(--space-4);
-    min-height: 0;
-  }
-  @container results (max-width: 1100px) {
-    .result-cards {
-      gap: var(--space-3);
-    }
-  }
-  @container results (max-width: 960px) {
-    .result-cards[data-cards="4"] {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-  @container results (max-width: 720px) {
-    .result-cards {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: var(--space-2);
-    }
+    gap: var(--space-3);
   }
   .card {
-    --card-edge: var(--border);
     position: relative;
     display: grid;
-    align-content: start;
     gap: var(--space-1);
     min-width: 0;
-    max-height: 300px;
-    padding: 10px var(--space-4) var(--space-3);
+    padding-block: var(--space-3);
     overflow: hidden;
-    border-color: var(--card-edge);
-    border-radius: var(--r-surface);
-    background-image: radial-gradient(
-      ellipse 85% 65% at 100% 0,
-      color-mix(in oklab, var(--tone) 9%, transparent),
-      transparent
-    );
-    transition:
-      background-color var(--dur-hover) var(--ease-out),
-      border-color var(--dur-hover) var(--ease-out),
-      opacity var(--dur-hover) var(--ease-out);
-    &.with-strip {
-      grid-template-rows: auto auto minmax(68px, 1fr) auto;
-    }
-    /* A running card lifts on a glow in its hue, two beats after its chip; the glow steps, as a blurred shadow is never redrawn per frame. */
-    &:is(.active, .recovering) {
-      --card-edge: color-mix(in oklab, var(--tone) 55%, var(--border));
-      box-shadow:
-        var(--elev-tile),
-        0 12px 32px -16px color-mix(in oklab, var(--tone) 60%, transparent);
-      transition:
-        border-color calc(0.54 * var(--dur-stage)) var(--ease-out-head) calc(2 * var(--beat)),
-        box-shadow 0s linear calc(2 * var(--beat));
-    }
-    &:is(.pending, .not-run) {
-      --card-edge: var(--border-subtle);
-      background-image: none;
-    }
   }
   .card .face {
-    display: grid;
-    gap: var(--space-1);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 var(--space-3);
     min-width: 0;
   }
   .card .name {
@@ -1197,12 +1276,6 @@
     color: var(--text);
     font: var(--role-title);
     white-space: nowrap;
-  }
-  /* Stage glyphs are small colored instrument marks rather than miniature plates. */
-  .card .tone-icon {
-    border: 0;
-    border-radius: var(--r-full);
-    background: var(--tone-wash);
   }
   .card .status {
     display: inline-flex;
@@ -1217,8 +1290,11 @@
     align-items: baseline;
     gap: 6px;
     min-width: 0;
+    margin-inline-start: auto;
     font: var(--role-readout);
-    font-size: 26px;
+    font-size: 22px;
+    letter-spacing: var(--track-tight);
+    line-height: 26px;
     white-space: nowrap;
     /* A zero-width strut keeps one value's height. */
     &::after {
@@ -1233,17 +1309,18 @@
     }
     & .pair {
       display: inline-flex;
+      line-height: 1;
       align-items: baseline;
       gap: 2px;
       & .num {
-        font-size: 20px;
+        font-size: min(1em, 18px);
       }
       & + .pair {
         margin-left: 4px;
       }
     }
     & .arrow {
-      color: var(--text-soft);
+      color: var(--tone-ink);
       font: var(--w-normal) var(--type-md) / 1 var(--font-sans);
     }
     & .unit {
@@ -1252,7 +1329,7 @@
       line-height: 1;
     }
   }
-  .card .line {
+  .card > .line {
     display: flex;
     align-items: baseline;
     gap: var(--space-2);
@@ -1295,42 +1372,31 @@
     color: var(--warn);
   }
   .card .strip {
-    min-height: 68px;
-    max-height: 120px;
-    margin-top: var(--space-1);
-    padding: 6px 8px 0;
-    border-radius: var(--r-well);
-    background: color-mix(in oklab, var(--tone) 7%, var(--surface-1));
-  }
-  /* Nothing to plot: a baseline, not a tinted block that reads as loading. */
-  .card:is(.pending, .not-run, .failed) .strip {
-    border-bottom: var(--hairline) solid var(--border);
-    border-radius: 0;
-    background: none;
+    box-sizing: content-box;
+    height: clamp(64px, 8.5svh, 100px);
+    align-self: center;
   }
   .card .facts {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--space-1) var(--space-3);
     min-width: 0;
-    margin-top: var(--space-2);
-    border-top: var(--hairline) solid var(--border-subtle);
+    margin-top: 6px;
     color: var(--text);
     font: var(--role-figure-sm);
     & > div {
       display: flex;
-      align-items: baseline;
+      flex-direction: column;
+      align-items: flex-start;
       justify-content: space-between;
-      gap: var(--space-3);
-      height: 22px;
+      gap: 3px;
       min-width: 0;
       white-space: nowrap;
-      & + div {
-        border-top: var(--hairline) solid var(--border-subtle);
-      }
     }
     & dt {
       color: var(--text-soft);
-      font: var(--w-normal) var(--type-sm) / 1 var(--font-sans);
+      font: var(--w-normal) var(--type-xs) / 1 var(--font-sans);
       /* A finger's target is 24 px tall, over its figure, in margin the label gives back. */
       @media (pointer: coarse) {
         position: relative;
@@ -1347,42 +1413,53 @@
       color: var(--text-soft);
     }
   }
+  .dial > .server-compare {
+    position: absolute;
+    z-index: 1;
+    inset: var(--space-2) auto auto var(--space-2);
+  }
+  .server-compare .status-dot {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+  }
   .server-results {
-    min-inline-size: 0;
-    & > summary {
+    container: comparison / inline-size;
+    width: min(720px, calc(100vw - var(--space-5)));
+    max-height: min(480px, calc(100% - var(--space-4)));
+    position-area: block-end span-all;
+    position-try-order: most-height;
+    justify-self: anchor-center;
+    @media (max-width: 760px) {
+      justify-self: center;
+    }
+    padding: 0;
+    & > header {
+      position: sticky;
+      top: 0;
+      z-index: 1;
       display: flex;
       align-items: center;
       gap: var(--space-2);
-      width: fit-content;
-      min-height: var(--hit);
-      list-style: none;
-      font: var(--role-row);
-    }
-    & > summary::-webkit-details-marker {
-      display: none;
-    }
-    & > summary .aside {
-      color: var(--text-soft);
+      padding: var(--space-1) var(--space-1) var(--space-1) var(--row-inset);
+      border-bottom: var(--hairline) solid var(--border);
+      background: var(--surface-2);
       font: var(--role-label);
-    }
-    &[open] > summary svg {
-      rotate: 90deg;
-    }
-    & > .server-grid {
-      margin-block-start: var(--space-2);
+      color: var(--text-soft);
+      & h3 {
+        color: var(--text);
+        font: var(--role-title);
+      }
+      & button {
+        margin-inline-start: auto;
+      }
     }
   }
   .server-grid {
-    display: grid;
-    min-inline-size: 0;
     & table {
       width: 100%;
       table-layout: fixed;
-      border: var(--hairline) solid var(--border);
-      border-radius: var(--r-chrome);
       border-spacing: 0;
-      background: var(--surface-1);
-      box-shadow: var(--elev-tile);
     }
     & :is(th, td) {
       padding: var(--space-3) var(--row-inset);
@@ -1455,121 +1532,241 @@
       }
     }
   }
-  @container results (max-width: 520px) {
+  @container comparison (max-width: 560px) {
     .server-grid {
-      & thead {
-        display: none;
-      }
-      & :is(table, tbody, tr) {
+      & :is(table, thead, tbody, tr) {
         display: grid;
       }
-      & table {
-        gap: var(--space-2);
-        border: 0;
-        background: none;
-        box-shadow: none;
-      }
       & tr {
-        padding-inline: var(--row-inset);
-        border: var(--hairline) solid var(--border);
-        border-radius: var(--r-chrome);
-        background: var(--surface-1);
-        box-shadow: var(--elev-tile);
+        grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+        padding: var(--space-2) var(--row-inset);
       }
       & tr > * {
-        display: flex;
-        justify-content: space-between;
-        gap: var(--space-3);
-        padding-inline: 0;
+        padding: var(--space-1) 0;
+        text-align: start;
+        white-space: normal;
       }
-      & tbody tr > th:first-child {
-        border-top: 0;
-        display: block;
-        width: auto;
+      & thead th:first-child {
+        position: absolute;
+        clip-path: inset(50%);
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
       }
-      & tbody th .word {
-        display: inline;
-      }
-      & td::before {
-        content: attr(data-label);
-        color: var(--text-soft);
-        font: var(--w-normal) var(--type-sm) / 1.35 var(--font-sans);
+      & tbody tr {
+        border-top: var(--hairline) solid var(--border);
+        & > * {
+          border-top: 0;
+        }
+        & > th:first-child {
+          grid-column: 1 / -1;
+          width: auto;
+        }
       }
     }
   }
-  /* A phone's card: the name and status at the left, the headline at the right, the facts a wrapping row. */
-  @container results (max-width: 520px) {
-    .result-cards,
-    .result-cards[data-cards="4"] {
-      grid-template-columns: minmax(0, 1fr);
-      gap: var(--space-2);
+  @container results (max-width: 308px) {
+    .card .facts:has(> :nth-child(4)) {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .card {
-      gap: 2px;
-      padding: 7px var(--space-3) 8px;
-      &.with-strip {
-        grid-template-rows: auto auto 52px auto;
-      }
+  }
+  .card:is(.active, .pending, .complete) .status {
+    display: none;
+  }
+  @container results (min-width: 456px) {
+    .result-detail .card {
+      grid-template-columns: minmax(200px, 27%) minmax(0, 1fr);
+      grid-template-rows: auto auto;
+      padding-block: var(--space-3);
+      gap: 3px var(--space-4);
       & .face {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 0 var(--space-3);
-      }
-      & .name {
-        align-self: center;
-      }
-      & .status {
-        margin-left: var(--space-1);
+        display: grid;
+        grid-area: 1 / 1;
+        justify-items: start;
+        gap: 3px;
       }
       & .headline {
-        margin-left: auto;
-        font-size: 22px;
-        line-height: 26px;
+        margin: 0;
+        font-size: 23px;
       }
-      /* Room enough for a rate plot over its reply track. */
-      & .strip {
-        min-height: 52px;
-        max-height: 52px;
+      &[data-tone="bidirectional"] .headline {
+        font-size: 18px;
+        gap: var(--space-1);
+      }
+      & > .line {
+        grid-area: 2 / 1;
       }
       & .facts {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        gap: 0 var(--space-3);
-        margin-top: 2px;
-        & > div {
-          flex-direction: column;
-          align-items: flex-start;
-          gap: 3px;
-          height: auto;
-          padding-top: 4px;
-          & + div {
-            border-top: 0;
-          }
-        }
+        grid-area: 1 / 2 / 3;
+        align-self: center;
+        margin: 0;
         & dt {
-          font-size: var(--type-xs);
+          font-size: var(--type-sm);
         }
       }
     }
   }
-
+  @media (max-height: 740px) {
+    .wide:not(.short) .record .card .facts {
+      gap: 2px;
+    }
+    .wide:not(.short) .record .card {
+      row-gap: 2px;
+    }
+  }
+  .record .result-cards {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 216px), 1fr));
+    gap: var(--space-4);
+  }
+  .record .card {
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto;
+      height: 2px;
+      background: var(--tone);
+      transform-origin: left;
+      transform: scaleX(0);
+      @media (prefers-reduced-motion: no-preference) {
+        transition: transform var(--dur-stage) var(--ease-out);
+      }
+    }
+    &:is(.active, .recovering)::before {
+      transform: scaleX(1);
+    }
+    padding-bottom: var(--space-1);
+    grid-row: span 4;
+    grid-template-rows: subgrid;
+    row-gap: var(--space-1);
+    & .face {
+      display: grid;
+      gap: var(--space-1);
+      align-content: start;
+    }
+    & .headline {
+      margin: 0;
+      font-size: 26px;
+      line-height: 30px;
+    }
+    & .name {
+      font-size: var(--type-md);
+    }
+    & .strip {
+      height: clamp(78px, min(70svh - 392px, 42svh - 175px), 232px);
+      margin-top: var(--space-1);
+    }
+    & .facts {
+      grid-row: 4;
+      display: grid;
+      justify-content: stretch;
+      gap: var(--space-1);
+      align-self: start;
+      & > div {
+        flex-direction: row;
+        align-items: baseline;
+      }
+      & dt {
+        font-size: var(--type-sm);
+      }
+    }
+  }
+  .time-axis {
+    display: flex;
+    position: absolute;
+    inset: calc(100% + 6px) 0 auto;
+    justify-content: space-between;
+    color: var(--text-soft);
+    font: 500 var(--type-xs) / 1.2 var(--font-mono);
+    pointer-events: none;
+    & span {
+      display: flex;
+      flex: 0 0 0;
+      min-width: 0;
+      white-space: nowrap;
+      justify-content: center;
+      &:first-child {
+        justify-content: start;
+      }
+      &:last-child {
+        justify-content: end;
+      }
+    }
+  }
+  .card.with-strip {
+    & .strip {
+      padding-bottom: 20px;
+    }
+  }
   /* A strip: the rate plot over its reply track, or the reply track alone on the latency card. */
+  @container results (min-width: 1140px) {
+    .record .card .facts dt {
+      font-size: var(--type-body);
+    }
+    .record :is(.time-axis, .value-axis, .track-unit) {
+      font-size: var(--type-sm);
+    }
+  }
+  .value-axis,
+  .track-unit {
+    position: absolute;
+    right: calc(100% + var(--space-2));
+    color: var(--text-soft);
+    font: 500 var(--type-xs) / 1 var(--font-mono);
+    pointer-events: none;
+  }
+  .value-axis {
+    inset-block: 3px 0;
+    white-space: nowrap;
+    .track.full & {
+      inset-block: 1.5px;
+    }
+    & > * {
+      position: absolute;
+      right: 0;
+      translate: 0 -50%;
+    }
+    & span:nth-child(2) {
+      top: 50%;
+    }
+    & span:nth-child(3) {
+      top: 100%;
+    }
+    & small {
+      font: inherit;
+      top: 1.3em;
+    }
+  }
+  .track-unit {
+    top: 50%;
+    translate: 0 -50%;
+    white-space: pre;
+    text-align: end;
+    line-height: 1.1;
+  }
   .graph {
+    --axis-width: 52px;
     position: relative;
+    margin-inline-start: var(--axis-width);
     display: grid;
     grid-template-rows: minmax(0, 1fr) auto;
-    gap: 6px;
+    gap: var(--space-3);
     height: 100%;
     min-height: 0;
-    border-radius: var(--r-well);
+    --vertical-grid: repeating-linear-gradient(
+      90deg,
+      var(--border-subtle) 0 var(--hairline),
+      transparent var(--hairline) 25%
+    );
     cursor: crosshair;
     outline-offset: 4px;
     touch-action: pan-y pinch-zoom;
-    &[tabindex="-1"] {
+    &[aria-disabled="true"] {
       cursor: default;
+      & .axis,
+      & .value-axis {
+        visibility: hidden;
+      }
     }
     &.replies {
       grid-template-rows: minmax(0, 1fr);
@@ -1578,12 +1775,28 @@
     & .track {
       position: relative;
       min-height: 0;
+      background: var(--vertical-grid);
+      box-shadow: inset calc(-1 * var(--hairline)) 0 var(--border-subtle);
     }
-    & .track {
-      height: 20px;
-      &.full {
-        height: 100%;
-      }
+    & .track:not(.full) {
+      height: clamp(24px, 3.4svh, 36px);
+      background-color: color-mix(in oklab, var(--tone) 5%, transparent);
+    }
+    & .plot,
+    & .track.full {
+      container: plot / size;
+      background:
+        linear-gradient(var(--border-subtle), var(--border-subtle)) center / 100% var(--hairline)
+        no-repeat,
+        var(--vertical-grid);
+    }
+    & .plot {
+      background-position:
+        center calc(50% + 1.5px),
+        left;
+    }
+    &.comparing .cursor {
+      stroke-dasharray: 3 3;
     }
     & .cursor {
       stroke: color-mix(in oklab, var(--text) 45%, transparent);
@@ -1595,27 +1808,64 @@
       stroke-width: 1;
       shape-rendering: crispEdges;
     }
+    &[data-tone="bidirectional"] {
+      & .plot {
+        background: var(--vertical-grid);
+      }
+      & .value-axis {
+        inset-block: 3px;
+        & span:first-child::before {
+          content: "↑ ";
+          color: var(--phase-upload);
+        }
+        & span:nth-child(3)::before {
+          content: "↓ ";
+          color: var(--phase-download);
+        }
+      }
+      & .plot,
+      & .key[data-key="line"] {
+        --tone: var(--phase-download);
+      }
+      & .second,
+      & .key[data-key="second"] {
+        --tone: var(--phase-upload);
+      }
+    }
     & stop {
       stop-color: var(--tone);
     }
     & .line {
       fill: none;
       stroke: var(--tone);
-      stroke-width: 1.6;
+      stroke-width: 1.85;
       stroke-linejoin: round;
       stroke-linecap: round;
-      &.second {
-        stroke-dasharray: 3 3;
-      }
     }
     & .head {
       fill: var(--tone);
+      paint-order: stroke;
+      stroke: color-mix(in srgb, var(--tone) 20%, transparent);
+      stroke-width: 5px;
+    }
+  }
+  @container plot (max-height: 70px) {
+    .value-axis {
+      & span:nth-child(2) {
+        visibility: hidden;
+      }
+      & small {
+        top: 50%;
+      }
     }
   }
   /* A reading: a plate of figures beside the cursor, at the plot's top or foot as the curve allows; it glides and fades as the pointer leaves. */
   .graph .readout {
     top: 2px;
-    left: 0;
+    right: 2px;
+    width: max-content;
+    max-width: calc(100% + var(--axis-width) - 4px);
+    white-space: normal;
     z-index: 2;
     display: grid;
     grid-template-columns: auto auto;
@@ -1634,7 +1884,7 @@
     }
     &.low {
       top: auto;
-      bottom: 28px;
+      bottom: min(18%, 28px);
     }
     & small {
       grid-row: 1;
@@ -1654,12 +1904,9 @@
       height: 2px;
       border-radius: 1px;
       background: var(--tone);
-      &[data-key="second"] {
-        background: repeating-linear-gradient(90deg, var(--tone) 0 3px, transparent 3px 6px);
-      }
       &[data-key="reply"] {
         width: 2px;
-        height: 9px;
+        height: 7px;
         margin-inline: 4px;
       }
     }
@@ -1746,9 +1993,8 @@
       }
     }
   }
-  /* A phone hides the strip, so the toast docks on the bottom edge. */
   @media (max-width: 520px), (max-width: 759px) and (max-height: 520px) and (pointer: coarse) {
-    .phase-toast {
+    #console:not(:has(.run-button.running)) .phase-toast {
       bottom: 0;
       padding-bottom: calc(var(--space-2) + env(safe-area-inset-bottom, 0px));
     }
@@ -1772,21 +2018,12 @@
     & > span {
       white-space: nowrap;
     }
-    & .label-cell {
-      display: inline-grid;
-      & > * {
-        grid-area: 1 / 1;
-      }
-    }
-    & .sizer {
-      visibility: hidden;
-    }
-    & :is(.label, .sizer) {
+    & .label {
       color: var(--text);
       font-weight: var(--w-strong);
     }
-    & .elapsed {
-      margin-left: var(--space-2);
+    #console[data-phase="idle"] & :is(.transferred, .elapsed) {
+      display: none;
     }
     & .readout {
       color: var(--text-muted);

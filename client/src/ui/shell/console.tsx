@@ -6,7 +6,7 @@ import { Show } from "../../lib/dom";
 import { nextFrame } from "../../lib/frame";
 import { insert } from "../../lib/jsx-runtime";
 import { computed, effect, onCleanup, scope, type Read } from "../../lib/signal";
-import { RUN_ACTION, START_OVER } from "../../view/words";
+import { START_OVER } from "../../view/words";
 import { LegalDialog } from "../legal/legal";
 import { Announcements } from "../kit/announce";
 import { ConfirmDialog } from "../kit/dialog";
@@ -79,7 +79,6 @@ export function mountConsole(
         tabindex="-1"
         data-flip={() => (away() ? undefined : "stage")}
         data-flip-resize=""
-        data-stage={() => (app.run.running() ? (app.run.stage() ?? undefined) : undefined)}
         aria-hidden={() => (away() ? "true" : undefined)}
         inert={() => ctl.flyout() || away()}
       >
@@ -188,7 +187,7 @@ function sheet(app: App, ctl: Controller, panel: Panel, title: string, build: ()
 function ShortcutHints(props: { app: App; shell: Shell }): Node {
   const { app } = props;
   const current = props.shell.runWord;
-  // Escape stops a run only with nothing open above the measurement; its cell stays laid out, so the strip never moves.
+  // Escape stops a run only with nothing open above the measurement.
   const stops = computed(() => {
     const route = props.shell.route();
     return (
@@ -206,11 +205,10 @@ function ShortcutHints(props: { app: App; shell: Shell }): Node {
         <div class="command-hints" role="group" aria-label="Keyboard shortcuts">
           <span>
             <kbd>{RUN_CAP}</kbd>
-            <span class="run-word">
-              {Object.values(RUN_ACTION).map((word) => (
-                <span aria-hidden={() => (word === current() ? undefined : "true")}>{word}</span>
-              ))}
+            <span class="stop-hint" aria-hidden={() => (stops() ? undefined : "true")}>
+              or <kbd>{STOP_CAP}</kbd>
             </span>
+            {current}
           </span>
           {Object.values(BINDINGS)
             .filter((binding) => binding.hint)
@@ -224,10 +222,6 @@ function ShortcutHints(props: { app: App; shell: Shell }): Node {
                 )}
               </Show>
             ))}
-          <span class="stop-hint" aria-hidden={() => (stops() ? undefined : "true")}>
-            <kbd>{STOP_CAP}</kbd>
-            {RUN_ACTION.stop}
-          </span>
         </div>
       )}
     </Show>

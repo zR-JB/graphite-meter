@@ -181,7 +181,7 @@ export function HistoryWorkspace(props: {
         <p>
           {malformed
             ? "This saved result is in a format this version cannot read."
-            : "This result is not in History."}
+            : "This browser has no saved result for this link."}
         </p>
         <button class="btn" type="button" onclick={() => shell.history(null)}>
           Back to results
@@ -194,8 +194,8 @@ export function HistoryWorkspace(props: {
     <div class="detail-pane empty-state">
       <span class="empty-icon">!</span>
       <h2>Could not read this result</h2>
-      <p>History could not read this result just now.</p>
-      <button class="btn" type="button" onclick={() => archive.reread()}>
+      <p>Try again or choose another saved result.</p>
+      <button class="btn btn-accent" type="button" onclick={() => archive.reread()}>
         Retry
       </button>
       <button class="btn" type="button" onclick={() => shell.history(null)}>
@@ -419,7 +419,7 @@ export function HistoryWorkspace(props: {
         <h2>No saved results</h2>
         {() =>
           app.saving() ? (
-            <p>Completed tests appear here automatically.</p>
+            <p>Run a test to save its result in this browser.</p>
           ) : (
             [
               <p>Saving is paused. Resume it to keep future results in this browser.</p>,

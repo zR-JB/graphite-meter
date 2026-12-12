@@ -99,6 +99,9 @@ test("an HTTP/1.1 and WebSocket run is saved and listed after reload", async (pa
     );
   const live = await readouts(".results");
   expect(live.length).toBeGreaterThan(0);
+  await page.getByRole("switch", { name: /^Latency stage/ }).click();
+  await expect(page.locator(".gauge-panel .latency-card")).toBeVisible();
+  expect(await readouts(".results")).toEqual(live);
   const transferred = await page.locator("footer.status .transferred .readout").textContent();
   await page.goto(`${home.http}/#/history/${saved.id}`);
   await expect(page.locator(".detail-pane .card")).toHaveCount(live.length);
@@ -169,6 +172,7 @@ test("every stage's warmup reads Warmup on the dial, its chip and its card, and 
   await page.evaluate(() => {
     const words: Record<string, string[]> = {};
     const figures: string[] = [];
+    let overlap = 0;
     // A word leaving through its handoff is not the word shown.
     const text = (selector: string) =>
       document
@@ -185,21 +189,29 @@ test("every stage's warmup reads Warmup on the dial, its chip and its card, and 
           text(`.results .card[data-tone="${stage}"] .name .status`),
         ];
         if (seen.every(Boolean)) (words[stage] ??= []).push(seen.join("|"));
-        if (stage === "latency")
+        if (stage === "latency") {
           figures.push(text('.results .card[data-tone="latency"] .headline .num'));
+          const record = document.querySelector(".record")!;
+          if (Number(getComputedStyle(record).opacity) > 0) {
+            const dial = document.querySelector(".dial-art .track")!.getBoundingClientRect();
+            overlap = Math.max(overlap, dial.bottom - record.getBoundingClientRect().top);
+          }
+        }
       }
-      Object.assign(window, { warmups: words, figures });
+      Object.assign(window, { warmups: words, figures, overlap });
       if (phase !== "complete") requestAnimationFrame(sample);
     };
     (window as any).unmeasured.messages = 0;
     requestAnimationFrame(sample);
   });
   await run(page, 30_000);
-  const { words, messages, figures } = await page.evaluate(() => ({
+  const { words, messages, figures, overlap } = await page.evaluate(() => ({
     words: (window as any).warmups,
+    overlap: (window as any).overlap,
     messages: (window as any).unmeasured.messages,
     figures: (window as any).figures as string[],
   }));
+  expect(overlap).toBe(0);
   expect(Object.keys(words)).toEqual(["latency", "download", "upload"]);
   for (const seen of Object.values(words) as string[][])
     expect([...new Set(seen)]).toEqual(["Warmup|Warmup|Warmup"]);
@@ -354,6 +366,7 @@ for (const [width, height, route] of [
   );
 
 test.chrome("reduced motion still updates every readout and completes", async (page) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.cdp("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-reduced-motion", value: "reduce" }],
   });
@@ -365,7 +378,7 @@ test.chrome("reduced motion still updates every readout and completes", async (p
   const first = await elapsed.textContent();
   await expect.poll(async () => (await elapsed.textContent()) !== first).toBe(true);
   await expect(page.locator(".gauge-value")).toHaveText(/\d/);
-  await expect(page.locator('.results .card[data-tone="download"] .graph')).toBeVisible();
+  await expect(page.locator('.results .card[data-tone="download"] .plot .art')).toBeVisible();
   const saved = await savedResult(page);
   expect(saved.result.outcome).toBe("complete");
   await expect(page.locator('.results .card[data-tone="download"] .facts')).toContainText("Peak");
@@ -412,6 +425,13 @@ test("a completed run logs nothing, draws its arcs and fits every layout and the
   await run(page);
   expect(logged).toEqual([]);
   await arcsDrawn(page);
+  const choice = page.locator('.dial-choices [data-tone="upload"]');
+  await choice.click();
+  await expect(page.locator(".terminal-direction")).toHaveText("Upload");
+  await expect(page.locator(".result-arc")).toHaveCount(1);
+  await page.press("ArrowLeft");
+  await expect(page.locator(".terminal-direction")).toHaveText("Download");
+  await expect(page.locator('.dial-choices [aria-pressed="true"]')).toHaveCount(1);
   expect(await page.locator(".phase-toast.visible").state()).toEqual([]);
   for (const [width, height] of viewports)
     for (const scheme of ["light", "dark"]) {

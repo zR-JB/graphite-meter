@@ -36,6 +36,12 @@ export interface Word {
   tone: Tone | null;
 }
 
+const STANDARD_STAGES = STAGES.filter((stage) => stage !== "bidirectional");
+export const stageControls = (bidirectional: boolean): readonly Stage[] =>
+  bidirectional ? STAGES : STANDARD_STAGES;
+export const compactStage = (stage: Stage) =>
+  stage === "download" ? "Down" : stage === "upload" ? "Up" : STAGE[stage].short;
+
 /** `short` names a stage where space is tight: chips, lane rows, History column heads. */
 export const STAGE = {
   latency: { label: "Latency", short: "Latency", icon: "ping", tone: "latency" },
@@ -192,6 +198,8 @@ export const POPULATION = {
   bidirectional: "Loaded bidirectional",
 } as const satisfies Record<Stage, string>;
 
+export const CHECK_ROUND_TRIP = "Round trip when checked";
+
 /** Each role's connection to a server, as Settings, Details and History name it. */
 export const PATH = {
   throughput: "Throughput path",
@@ -285,8 +293,14 @@ export function serverLabel({ name, location = "" }: { name: string; location?: 
 }
 
 /** The all-servers choice counts who stayed to the end, or, when none did, who measured anything. */
-export function allServersLabel(total: number, stayed: number, measured: number): string {
+export function allServersLabel(
+  total: number,
+  stayed: number,
+  measured: number,
+  compact = false,
+): string {
   const shown = stayed || measured;
+  if (compact) return shown < total ? `${shown}/${total}` : `All ${total}`;
   return shown < total ? `${shown} of ${total} servers` : `All ${total} servers`;
 }
 
@@ -364,6 +378,7 @@ export const TIP = {
   warmup: `Warmup\nOpens connections before each stage\n${SLOW_START_RTTS} round trips to ${WARMUP_CEILING_MS / 1000} s; never counted`,
   testServers: `Test servers\nUp to ${MAX_SELECTED}; their speeds add up\nAll are probed; the lanes show one at a time`,
   stageTime: "Duration\nEach stage's planned length\nUp to the servers' limit, 5 min by default",
+  lastStage: "Keep at least one stage enabled",
   bidirectionalStage: "Bidirectional stage\nDownload and upload at once, after the others",
   earlyFinish:
     "Early finish\nEnds a transfer once its mean's standard error is below 0.25 %, latency after about half its time\nNever after a stall, gap or lost server",
@@ -397,8 +412,7 @@ export const TIP = {
     "Server load\nTests on the server, of the most it admits, when its paths were checked\nPast half of them, they share the bandwidth",
   client: "Client\nThis page's build of the browser client",
   serverInstance: "Server\nEngine version; the instance changes on restart",
-  pathCheckRoundTrip:
-    "Round trip when checked\nMedian round trip while its paths were checked\nThe latency server's stretches each warmup to ten round trips, up to 4 s",
+  pathCheckRoundTrip: `${CHECK_ROUND_TRIP}\nMedian round trip while its paths were checked\nThe latency server's stretches each warmup to ten round trips, up to 4 s`,
 } as const;
 
 export const preflightNote = (ms: string) =>

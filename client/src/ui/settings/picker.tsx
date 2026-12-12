@@ -4,6 +4,7 @@ import type { Role } from "../../engine/types";
 import { For, Show } from "../../lib/dom";
 import { computed, signal, type Read } from "../../lib/signal";
 import { PATH, PATH_NOTE, PATH_TIP, READINESS } from "../../view/words";
+import { Icon } from "../kit/icon";
 import { tip } from "../kit/tip";
 import { TRANSPORT_KEY } from "../../engine/net/servers";
 import { choices, roleLine, type Choice } from "./paths";
@@ -20,6 +21,7 @@ export function ConnectionPicker(props: {
   const { servers } = app;
   const config = app.run.upcoming;
   const labelId = `settings-${role}-path`;
+  const choicesId = `${labelId}-choices`;
   const selected = computed(() => config().transports[TRANSPORT_KEY[role]]);
   const options = computed(() => {
     const ids = servers.selected();
@@ -49,7 +51,7 @@ export function ConnectionPicker(props: {
       }),
     );
   const row = (option: Read<Choice>) => (
-    <label class={() => (option().unavailable !== null ? "unavailable" : false)}>
+    <label>
       <input
         class="check"
         type="radio"
@@ -111,8 +113,22 @@ export function ConnectionPicker(props: {
         <span id={labelId} ref={tip(() => PATH_TIP[role])}>
           {PATH[role]}
         </span>
+        <button
+          class="btn btn-quiet fold"
+          type="button"
+          aria-controls={choicesId}
+          aria-expanded={() => String(opened())}
+          disabled={() => !opened() && !others().length}
+          onclick={() => {
+            first = selected.peek();
+            opened.set(!opened.peek());
+          }}
+        >
+          Other paths
+          <Icon name="chevron" />
+        </button>
       </div>
-      <div class="kv choices">
+      <div class="kv choices" id={choicesId}>
         <For each={chosen} by={(option) => option.value}>
           {row}
         </For>
@@ -123,18 +139,6 @@ export function ConnectionPicker(props: {
             </For>
           )}
         </Unfold>
-        <button
-          class="fold"
-          type="button"
-          aria-expanded={() => String(opened())}
-          disabled={() => !opened() && !others().length}
-          onclick={() => {
-            first = selected.peek();
-            opened.set(!opened.peek());
-          }}
-        >
-          Other paths
-        </button>
       </div>
       {/* The line keeps its slot from the start, though until the server list loads there is nothing to check or retry. */}
       <div class="validation">
@@ -142,8 +146,10 @@ export function ConnectionPicker(props: {
           {(shown) => (
             <p>
               <span class="status-dot inline" data-tone={() => shown().status.tone} />
-              <strong>{() => shown().status.label}</strong>
-              {() => (shown().summary ? ` ${shown().summary}` : "")}
+              <span>
+                <strong>{() => shown().status.label}</strong>
+                {() => (shown().summary ? ` ${shown().summary}` : "")}
+              </span>
             </p>
           )}
         </Show>

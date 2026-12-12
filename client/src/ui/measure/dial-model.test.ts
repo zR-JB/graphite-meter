@@ -4,14 +4,12 @@ import type { Cause, CellStatus, Grid } from "../../engine/run/result";
 import { STAGES, type Stage } from "../../engine/run/schedule";
 import { fmtTick } from "../../view/format";
 import {
-  beadKinds,
   DIAL_LABELS,
   dialLayout,
   DRAIN_MS,
   endingHint,
   gaugeFraction,
   gaugeValue,
-  headlineArc,
   Needle,
   reachMs,
   resultArcs,
@@ -19,20 +17,18 @@ import {
   RISE_MS,
 } from "./dial-model";
 
-test("the ring fills the measured face, keeps its labels inside and a hung note under its tick ends", () => {
-  for (const [width, height, note] of [
-    [300, 320, 43.1],
-    [417.6, 400, 43.1],
-    [560, 482, 43.1],
-    [300, 336.9, 0],
-    [358, 257.8, 0],
-    [308.6, 289.8, 0],
+test("the ring leaves space for its outer labels and the controls below", () => {
+  for (const [width, height] of [
+    [222, 146],
+    [274, 222],
+    [300, 320],
+    [417.6, 400],
+    [560, 482],
+    [300, 336.9],
+    [358, 257.8],
+    [308.6, 289.8],
   ] as const) {
-    const { center, radius, arcWidth, labels, noteTop, noteWidth, faceMin } = dialLayout(
-      width,
-      height,
-      note,
-    );
+    const { center, radius, arcWidth, labels, faceMin } = dialLayout(width, height);
     expect(center.x).toBeCloseTo(width / 2, 6);
     expect(radius + arcWidth / 2).toBeLessThan(Math.min(width / 2, center.y));
     for (const { x, y } of labels) {
@@ -41,10 +37,8 @@ test("the ring fills the measured face, keeps its labels inside and a hung note 
       expect(y).toBeGreaterThanOrEqual(0);
       expect(y).toBeLessThanOrEqual(height);
     }
-    // A hung note starts under the lowest tick ends, fits between the lowest labels and inside the face.
-    expect(noteTop).toBeGreaterThan(center.y + Math.SQRT1_2 * (radius + arcWidth / 2));
-    expect(noteWidth).toBeLessThan(labels.at(-1)!.x - labels[0]!.x);
-    if (note) expect(noteTop + note).toBeLessThanOrEqual(height + 1e-6);
+    expect(labels[0]!.y + 11).toBeLessThanOrEqual(height);
+    expect(labels.at(-1)!.y + 11).toBeLessThanOrEqual(height);
     expect(faceMin).toBeLessThanOrEqual(Math.min(width, height));
   }
   // A bigger face draws a bigger ring, and a face too small still draws a legible one.
@@ -52,7 +46,7 @@ test("the ring fills the measured face, keeps its labels inside and a hung note 
   expect(dialLayout(0, 0).radius).toBeGreaterThan(0);
   const scale = dialLayout(300, 320);
   expect(scale.majorTicks.match(/M/g)).toHaveLength(DIAL_LABELS.length);
-  expect(scale.ticks.match(/M/g)).toHaveLength(DIAL_LABELS.length - 1);
+  expect(scale.ticks.match(/M/g)!.length).toBeGreaterThan(DIAL_LABELS.length);
   expect(
     dialLayout(300, 320).labels.map(({ anchorX, anchorY }) => `${anchorX} ${anchorY}`),
   ).toEqual(["end start", "end end", "center end", "start end", "start start"]);
@@ -100,7 +94,7 @@ const bidirectional = (down: number | null, up: number | null) => ({
   wire: null,
 });
 
-test("result arcs lie longest first, need both lanes for a combined value, and read out by role", () => {
+test("result arcs stay in stage order, need both lanes for a combined value, and read out by role", () => {
   const arcs = (
     download: number | null,
     upload: number | null,
@@ -115,31 +109,15 @@ test("result arcs lie longest first, need both lanes for a combined value, and r
         `${stage}:${direction}:${bytesPerSec}${dashed ? ":dashed" : ""}`,
     );
   expect(arcs(10, 20, bidirectional(30, 40))).toEqual([
-    "bidirectional:bidirectional:70",
-    "upload:upload:20",
     "download:download:10",
+    "upload:upload:20",
+    "bidirectional:bidirectional:70",
   ]);
   expect(arcs(null, null, bidirectional(30, null))).toEqual(["bidirectional:download:30:dashed"]);
   expect(arcs(null, null, bidirectional(null, 0))).toEqual(["bidirectional:upload:0:dashed"]);
   expect(arcs(null, null, bidirectional(0, 40))).toEqual(["bidirectional:bidirectional:40"]);
   expect(arcs(null, null, bidirectional(null, null))).toEqual([]);
   expect(resultArcs(null)).toEqual([]);
-  const all = resultArcs({
-    download: result(5),
-    upload: result(50),
-    bidirectional: bidirectional(60, 60),
-  });
-  expect(headlineArc(all)?.stage).toBe("download");
-  expect(headlineArc(all.filter((arc) => arc.stage !== "download"))?.stage).toBe("upload");
-  expect(headlineArc([])).toBeNull();
-});
-
-test("heads stay whole beads apart, and lie over a close higher one cut out or halved", () => {
-  // On a 72 px ring with 8 px heads, 18 px apart along the ring is the stacking distance and 8 px the split one.
-  expect(beadKinds([1, 0.5, 0], 72, 8)).toEqual(["bead", "bead", "bead"]);
-  expect(beadKinds([0.6, 0.5, 0.46], 72, 8)).toEqual(["bead", "bead", "stacked"]);
-  expect(beadKinds([0.5, 0.5, 0.49], 72, 8)).toEqual(["bead", "split", "split"]);
-  expect(beadKinds([Number.NaN, 0], 72, 8)).toEqual(["bead", "split"]);
 });
 
 test("a result sweeps the rest of the ring and each bead pops as the front reaches it", () => {

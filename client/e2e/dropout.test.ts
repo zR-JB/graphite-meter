@@ -64,32 +64,47 @@ test("a peer dropout keeps healthy transfers and persists its failure", async (p
     await expect(card("upload").locator(".name .status")).toHaveText("Partial");
     await expect(card("upload").locator(".line .reason")).toHaveCount(0);
     await expect(card("download").locator(".line .reason")).toHaveCount(0);
-    // Under the cards, each server's result by stage and Oslo's cause.
-    await expect(page.locator(".results .server-grid tbody tr")).toHaveCount(3);
-    await page.locator(".server-results > summary").click();
-    const row = page.locator(".results .server-grid tbody tr", { hasText: "Oslo" });
-    await expect(row.locator(".causes li")).toHaveCount(1);
-    await expect(row.locator(".causes li")).toContainText(failure!.message);
+    const compare = page.getByRole("button", { name: /^Server results, .*with issues/ });
+    const dialog = page.getByRole("dialog", { name: "Server results" });
     for (const width of [390, 1280, 1920]) {
       await page.setViewportSize({ width, height: 1080 });
       if (width > 1000) await openSettings(page);
       await page.evaluate(settled);
-      const bounds = await page.evaluate(() => {
-        const cards = document.querySelector(".results .result-cards")!.getBoundingClientRect();
-        const grid = document.querySelector(".results .server-grid")!.getBoundingClientRect();
-        const notes = [...document.querySelectorAll(".results .server-grid .causes")];
+      const chartHeight = () =>
+        card("download")
+          .locator(".strip")
+          .evaluate((el: HTMLElement) => el.offsetHeight);
+      const height = await chartHeight();
+      await compare.click();
+      await expect(dialog).toBeVisible();
+      await expect(dialog.locator("tbody tr")).toHaveCount(3);
+      const row = dialog.locator("tbody tr", { hasText: "Oslo" });
+      await expect(row.locator(".causes li")).toHaveCount(1);
+      await expect(row.locator(".causes li")).toContainText(failure!.message);
+      await page.evaluate(settled);
+      expect(await chartHeight()).toBe(height);
+      const bounds = await dialog.evaluate((el: HTMLElement) => {
+        const box = el.getBoundingClientRect();
+        const notes = [...el.querySelectorAll(".causes")];
         return {
-          difference: Math.abs(cards.width - grid.width),
+          fits:
+            box.left >= 0 &&
+            box.right <= innerWidth &&
+            box.top >= 0 &&
+            box.bottom <= innerHeight &&
+            el.scrollWidth <= el.clientWidth,
           detached: notes.some((note) => !note.closest('th[scope="row"]')),
           overflowing: notes.some((note) => note.scrollWidth > note.clientWidth),
-          narrow: notes.some((note) => note.getBoundingClientRect().width < grid.width * 0.8),
+          narrow: notes.some((note) => note.getBoundingClientRect().width < el.clientWidth * 0.8),
         };
       });
-      expect(bounds.difference).toBeLessThanOrEqual(1);
+      expect(bounds.fits).toBe(true);
       expect(bounds.detached).toBe(false);
       expect(bounds.overflowing).toBe(false);
       if (width === 390) expect(bounds.narrow).toBe(false);
       await page.artifact(`multiserver-dropout-${width}`);
+      await dialog.getByRole("button", { name: "Close server results" }).click();
+      await expect(page.locator(".server-results:popover-open")).toHaveCount(0);
     }
     await closeSettings(page);
     await expect(page.getByRole("switch", { name: /^Upload stage/ })).toHaveAttribute(
@@ -145,8 +160,8 @@ test("a peer stopped mid-download leaves as Server stopped and the others carry 
         stage: "download",
         reason: "server-stopped",
       });
-    await page.locator(".server-results > summary").click();
-    const row = page.locator(".results .server-grid tbody tr", { hasText: "Oslo" });
+    await page.getByRole("button", { name: /^Server results/ }).click();
+    const row = page.locator(".server-results:popover-open tbody tr", { hasText: "Oslo" });
     await expect(row.locator(".causes li")).toHaveCount(1);
     await expect(row.locator(".causes li")).toContainText(
       stopped.find((f) => f.scope === "throughput")!.message,

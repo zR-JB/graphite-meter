@@ -1,6 +1,6 @@
 //! The terminal's setup and restore, and the interface's event loop on it.
 use super::{
-    App, Effect, Exit, FRAME,
+    App, Effect, Exit,
     chrome::{self, Chrome, Progress},
     dialogs,
 };
@@ -13,7 +13,8 @@ use crate::{
 };
 use crossterm::{
     event::{
-        DisableBracketedPaste, EnableBracketedPaste, Event as Input, EventStream, MouseEventKind,
+        DisableBracketedPaste, EnableBracketedPaste, Event as Input, EventStream, KeyEventKind,
+        MouseEventKind,
     },
     execute,
     terminal::{
@@ -75,8 +76,9 @@ pub async fn interactive(
     if answer.interrupted {
         return Ok(app.exit());
     }
-    let mut frames = tokio::time::interval(FRAME);
-    frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut painted = Instant::now();
+    let mut frame = pin!(tokio::time::sleep_until(painted.into()));
+    let mut scheduled = true;
     let (mut changed, mut resized) = (true, true);
     loop {
         let (effects, paint) = tokio::select! {
@@ -85,24 +87,18 @@ pub async fn interactive(
                 (app.event(&event, Instant::now()), false)
             }
             input = input.next() => {
-                // A pointer move repaints only when it reaches another pressable region.
-                let moved = matches!(&input, Some(Input::Mouse(mouse)) if matches!(mouse.kind, MouseEventKind::Moved));
+                let immediate = match &input {
+                    Some(Input::Mouse(mouse)) => !matches!(mouse.kind, MouseEventKind::Moved | MouseEventKind::Drag(_) | MouseEventKind::Up(_)),
+                    Some(Input::Key(key)) => key.kind != KeyEventKind::Release,
+                    _ => true,
+                };
                 resized |= matches!(&input, Some(Input::Resize(..)));
                 let hovered = app.hovered();
                 let effects = input.map_or_else(|| vec![Effect::Quit], |input| app.input(input, Instant::now()));
-                let paint = !moved || app.hovered() != hovered;
-                changed |= paint;
-                (effects, paint)
+                (effects, immediate || app.hovered() != hovered)
             }
-            // Idle, nothing ticks: the frame clock runs only while there is something to paint or a check is due.
-            _ = frames.tick(), if changed || app.waiting() => {
-                // While anything animates, and once after, so its last state shows.
-                let animated = app.animating();
-                let effects = app.tick(Instant::now());
-                (effects, std::mem::take(&mut changed) || animated || app.animating())
-            }
+            _ = &mut frame, if scheduled => (app.tick(Instant::now()), true),
             Some(status) = signals.recv() => {
-                changed = true;
                 (app.signal(status), true)
             }
         };
@@ -138,6 +134,14 @@ pub async fn interactive(
                 terminal.autoresize()?;
             }
             draw(&mut terminal, &mut app, &mut shown, progress)?;
+            painted = app.now;
+        }
+        let next = app.next_frame(painted, changed);
+        scheduled = next.is_some();
+        if let Some(at) = next
+            && at != frame.deadline().into_std()
+        {
+            frame.as_mut().reset(at.into());
         }
     }
 }

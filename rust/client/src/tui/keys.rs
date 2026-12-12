@@ -34,9 +34,9 @@ pub enum Action {
     Settings,
     Details,
     Help,
-    /// 1 to 4 switch a stage on or off.
     Stage,
     Latency,
+    Gauge,
     Recheck,
     Move,
     Adjust,
@@ -76,7 +76,7 @@ impl Binding {
         }
     }
 
-    pub const fn does(self, does: &'static str) -> Self {
+    const fn does(self, does: &'static str) -> Self {
         let Some((key, _)) = self.help else {
             return self;
         };
@@ -133,9 +133,10 @@ pub const HELP: Binding = Binding::new(&[char('?')], Action::Help, "?", "keys");
 const STAGES: Binding = Binding::new(
     &[char('1'), char('2'), char('3'), char('4')],
     Action::Stage,
-    "1 to 4",
-    "stages on/off",
+    "stage number",
+    "toggle stage",
 );
+const GAUGE: Binding = Binding::new(&[LEFT, RIGHT], Action::Gauge, "←→", "gauge result");
 const LATENCY: Binding = Binding::new(&[char('l')], Action::Latency, "l", "latency server");
 const RECHECK: Binding = Binding::new(&[char('v')], Action::Recheck, "v", "check the server again");
 const MOVE: Binding = Binding::new(
@@ -162,21 +163,17 @@ const SCROLL: Binding = Binding::new(
     "scroll",
 );
 const PAGE: Binding = Binding::new(
-    &[code(KeyCode::PageUp), code(KeyCode::PageDown), HOME, END],
+    &[code(KeyCode::PageUp), code(KeyCode::PageDown)],
     Action::Page,
-    "pgdn",
-    "page",
+    "pgup/pgdn",
+    "scroll a page",
 );
+const ENDS: Binding = Binding::new(&[HOME, END], Action::Page, "home/end", "top/bottom");
 const SELECT: Binding = Binding::new(&[SPACE], Action::Select, "space", "select");
 const APPLY: Binding = Binding::new(&[ENTER], Action::Apply, "enter", "apply");
-const CANCEL: Binding = Binding::new(&[ESC], Action::Cancel, "esc", "cancel");
+pub const CANCEL: Binding = Binding::new(&[ESC], Action::Cancel, "esc", "cancel");
 const CURSOR: Binding = Binding::new(&[LEFT, RIGHT, HOME, END], Action::Cursor, "←→", "move");
-const BROWSE: Binding = Binding::new(
-    &[ENTER, char('o')],
-    Action::Browse,
-    "enter",
-    "open the sign-in page",
-);
+const BROWSE: Binding = Binding::new(&[ENTER, char('o')], Action::Browse, "enter", "open page");
 pub const QUIT: Binding = Binding::new(&[char('q')], Action::Quit, "q", "quit");
 const ABORT: Binding = Binding::new(&[Key::Ctrl('c')], Action::Abort, "ctrl+c", "quit at once");
 
@@ -187,6 +184,7 @@ pub const CONSOLE: &[Binding] = &[
     DETAILS,
     STAGES,
     LATENCY,
+    GAUGE,
     RECHECK,
     HELP,
     QUIT,
@@ -194,23 +192,25 @@ pub const CONSOLE: &[Binding] = &[
 ];
 #[rustfmt::skip]
 pub const SETTINGS_SHEET: &[Binding] = &[
-    MOVE, ADJUST, TOGGLE, OPEN, START.on(&[char('r')], "r"), STOP.on(&[char('r')], "r").hidden(), CLOSE,
-    CLOSE.on(&[char('s')], "s").hidden(), HELP, QUIT,
-    ABORT.hidden(),
+    MOVE, ADJUST, TOGGLE, OPEN, START.on(&[char('r')], "r").does("start or stop test"),
+    STOP.on(&[char('r')], "r").hidden(), CLOSE, CLOSE.on(&[char('s')], "s").hidden(),
+    HELP, QUIT, ABORT.hidden(),
 ];
 #[rustfmt::skip]
 pub const DETAILS_SHEET: &[Binding] = &[
-    SCROLL, PAGE, CLOSE, CLOSE.on(&[char('d')], "d").hidden(), HELP, QUIT, ABORT.hidden(),
+    SCROLL, PAGE, ENDS, CLOSE, CLOSE.on(&[char('d')], "d").hidden(), HELP, QUIT, ABORT.hidden(),
 ];
 pub const HELP_SHEET: &[Binding] = &[
     SCROLL,
+    PAGE,
+    ENDS,
     CLOSE,
     CLOSE.on(&[char('?')], "?").hidden(),
     QUIT,
     ABORT.hidden(),
 ];
 pub const CHOOSER: &[Binding] = &[MOVE, SELECT, APPLY, CANCEL, QUIT, ABORT.hidden()];
-pub const SIGN_IN: &[Binding] = &[BROWSE, CANCEL.does("cancel sign-in"), QUIT, ABORT.hidden()];
+pub const SIGN_IN: &[Binding] = &[BROWSE, CANCEL, QUIT, ABORT.hidden()];
 pub const EDIT: &[Binding] = &[CURSOR, APPLY, CANCEL, ABORT.hidden()];
 
 pub fn find(table: &[Binding], key: Key, offered: impl Fn(Action) -> bool) -> Option<Action> {

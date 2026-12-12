@@ -13,23 +13,12 @@
     letter-spacing: var(--track-caps);
     text-transform: uppercase;
   }
-  /* A stage's light falls behind its reading without another colored rule. */
-  .stage-area {
-    --wash: 0%;
-    background: linear-gradient(
-      180deg,
-      color-mix(in oklab, var(--tone) var(--wash), transparent),
-      transparent 180px
-    );
-    transition: --wash calc(0.54 * var(--dur-graph)) var(--ease-out-head);
-  }
-  .stage-area:is(.complete, .partial, .failed, .stopped) {
-    --wash: 9%;
-  }
-  .stage-area:is(.active, .recovering) {
-    --wash: 16%;
-  }
   /* A panel: one fill step above the canvas in a hairline with a light top edge, for a kept result. */
+  .data-surface {
+    border-radius: var(--r-chrome);
+    background: var(--surface-data);
+    box-shadow: var(--edge-data);
+  }
   .panel {
     border: var(--hairline) solid var(--border);
     border-radius: var(--r-surface);
@@ -48,21 +37,11 @@
     translate: 0 var(--rise, 0);
     transition-duration: var(--dur-handoff-out);
   }
-  /* A stage's mark: its glyph in a small plate washed in its hue. */
   .tone-icon {
-    display: grid;
     flex: none;
-    place-items: center;
-    width: 18px;
-    height: 18px;
-    border: var(--hairline) solid var(--tone-line, var(--border));
-    border-radius: var(--r-well);
-    background: var(--tone-wash, var(--surface-2));
-    color: var(--tone, var(--text-soft));
-  }
-  .tone-icon :where(svg) {
-    width: 10px;
-    height: 10px;
+    width: var(--icon);
+    height: var(--icon);
+    color: var(--tone-ink, var(--text-soft));
   }
 
   /* The edge is an inset ring so a coarse pointer's transparent border grows the hit area in place. */
@@ -216,15 +195,6 @@
     align-items: center;
     gap: var(--space-2);
   }
-  .stage-name::before {
-    content: "";
-    flex: none;
-    width: 7px;
-    height: 7px;
-    border-radius: 1px;
-    background: var(--tone);
-    forced-color-adjust: none;
-  }
   /* A latency track: each reply bucket a bar in its stage's hue from the dashed idle median. */
   .reply {
     stroke: var(--tone);
@@ -259,7 +229,7 @@
 
   /* A sticky head over the page repaints the page itself, so it never reads as a slab. */
   .page-fill {
-    background: var(--canvas);
+    background: var(--workspace);
   }
 
   .sheet {
@@ -387,12 +357,12 @@
     padding-block: 7px;
   }
   /* A control row is 42 px on one line, and a label that wraps keeps the row's air above and below it. */
-  .kv > :has(input, select, button, .segmented) {
+  .kv:where(:not(.choices)) > :has(input, select, button, .segmented) {
     align-items: center;
     padding-block: 5px;
   }
   @media (pointer: coarse) {
-    .kv > :has(input, select, button, .segmented) {
+    .kv:where(:not(.choices)) > :has(input, select, button, .segmented) {
       padding-block: 2px;
     }
   }
@@ -417,29 +387,33 @@
   .kv:not(.choices) > label select:disabled {
     opacity: 1;
   }
+  .kv dt,
+  .kv dd .aside {
+    color: var(--text-soft);
+    font: var(--role-label);
+  }
   .kv dt {
     flex: 0 0 var(--kv-label);
-    color: var(--text-soft);
+    text-wrap: balance;
   }
   .kv dd {
     flex: 1 1 10rem;
     min-width: 0;
+    font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
     text-wrap: pretty;
   }
   .kv dd .aside {
     margin-inline-start: var(--space-2);
-    color: var(--text-soft);
   }
 
-  .kv.choices,
-  .kv > .choices {
+  .kv.choices {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
     padding-block: 2px;
   }
-  .choices > :is(label, button) {
+  .choices > label {
     display: grid;
     grid-template-columns: var(--check) minmax(0, 1fr);
     align-items: center;
@@ -453,46 +427,15 @@
     transition: var(--transition-control);
     --ring-offset: -2px;
   }
-  .choices > button:focus-visible {
-    outline-offset: -2px;
-  }
   @media (pointer: coarse) {
-    .choices > :is(label, button),
+    .choices > label,
     .kv > .link-row {
       min-height: var(--hit);
     }
   }
-  /* A fold under its choices: the select's caret in the check column, turning up while the rest show. */
-  .choices > .fold {
-    color: var(--text-soft);
-    font: var(--role-caption);
-  }
-  .choices > .fold::before {
-    content: "";
-    justify-self: center;
-    width: 7px;
-    height: 7px;
-    border: solid currentColor;
-    border-width: 0 1.5px 1.5px 0;
-    translate: 0 -2px;
-    rotate: 45deg;
-    transition:
-      translate var(--dur-hover) var(--ease-out),
-      rotate var(--dur-hover) var(--ease-out);
-  }
-  .choices > .fold[aria-expanded="true"]::before {
-    translate: 0 2px;
-    rotate: 225deg;
-  }
-  .choices > .fold:disabled {
-    opacity: 0.5;
-  }
   @media (hover: hover) {
-    .choices > :is(label, button):hover:not(:has(> :disabled), :disabled) {
+    .choices > label:hover:not(:has(> :disabled)) {
       background-image: linear-gradient(var(--hover-wash) 0 0);
-    }
-    .choices > .fold:hover:not(:disabled) {
-      color: var(--text);
     }
   }
   /* A choice's or a menu item's second line says what it does; the ring alone marks the chosen one. */
@@ -541,7 +484,7 @@
     color: var(--text-soft);
   }
 
-  input.check {
+  .check {
     appearance: none;
     display: grid;
     flex: none;
@@ -580,13 +523,13 @@
       background: CanvasText;
     }
   }
-  input.check[type="checkbox"]:checked {
+  :is(input.check[type="checkbox"]:checked, [aria-checked="true"] span.check) {
     border-color: var(--brand);
     background: var(--brand);
     color: var(--text-inverse);
   }
   /* The check draws in as the box fills; individual transforms only, as the minifier folds `scale` into `transform`. */
-  input.check[type="checkbox"]::after {
+  .check:not([type="radio"])::after {
     content: "";
     width: 9px;
     height: 5px;
@@ -597,7 +540,7 @@
     scale: 0;
     transition: scale var(--dur-slide) var(--ease-spring);
   }
-  input.check[type="checkbox"]:checked::after {
+  :is(input.check[type="checkbox"]:checked, [aria-checked="true"] span.check)::after {
     scale: 1;
   }
   .group {
@@ -998,10 +941,11 @@
       overlay var(--dur-slide) allow-discrete,
       display var(--dur-slide) allow-discrete;
   }
-  /* Important, so no component display can keep a closed popover hit-testable. */
+  /* Discrete display keeps the surface painted while the control below already owns the pointer. */
   [popover]:not(:popover-open),
   dialog.float:not([open]) {
     display: none !important;
+    pointer-events: none;
     opacity: 0;
     translate: 0 -3px;
   }
@@ -1013,12 +957,19 @@
       translate: 0 3px;
     }
   }
+  [popover]::backdrop {
+    display: none;
+  }
   dialog.float::backdrop {
     background: var(--scrim);
     transition:
       opacity var(--dur-slide) var(--ease-out),
       overlay var(--dur-slide) allow-discrete,
       display var(--dur-slide) allow-discrete;
+  }
+  dialog.float:not([open])::backdrop {
+    opacity: 0;
+    pointer-events: none;
   }
   @starting-style {
     dialog.float[open]::backdrop {

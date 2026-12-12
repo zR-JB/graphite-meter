@@ -5,7 +5,7 @@ import { createServers, stageLimit } from "../engine/net/servers";
 import { openProbeChannel } from "../engine/lanes/probes";
 import { mintUpload, openStage } from "../engine/lanes/stage";
 import type { LatencyBucket } from "../engine/measure/buckets";
-import { adaptWarmup, totalMs } from "../engine/run/schedule";
+import { adaptWarmup, timeline } from "../engine/run/schedule";
 import { ROLES } from "../engine/types";
 import { pageMs } from "../lib/frame";
 import { computed, effect, signal, untrack, type Read } from "../lib/signal";
@@ -163,11 +163,12 @@ export function createApp() {
       ),
   });
   busy.set(computed(() => run.running() || run.preparing()));
-  const plannedMs = computed(() => {
+  const plannedSegments = computed(() => {
     const plan = run.running() ? run.plan() : null;
     const rttMs = servers.views().get(servers.latencyServer() ?? "")?.latency.path?.rttMs ?? 0;
-    return totalMs(plan ?? adaptWarmup(run.upcoming(), rttMs));
+    return timeline(plan ?? adaptWarmup(run.upcoming(), rttMs));
   });
+  const plannedMs = computed(() => plannedSegments().at(-1)?.end ?? 0);
   // A run's latency replaces the idle series, and a newly shown server starts its own.
   const stopIdle = effect(() => {
     servers.latencyServer();
@@ -242,6 +243,7 @@ export function createApp() {
     limitError,
     /** The running test's length, else the next one's, its warmup adapted to the latency server's round trip. */
     plannedMs,
+    plannedSegments,
     latencyPin,
     /** The latency server's idle probes between runs; `version` bumps when `buckets` changes in place. */
     idle: idle as {

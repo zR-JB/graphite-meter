@@ -26,28 +26,28 @@ const fn tone(light: (u32, u8, u8), dark: (u32, u8, u8)) -> Tone {
     ]
 }
 
-// sRGB equivalents of the browser's warm graphite tokens.
-const INK: Tone = tone((0x2d2821, 235, 0), (0xe7e1d3, 253, 15));
-const TEXT: Tone = tone((0x211d18, 234, 0), (0xf2eee5, 255, 15));
-const SOFT: Tone = tone((0x655e54, 59, 8), (0x9f9b92, 247, 7));
+// sRGB equivalents of the browser's graphite tokens.
+const INK: Tone = tone((0x28292b, 235, 0), (0xe1e2e4, 253, 15));
+const TEXT: Tone = tone((0x1d1e20, 234, 0), (0xedeeef, 255, 15));
+const SOFT: Tone = tone((0x5e6062, 59, 8), (0x999b9d, 247, 7));
 const GOOD: Tone = tone((0x236d51, 23, 2), (0x77c4a3, 115, 10));
 const CAUTION: Tone = tone((0x7c5e13, 94, 1), (0xf0dd8f, 222, 11));
 const BAD: Tone = tone((0xa83634, 131, 1), (0xf68482, 210, 9));
 /// The canvas when the terminal does not name its background.
-const CANVAS: Tone = tone((0xf5f0e4, 255, 15), (0x060605, 232, 0));
-const PLATE_OFF: Tone = tone((0xdcd6ca, 252, 7), (0x2d2b28, 236, 8));
-const BORDER: Tone = tone((0xcac4b8, 250, 15), (0x43413b, 238, 8));
+const CANVAS: Tone = tone((0xffffff, 231, 15), (0x050505, 232, 0));
+const PLATE_OFF: Tone = tone((0xd6d8da, 252, 7), (0x2b2c2e, 236, 8));
+const BORDER: Tone = tone((0xc3c5c7, 250, 15), (0x414245, 238, 8));
 const STAGES: [Tone; Stage::ALL.len()] = [
-    tone((0x196c66, 30, 6), (0x74e7e5, 87, 14)),
-    tone((0x254ea3, 25, 4), (0x71a3ff, 75, 12)),
-    tone((0x914f18, 130, 1), (0xfeb66a, 215, 9)),
-    tone((0x7f2456, 89, 1), (0xe472ac, 169, 9)),
+    tone((0x236878, 24, 6), (0x6bf4fb, 87, 14)),
+    tone((0x2a257d, 18, 4), (0x6ea2fd, 75, 12)),
+    tone((0x84571f, 94, 3), (0xfbcf6e, 221, 11)),
+    tone((0x661a35, 53, 5), (0xe68ea6, 175, 13)),
 ];
 const TRACES: [Tone; Stage::ALL.len()] = [
-    tone((0x0f9485, 30, 6), (0x74e7e5, 87, 14)),
-    tone((0x275ac8, 26, 4), (0x71a3ff, 75, 12)),
-    tone((0xca6e03, 166, 1), (0xfeb66a, 215, 9)),
-    tone((0x9b2065, 125, 1), (0xe472ac, 169, 9)),
+    tone((0x088ba4, 31, 6), (0x0bf5fe, 51, 14)),
+    tone((0x341ba8, 55, 4), (0x4d8dfe, 69, 12)),
+    tone((0xb47206, 130, 3), (0xfec63e, 221, 11)),
+    tone((0x85053f, 89, 5), (0xe17594, 174, 13)),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

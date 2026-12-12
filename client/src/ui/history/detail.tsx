@@ -22,7 +22,7 @@ import { Icon } from "../kit/icon";
 import { tipGroup } from "../kit/rove";
 import { ServerScope } from "../kit/scope";
 import { tip } from "../kit/tip";
-import { LatencyProfileView, ResultSummary, type LaneInput } from "../measure";
+import { LatencyProfileView, ResultSummary, ServerResults, type LaneInput } from "../measure";
 import { accountingNotice } from "../measure/lanes-model";
 
 export const TITLE = new Intl.DateTimeFormat(undefined, {
@@ -184,7 +184,6 @@ export function ResultDetail(props: {
     return find(inspected()) ?? find(followed()) ?? run.selection[0];
   });
   const measured = computed(() => run.servers.find(({ server }) => server.id === shown()?.id));
-  // What each server measured and why not is the grid's, under the cards.
   const serverFacts = (server: ServerIdentity, entry: ServerMeasurementSummary | undefined) => {
     const ip = entry?.throughput.clientIpVersion;
     return [
@@ -224,7 +223,7 @@ export function ResultDetail(props: {
           ref={tip(() => "Back to results")}
           onclick={props.onClose}
         >
-          <span aria-hidden="true">←</span>
+          <Icon name="chevron" />
           Results
         </button>
         {/* Beside the list the result folds away from its own edge, apart from History's close and unlike it. */}
@@ -249,17 +248,17 @@ export function ResultDetail(props: {
               {OUTCOME[result.outcome].label}
             </span>
           )}
+          <dl class="head-facts">
+            <div>
+              <dt>Duration</dt>
+              <dd>{fmtDuration(result.durationMs)}</dd>
+            </div>
+            <div>
+              <dt>Transferred</dt>
+              <dd>{() => fmtBytes(transferred, app.preferences.unitBase())}</dd>
+            </div>
+          </dl>
         </div>
-        <dl class="head-facts">
-          <div>
-            <dt>Duration</dt>
-            <dd>{fmtDuration(result.durationMs)}</dd>
-          </div>
-          <div>
-            <dt>Transferred</dt>
-            <dd>{() => fmtBytes(transferred, app.preferences.unitBase())}</dd>
-          </div>
-        </dl>
         <div class="head-actions">
           {multiple && (
             <ServerScope
@@ -277,6 +276,7 @@ export function ResultDetail(props: {
               }}
             />
           )}
+          <ServerResults result={() => result} table={() => table} units={units} />
           <button
             class="btn btn-icon btn-quiet"
             type="button"
@@ -290,7 +290,8 @@ export function ResultDetail(props: {
       </header>
       <div class="detail-body">
         <ResultSummary
-          result={() => result}
+          result={result}
+          table={table}
           lens={lens}
           units={units}
           showWire={app.preferences.showWireEstimates}

@@ -37,7 +37,6 @@ interface Gesture {
 
 /** Attaches the drag to `sheet` until detached; `--sheet-drag` on its parent, 0 to 1, fades the scrim with it. */
 export function dragSheet(sheet: HTMLElement, edge: () => Edge, onDismiss: () => void): () => void {
-  const host = sheet.parentElement ?? sheet;
   // Checks every box from the finger up to the sheet for a scroll from its top, since what scrolls depends on the layout.
   const scrolledAbove = (from: Element) => {
     for (let node: Element | null = from; node; node = node === sheet ? null : node.parentElement)
@@ -54,27 +53,28 @@ export function dragSheet(sheet: HTMLElement, edge: () => Edge, onDismiss: () =>
       ? sheet.offsetHeight
       : sheet.offsetWidth +
         (Number.parseFloat(getComputedStyle(sheet).getPropertyValue("--space-4")) || 0);
-  const along = (at: Edge, touch: Touch) =>
-    at === "bottom" ? touch.clientY : at === "right" ? touch.clientX : -touch.clientX;
+  const along = (at: Edge, x: number, y: number) => (at === "bottom" ? y : at === "right" ? x : -x);
   const place = (at: Edge, shown: number, size: number) => {
     offset = shown;
-    sheet.style.transition = "none";
+    const layer = sheet.parentElement!.style;
+    if (!sheet.style.transform) layer.setProperty("--dur-sheet", "0ms");
     sheet.style.transform =
       at === "bottom"
         ? `translateY(${shown}px)`
         : `translateX(${at === "left" ? -shown : shown}px)`;
-    host.style.setProperty("--sheet-drag", String(Math.max(0, Math.min(1, shown / size))));
+    layer.setProperty("--sheet-drag", String(Math.max(0, Math.min(1, shown / size))));
   };
   const reset = () => {
     stop?.();
     stop = null;
     offset = 0;
-    host.style.removeProperty("--sheet-drag");
     if (!sheet.style.transform) return;
-    // The finger or the spring already brought it to the stylesheet's place, which takes over without a transition.
+    // The sheet and scrim have reached their CSS positions before their transitions resume.
+    const layer = sheet.parentElement!.style;
+    layer.removeProperty("--sheet-drag");
     sheet.style.removeProperty("transform");
     void getComputedStyle(sheet).transform;
-    sheet.style.removeProperty("transition");
+    layer.removeProperty("--dur-sheet");
   };
 
   function start(event: TouchEvent) {
@@ -98,7 +98,7 @@ export function dragSheet(sheet: HTMLElement, edge: () => Edge, onDismiss: () =>
       size: extent(at),
       startX: touch.clientX,
       startY: touch.clientY,
-      origin: caught ? along(at, touch) : null,
+      origin: caught ? along(at, touch.clientX, touch.clientY) : null,
       from: caught ? offset : 0,
       samples: [],
       content: event.target.closest(".sheet-head, .sheet-handle") ? null : event.target,
@@ -110,11 +110,12 @@ export function dragSheet(sheet: HTMLElement, edge: () => Edge, onDismiss: () =>
     const touch = current && [...event.touches].find((each) => each.identifier === current.id);
     if (!current || !touch) return;
     const at = current.edge;
+    const position = along(at, touch.clientX, touch.clientY);
     if (current.origin === null) {
       const dx = touch.clientX - current.startX;
       const dy = touch.clientY - current.startY;
       if (Math.hypot(dx, dy) < SLOP_PX) return;
-      const outward = at === "bottom" ? dy : at === "right" ? dx : -dx;
+      const outward = along(at, dx, dy);
       const across = at === "bottom" ? dx : dy;
       // Down drags a bottom sheet only from the top of its content, so the content under the finger scrolls first.
       const scrolled = at === "bottom" && !!current.content && scrolledAbove(current.content);
@@ -122,11 +123,15 @@ export function dragSheet(sheet: HTMLElement, edge: () => Edge, onDismiss: () =>
         gesture = null;
         return;
       }
-      current.origin = along(at, touch);
+      current.origin = position;
+      const transform = getComputedStyle(sheet).transform;
+      if (transform !== "none") {
+        const { m41, m42 } = new DOMMatrixReadOnly(transform);
+        current.from = along(at, m41, m42);
+      }
     }
     // A move the browser already scrolls with cannot be cancelled; the sheet follows the finger either way.
     if (event.cancelable) event.preventDefault();
-    const position = along(at, touch);
     current.samples.push({ t: event.timeStamp, p: position });
     while (
       current.samples.length > 2 &&
@@ -172,7 +177,7 @@ export function dragSheet(sheet: HTMLElement, edge: () => Edge, onDismiss: () =>
     stop = animate((now) => {
       began ??= now;
       const [x] = spring(released, now - began);
-      if ((leave && x >= 0) || now - began >= SETTLE_MS) {
+      if (reducedMotion.peek() || (leave && x >= 0) || now - began >= SETTLE_MS) {
         finish();
         return false;
       }

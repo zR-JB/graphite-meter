@@ -19,7 +19,7 @@ use crate::{
     INTERRUPTED,
     config::{Config, PrepKey},
     controller::Command,
-    events::{Check, Event, SignInEnd, View},
+    events::{Check, Event, Running, SignInEnd, View},
     format,
     model::{Outcome, Stage},
     net::approval,
@@ -81,6 +81,7 @@ pub enum Target {
     Key,
     /// A stage's chip: switches it on or off between runs.
     Chip(Stage),
+    Gauge(isize),
     /// A key cap in a bar, which does what its key does.
     Cap(Action),
     /// The server in the top bar, which opens its settings.
@@ -435,7 +436,7 @@ impl App {
                     1
                 };
                 match self.overlay {
-                    Overlay::Settings { .. } => self.move_focus(step),
+                    Overlay::Settings { editor: None, .. } => self.move_focus(step),
                     Overlay::Details | Overlay::Help => {
                         self.scroll = self.scroll.saturating_add_signed(3 * step);
                     }
@@ -475,6 +476,7 @@ impl App {
                 return self.start();
             }
             Target::Chip(stage) => self.switch(stage),
+            Target::Gauge(step) => self.change_reading(step),
             // A cap pressed while typing does what its key does in the editor, and any other cap leaves the editor.
             Target::Cap(Action::Apply) if self.editor().is_some() => {
                 return self.edit_key(Key::Code(KeyCode::Enter));
@@ -586,6 +588,7 @@ impl App {
                 }
             }
             Action::Latency => self.next_latency_server(),
+            Action::Gauge => self.change_reading(key.step()),
             Action::Recheck => {
                 self.recheck_soon();
                 self.notify(Line::styled(
@@ -605,7 +608,7 @@ impl App {
     }
 
     fn switch(&mut self, stage: Stage) {
-        if self.running() {
+        if self.running() || !self.stage_controls().contains(&stage) {
             return;
         }
         let on = !self.config.stages.contains(&stage);
@@ -667,15 +670,33 @@ impl App {
         }
     }
 
-    /// Whether a frame tick has work: something animates, or a check is due.
-    pub fn waiting(&self) -> bool {
-        self.animating() || self.recheck.is_some()
-    }
-
-    /// Whether frames change without input: a spinner turns, the needle moves, or a notice waits to lapse.
-    pub fn animating(&self) -> bool {
-        let busy = self.checking() || self.running() || matches!(self.overlay, Overlay::SignIn(_));
-        busy || self.toast.is_some() || self.live.moving(self.now)
+    /// The next visible change or pending check, measured from the last draw so bursts cannot postpone it.
+    pub fn next_frame(&self, painted: Instant, changed: bool) -> Option<Instant> {
+        let stage = self.view.run.as_ref().and_then(|run| run.stage.as_ref());
+        let measuring = matches!(stage, Some(Running::Measuring { .. }));
+        let cadence = match () {
+            _ if changed => Some(FRAME),
+            _ if self.stopping || self.area.width < SMALLEST.0 || self.area.height < SMALLEST.1 => {
+                None
+            }
+            _ if self.live.moving(painted, measuring) => Some(FRAME),
+            _ if measuring => Some(Duration::from_millis(50)),
+            _ if stage.is_some()
+                || self.checking() && !self.running()
+                || matches!(self.overlay, Overlay::SignIn(_)) =>
+            {
+                Some(SPIN)
+            }
+            _ => None,
+        };
+        [
+            cadence.map(|delay| painted + delay),
+            self.recheck.filter(|_| !self.running()),
+            self.toast.as_ref().map(|toast| toast.until),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// How the interface ends now: a signal's status after an interrupted run, or a caught one after a stopped run.
@@ -709,6 +730,7 @@ impl App {
             Action::Stop => self.running(),
             Action::Start | Action::Stage => !self.running(),
             Action::Latency => self.participants().len() > 1,
+            Action::Gauge => !self.running() && self.readings().nth(1).is_some(),
             Action::Recheck => self.config.url.is_some() && !self.running(),
             _ => true,
         }

@@ -81,10 +81,13 @@ export class Glide {
   }
 }
 
-/** A hand-off's fade-out; the stylesheet's .handoff-out reads it as --dur-handoff-out. */
 export const HANDOFF_OUT_MS = 70;
-if (typeof document !== "undefined")
-  document.documentElement.style.setProperty("--dur-handoff-out", `${HANDOFF_OUT_MS}ms`);
+export const STAGE_MS = 380;
+if (typeof document !== "undefined") {
+  const tokens = document.documentElement.style;
+  tokens.setProperty("--dur-handoff-out", `${HANDOFF_OUT_MS}ms`);
+  tokens.setProperty("--dur-stage", `${STAGE_MS}ms`);
+}
 
 /** A keyed view: a new key swaps in after the shown one fades out (CSS .handoff), a briefer key never shows. */
 class Handoff<T> {

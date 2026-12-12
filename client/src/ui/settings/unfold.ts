@@ -52,6 +52,7 @@ export function Unfold(props: { when: () => boolean; children: () => Child }): N
   // A canceled animation lingers with the timeline until its next frame; without its effect it holds no row.
   const stop = () => {
     for (const animation of content?.motion ?? []) {
+      animation.onfinish = null;
       animation.cancel();
       animation.effect = null;
     }
@@ -62,10 +63,11 @@ export function Unfold(props: { when: () => boolean; children: () => Child }): N
     stop();
     if (!open) remove();
   };
-  const play = (direction: PlaybackDirection) => {
+  const play = (items: HTMLElement[]) => {
     const easing =
       getComputedStyle(start.parentElement!).getPropertyValue("--ease-out").trim() || "ease-out";
-    content!.motion = rows().map((row) =>
+    const direction = open ? "normal" : "reverse";
+    content!.motion = items.map((row) =>
       row.animate(frames(row), { duration: UNFOLD_MS, easing, fill: "both", direction }),
     );
     if (content!.motion[0]) content!.motion[0].onfinish = settle;
@@ -75,25 +77,24 @@ export function Unfold(props: { when: () => boolean; children: () => Child }): N
   const wanted = computed(() => !!props.when());
   effect(() => {
     open = wanted();
+    const moving =
+      !reducedMotion() && mounted && !document.hidden && start.parentElement?.checkVisibility();
+    mounted = true;
     untrack(() => {
-      const moving =
-        mounted && !reducedMotion.peek() && start.parentElement?.checkVisibility() === true;
-      mounted = true;
-      if (content?.motion.length) {
-        for (const animation of content.motion) animation.reverse();
-        return;
-      }
-      if (!open) {
-        if (content && moving) play("reverse");
-        else remove();
-        return;
-      }
-      if (content) return;
-      const built = document.createDocumentFragment();
-      const [, dispose] = scope(() => insert(built, props.children()));
-      content = { dispose, motion: [] };
-      end.before(built);
-      if (moving) play("normal");
+      if (!content) {
+        if (!open) return;
+        const built = document.createDocumentFragment();
+        const [, dispose] = scope(() => insert(built, props.children()));
+        content = { dispose, motion: [] };
+        end.before(built);
+      } else if (open && !content.motion.length) return;
+      const items = rows();
+      for (const row of items) row.inert = !open;
+      if (!moving) return settle();
+      const first = content.motion[0];
+      if (!first) return play(items);
+      if (first.effect?.getComputedTiming().progress === Number(open)) return settle();
+      for (const animation of content.motion) animation.reverse();
     });
   });
   onCleanup(() => {
