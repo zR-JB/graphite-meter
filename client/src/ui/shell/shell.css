@@ -42,9 +42,18 @@
       }
     }
   }
-  .topbar-spacer {
-    flex: 1;
-    min-width: 0;
+  .settings-key {
+    margin-inline-end: auto;
+  }
+  .account-slot {
+    display: contents;
+  }
+  :root[data-bottom-sheet] .settings-key {
+    margin-inline: auto 0;
+  }
+  :root[data-bottom-sheet] .account-slot {
+    display: flex;
+    width: var(--hit);
   }
   .brand-btn {
     gap: var(--space-2);
@@ -286,7 +295,7 @@
       }
     }
     @container topbar (max-width: 470px) {
-      .topbar:has(.return-live, .account) .brand-label {
+      .topbar:has(.return-live, .account-slot) .brand-label {
         display: none;
       }
     }

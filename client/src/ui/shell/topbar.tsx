@@ -68,9 +68,8 @@ export function TopBar(props: {
         <span class="brand-label">Graphite{" "}Meter</span>
       </button>
       <div class="connectivity">{props.connectivity}</div>
-      <div class="topbar-spacer" />
       <button
-        class="btn btn-icon key named-key"
+        class="btn btn-icon key named-key settings-key"
         type="button"
         aria-label="Settings"
         aria-expanded={() => String(shell.shown("settings"))}
@@ -100,7 +99,11 @@ export function TopBar(props: {
           </button>
         )}
       </Show>
-      {app.page.auth && <AccountControl app={app} />}
+      {app.page.auth && (
+        <div class="account-slot">
+          <AccountControl app={app} />
+        </div>
+      )}
       <Show when={app.saving}>
         {() => (
           <button

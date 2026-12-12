@@ -304,11 +304,13 @@ export class Locator {
     await this.page.click(point.x, point.y);
   }
   async hover() {
-    const box = await this.evaluate(async (el) => {
+    const point = await this.evaluate(async (el: Element) => {
       await document.fonts.ready;
-      return el.getBoundingClientRect().toJSON();
+      const box = el.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     });
-    await this.page.hover(box.x + box.width / 2, box.y + box.height / 2);
+    await this.page.hover(point.x, point.y);
+    return point;
   }
   fill(value: string) {
     return this.evaluate((el, text) => {
