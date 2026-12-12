@@ -1,11 +1,10 @@
 import type { ThroughputSample } from "../../app/series";
-import { IDLE_INTERVAL_MS } from "../../engine/lanes/probes";
 import type { LatencyBucket } from "../../engine/measure/buckets";
 import type { TransferStage } from "../../engine/run/schedule";
 import { Lane } from "./strip-model";
 
 export const COLUMN_MS = 250;
-export const BASELINE = 8;
+const BASELINE = 8;
 const COLUMNS = 24 + BASELINE;
 export const RETREAT = 0.94;
 const X = Array.from({ length: COLUMNS }, (_, i) => 320 * RETREAT ** (COLUMNS - i - 1));
@@ -28,11 +27,20 @@ export class Contour {
     const start = end - span;
     const first = this.#first;
     const second = this.#second;
-    first.fill(samples, stage, direction === "upload" ? "up" : "down", start, span, COLUMNS);
-    if (direction === "bidirectional") second.fill(samples, stage, "up", start, span, COLUMNS);
+    first.fill(
+      samples,
+      stage,
+      direction === "upload" ? "up" : "down",
+      start,
+      span + COLUMN_MS,
+      COLUMNS + 1,
+    );
+    if (direction === "bidirectional")
+      second.fill(samples, stage, "up", start, span + COLUMN_MS, COLUMNS + 1);
     this.#values.fill(NaN);
     for (let i = 0, j = 0; i < first.n; i++) {
       const t = first.t[i]!;
+      if (t >= end) break;
       let value = first.v[i]!;
       if (direction === "bidirectional") {
         while (j < second.n && second.t[j]! < t) j++;
@@ -46,7 +54,7 @@ export class Contour {
     return this.#ridge(end, COLUMN_MS, 24);
   }
 
-  latency(buckets: readonly LatencyBucket[], phase: "latency" | "idle") {
+  latency(buckets: readonly LatencyBucket[]) {
     this.#values.fill(NaN);
     let at = COLUMNS;
     let line = 0;
@@ -54,24 +62,16 @@ export class Contour {
     let newest: LatencyBucket | undefined;
     for (let i = buckets.length - 1; i >= 0 && at; i--) {
       const bucket = buckets[i]!;
-      if (bucket.phase !== phase) continue;
+      if (bucket.phase !== "latency") continue;
       newest ??= bucket;
-      if (
-        newer &&
-        (newer.continuityId !== bucket.continuityId ||
-          newer.startT - bucket.endT > (phase === "idle" ? 1.5 * IDLE_INTERVAL_MS : 0))
-      )
+      if (newer && (newer.continuityId !== bucket.continuityId || newer.startT > bucket.endT))
         line++;
       this.#values[--at] = bucket.medianRttMs ?? NaN;
       this.#lines[at] = line;
       newer = bucket;
     }
     if (!newest) return null;
-    return this.#ridge(
-      newest.endT,
-      phase === "idle" ? IDLE_INTERVAL_MS : newest.endT - newest.startT,
-      phase === "idle" ? 6 : 12,
-    );
+    return this.#ridge(newest.endT, newest.endT - newest.startT, 12);
   }
 
   #ridge(time: number, interval: number, gain: number) {

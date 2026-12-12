@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { idleBucket, ThroughputSeries } from "../../app/series";
-import { LatencyBuckets } from "../../engine/measure/buckets";
+import { ThroughputSeries } from "../../app/series";
+import { LatencyBuckets, type LatencyBucket } from "../../engine/measure/buckets";
 import { Contour, RETREAT } from "./horizon-model";
 
 test("the bidirectional contour sums only matching lanes and keeps gaps and reconnects open", () => {
@@ -30,6 +30,7 @@ test("the bidirectional contour sums only matching lanes and keeps gaps and reco
   tick(1250, 5, 5, 1);
   tick(1500, 8, 8, 1);
   const contour = new Contour();
+  expect(contour.rate(series.samples, "bidirectional", "download", 500)?.hi).toBe(12);
   const combined = contour.rate(series.samples, "bidirectional", "bidirectional", 1750)!;
   expect(combined).toMatchObject({ lo: 10, hi: 16 });
   expect(combined.path.match(/M/g)).toHaveLength(3);
@@ -37,14 +38,9 @@ test("the bidirectional contour sums only matching lanes and keeps gaps and reco
   expect(contour.rate(series.samples, "upload", "upload", 1750)).toBeNull();
 });
 
-test("idle probes and measured round trips draw no line over silence or timeouts", () => {
+test("the latency contour keeps timeouts open", () => {
   const contour = new Contour();
-  const probes = [idleBucket(0, 10, false), idleBucket(5000, 10, false)];
-  expect(contour.latency(probes, "idle")).toBeNull();
-  probes.push(idleBucket(6000, 10, false));
-  expect(contour.latency(probes, "idle")).toMatchObject({ lo: 10, hi: 10 });
-
-  const replies: typeof probes = [];
+  const replies: LatencyBucket[] = [];
   const buckets = new LatencyBuckets((bucket) => replies.push(bucket));
   buckets.reset(0, "latency", 1, 100);
   buckets.observe(0, 12, false);
@@ -54,21 +50,26 @@ test("idle probes and measured round trips draw no line over silence or timeouts
   buckets.observe(600, 25, false);
   buckets.observe(800, 14, false);
   buckets.closeThrough(1000);
-  const trace = contour.latency(replies, "latency")!;
+  const trace = contour.latency(replies)!;
   expect(trace).toMatchObject({ lo: 13, hi: 25 });
   expect(trace.path.match(/M/g)).toHaveLength(2);
 });
 
 test("a latency spike enters at the edge without moving the preceding curve at handoff", () => {
   const contour = new Contour();
-  const probes = Array.from({ length: 12 }, (_, i) => idleBucket(i * 1000, 10 + (i % 3), false));
+  const probes: LatencyBucket[] = [];
+  const buckets = new LatencyBuckets((bucket) => probes.push(bucket));
+  buckets.reset(0, "latency", 1, 100);
+  for (let i = 0; i < 12; i++) buckets.observe(i * 200, 10 + (i % 3), false);
+  buckets.closeThrough(2400);
   const path = () =>
     contour
-      .latency(probes, "idle")!
+      .latency(probes)!
       .path.match(/-?\d+(?:\.\d+)?/g)!
       .map(Number);
   const before = path();
-  probes.push(idleBucket(12000, 700, false));
+  buckets.observe(2400, 700, false);
+  buckets.closeThrough(2600);
   const after = path();
   expect(after.length).toBeGreaterThan(before.length);
   for (let i = 0; i < before.length - 2; i += 2) {

@@ -2,11 +2,11 @@ import type { App } from "../../app/app";
 import type { Stage } from "../../engine/run/schedule";
 import { reducedMotion } from "../../lib/motion";
 import { computed, effect, onCleanup, untrack, type Read } from "../../lib/signal";
-import { fmtLatencyRange, fmtRate } from "../../view/format";
+import { fmtLatencyRange, rateReading } from "../../view/format";
 import { STAGE } from "../../view/words";
 import { tip } from "../kit/tip";
 import type { ResultArc } from "./dial-model";
-import { BASELINE, COLUMN_MS, Contour, RETREAT } from "./horizon-model";
+import { COLUMN_MS, Contour, RETREAT } from "./horizon-model";
 import type { Live } from "./live";
 
 export function Horizon(props: {
@@ -26,22 +26,18 @@ export function Horizon(props: {
     if (!current || current === "latency" || live.lens()) return null;
     const last = live.stageSamples()[current]?.last;
     if (last == null) return null;
-    return (Math.floor(last / COLUMN_MS) + 1) * COLUMN_MS;
+    return (Math.floor(last / COLUMN_MS) + (app.run.running() ? 0 : 1)) * COLUMN_MS;
   });
   const ridge = computed(() => {
-    if (!props.visible()) return null;
+    if (!props.visible() || live.ready()) return null;
     const current = stage();
-    if (!current) {
-      if (app.run.phase() !== "idle") return null;
-      app.idle.version();
-      return trace.latency(app.idle.buckets, "idle");
-    }
+    if (!current) return null;
     if (current === "latency") {
       const focus = live.focus();
       if (live.lens() && live.lens() !== focus) return null;
-      if (!app.run.running()) return trace.latency(live.buckets(), current);
+      if (!app.run.running()) return trace.latency(live.buckets());
       latest();
-      return trace.latency(untrack(live.buckets), current);
+      return trace.latency(untrack(live.buckets));
     }
     const at = end();
     return at === null
@@ -50,21 +46,16 @@ export function Horizon(props: {
   });
   tip(() => {
     const data = ridge();
-    if (!data) return "";
     const current = stage();
-    const latency = !current || current === "latency";
-    const title = latency
-      ? "Recent latency"
-      : `${STAGE[result()?.direction ?? current].label} rate`;
-    const range = latency
-      ? fmtLatencyRange(data.lo, data.hi)
-      : `${fmtRate(data.lo, live.rateUnits())} to ${fmtRate(data.hi, live.rateUnits())}`;
-    const sample = latency
-      ? current
-        ? "median round trips"
-        : "round trips"
-      : `${COLUMN_MS} ms averages`;
-    return `${title} · ${range}\nBoth sides mirror ${sample}, newest at the outer edges. Peaks mark ${latency ? "longer delays" : "faster transfers"} relative to the average of up to ${BASELINE} preceding readings.`;
+    if (!data || !current) return "";
+    if (current === "latency")
+      return `Latency · ${fmtLatencyRange(data.lo, data.hi)}\nMedian round trips, newest at the edges`;
+    const units = live.rateUnits();
+    const lo = rateReading(data.lo, units);
+    const hi = rateReading(data.hi, units);
+    const from = lo.unit === hi.unit ? lo.figure : `${lo.figure} ${lo.unit}`;
+    const label = STAGE[result()?.direction ?? current].label;
+    return `${label} · ${from}–${hi.figure} ${hi.unit}\n${COLUMN_MS} ms averages, newest at the edges`;
   })(props.dial);
   const relief = document.createElement("canvas");
   const mirror = new DOMMatrix([-1, 0, 0, 1, 0, 0]);
@@ -88,20 +79,13 @@ export function Horizon(props: {
     const h = Math.round(height * dpr * 0.44);
     const ctx = relief.getContext("2d");
     if (!ctx) return;
-    if (relief.width !== w || relief.height !== h || !ink) {
+    if (relief.width !== w || relief.height !== h) {
       if (relief.width !== w) relief.width = w;
       if (relief.height !== h) relief.height = h;
-      const fade = ctx.createLinearGradient(0, 0, w, 0);
-      for (const offset of [0, 0.13, 0.35]) {
-        const color = offset === 0.13 ? "black" : "transparent";
-        fade.addColorStop(offset, color);
-        fade.addColorStop(1 - offset, color);
-      }
-      ctx.fillStyle = fade;
-      ctx.lineCap = "round";
       ink = undefined;
     }
     if (ink !== tone) {
+      ctx.lineCap = "round";
       ctx.strokeStyle = getComputedStyle(relief).color;
       ink = tone;
     }
@@ -119,10 +103,6 @@ export function Horizon(props: {
       ctx.globalAlpha = i < 0 ? 0.08 : i ? 0.7 * (1 - t) ** 1.4 + 0.045 : 0.96;
       ctx.stroke(path);
     }
-    ctx.resetTransform();
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = "destination-in";
-    ctx.fillRect(0, 0, w, h);
     ctx.restore();
   };
   effect(draw);
@@ -132,27 +112,35 @@ export function Horizon(props: {
   });
   theme.observe(document.documentElement, { attributeFilter: ["data-theme"] });
   onCleanup(() => theme.disconnect());
-  let prior: ReturnType<typeof ridge> = null;
   let motion: Animation | undefined;
-  let scale = 1;
+  let previous = 0;
   effect(() => {
     const data = ridge();
-    const last = prior;
-    prior = data;
     const now = document.timeline.currentTime;
-    const elapsed = Number(motion?.currentTime ?? Infinity);
+    if (!data || !app.run.running() || reducedMotion() || now === null) {
+      motion?.cancel();
+      motion = undefined;
+      return;
+    }
+    const { time, interval } = data;
+    const delta = time - previous;
+    previous = time;
+    if (
+      motion &&
+      delta === interval &&
+      motion.startTime !== null &&
+      motion.playState !== "finished"
+    ) {
+      motion.startTime = Number(motion.startTime) + interval;
+      return;
+    }
+    if (motion && delta === 0) return;
     motion?.cancel();
-    motion = undefined;
-    if (!data || !last || data.path === last.path || reducedMotion() || !app.run.running()) return;
-    const gap = data.time - last.time;
-    if (gap <= 0 || gap > 1.5 * data.interval) return;
-    const remaining = Math.max(0, 1 - elapsed / last.interval);
-    scale = Math.min(1 / RETREAT, 1 + (scale - 1) * remaining) / RETREAT;
     motion = relief.animate(
-      [{ transform: `scaleX(${scale})` }, { transform: "none" }],
-      data.interval,
+      [-2, -1, 0, 1].map((step) => ({ transform: `scaleX(${RETREAT ** step})` })),
+      { duration: 3 * interval, fill: "both" },
     );
-    if (now !== null) motion.startTime = now;
+    motion.startTime = Number(now) - interval;
   });
   onCleanup(() => motion?.cancel());
   return layer;

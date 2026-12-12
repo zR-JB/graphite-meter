@@ -64,11 +64,13 @@ export function Unfold(props: { when: () => boolean; children: () => Child }): N
     if (!open) remove();
   };
   const play = (items: HTMLElement[]) => {
-    const easing =
-      getComputedStyle(start.parentElement!).getPropertyValue("--ease-out").trim() || "ease-out";
+    const easing = open
+      ? getComputedStyle(start.parentElement!).getPropertyValue("--ease-out").trim() || "ease-out"
+      : "ease-in";
     const direction = open ? "normal" : "reverse";
-    content!.motion = items.map((row) =>
-      row.animate(frames(row), { duration: UNFOLD_MS, easing, fill: "both", direction }),
+    const keyframes = items.map(frames);
+    content!.motion = items.map((row, i) =>
+      row.animate(keyframes[i]!, { duration: UNFOLD_MS, easing, fill: "both", direction }),
     );
     if (content!.motion[0]) content!.motion[0].onfinish = settle;
     else settle();

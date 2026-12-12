@@ -8,6 +8,7 @@ import {
   phase,
   ready,
   run,
+  runButton,
 } from "./fleet";
 import { expect, settled, test, type Locator, type Page } from "./webview";
 
@@ -507,7 +508,7 @@ test("a graph's reading stays inside a narrow card wherever it reads", async (pa
   const first = await position();
   await page.press("ArrowRight");
   expect(await position()).toBeGreaterThan(first);
-  const guides = page.locator('.results .plot .cursor[visibility="visible"]');
+  const guides = page.locator('.results .plot .cursor:not([visibility="hidden"])');
   await expect(guides).toHaveCount(3);
   const [down, up] = await guides.all((nodes: Element[]) =>
     nodes.map((line) => Number(line.getAttribute("x1"))),
@@ -657,6 +658,57 @@ test("the diagnostic report copies on a page without the Clipboard API, and says
   await page.evaluate(() => ((window as any).copying.refuse = true));
   await copy.click();
   await expect.poll(shown).toBe("Could not copy");
+});
+
+test("starting over from the logo clears the live dial and plots even after idle probes resume", async (page) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await open(page, home.http, {
+    config: { duration: { ...baseConfig.duration, downloadMs: 10_000 } },
+  });
+  await ready(page);
+  await runButton(page, "Start test").click();
+  await expect(phase(page, "download")).toHaveCount(1, { timeout: 10_000 });
+  await expect(page.locator(".horizon canvas")).toBeVisible();
+  await expect
+    .poll(() =>
+      page
+        .locator(".results .reply-median")
+        .all((lines: Element[]) =>
+          lines.some(
+            (line) =>
+              line.checkVisibility({ visibilityProperty: true }) &&
+              line.getBoundingClientRect().width > 0,
+          ),
+        ),
+    )
+    .toBe(true);
+
+  await page.getByRole("button", { name: /start over$/ }).click();
+  await page
+    .getByRole("alertdialog", { name: "Stop the running test?" })
+    .getByRole("button", { name: "Stop test", exact: true })
+    .click();
+  await expect(phase(page, "idle")).toHaveCount(1);
+  await page.evaluate(settled);
+  await expect(runButton(page, "Start test")).toBeVisible();
+  await expect(page.locator(".plan-ring")).toBeVisible();
+  await expect(page.locator(".record[inert], .latency-panel[inert]")).toHaveCount(2);
+  expect(await page.evaluate(() => !!document.activeElement?.closest("[inert]"))).toBe(false);
+  const painted = () =>
+    page
+      .locator(
+        ".record, .record *, .latency-panel, .latency-panel *, .live, .gauge-ticks, .result-layer, .dial-choices, .chip-bar, .phase-toast, .horizon canvas",
+      )
+      .all((nodes: Element[]) =>
+        nodes
+          .filter((node) =>
+            node.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
+          )
+          .map((node) => node.getAttribute("class") ?? node.tagName),
+      );
+  expect(await painted()).toEqual([]);
+  await expect(page.locator(".pulse .spoken")).toContainText(/of \d+ probes/);
+  expect(await painted()).toEqual([]);
 });
 
 test("Start stays below the estimate and clear of hidden plots across layouts and latency changes", async (page) => {

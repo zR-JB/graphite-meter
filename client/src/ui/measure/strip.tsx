@@ -83,7 +83,7 @@ const STEP: Partial<Record<string, number>> = {
 };
 
 const shown = (mark: SVGElement, visible: boolean) =>
-  setAttr(mark, "visibility", visible ? "visible" : "hidden");
+  setAttr(mark, "visibility", visible ? "inherit" : "hidden");
 const fixed = (value: number) => (Math.round(value * 100) / 100).toString();
 
 export function StageGraph(props: StripProps): HTMLElement {
