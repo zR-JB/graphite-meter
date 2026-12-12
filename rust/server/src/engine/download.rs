@@ -11,10 +11,9 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// The block is this large, as is the largest chunk a source hands out.
 pub const BLOCK_BYTES: usize = 256 << 10;
-/// Backing file tiles `BLOCK_BYTES` to this extent so plain HTTP/1.1 `sendfile` moves up to 2 MiB
-/// per syscall from a single x86_64 PMD large page-cache folio while keeping `file` RAM slim.
+/// Tile the block so a typical bulk refill fits in one `sendfile` without a larger page cache.
 #[cfg(target_os = "linux")]
-const SENDFILE_BYTES: usize = 2 << 20;
+const SENDFILE_BYTES: usize = 1 << 20;
 
 /// Read-only backing copy of the download block for zero-copy `sendfile` on plain TCP sockets.
 #[cfg(target_os = "linux")]
