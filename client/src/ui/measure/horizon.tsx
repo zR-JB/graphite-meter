@@ -69,13 +69,15 @@ export function Horizon(props: {
   const relief = document.createElement("canvas");
   const mirror = new DOMMatrix([-1, 0, 0, 1, 0, 0]);
   const layer = (
-    <div class="horizon" aria-hidden="true" data-tone={() => stage() ?? "latency"}>
+    <div class="horizon" aria-hidden="true">
       {relief}
     </div>
-  );
+  ) as HTMLElement;
   const shape = computed(() => ridge()?.path);
   let ink: Stage | undefined;
   const draw = () => {
+    const tone = stage() ?? "latency";
+    if (layer.dataset.tone !== tone) layer.dataset.tone = tone;
     const source = shape();
     if (relief.hidden !== !source) relief.hidden = !source;
     if (!source) return;
@@ -86,7 +88,6 @@ export function Horizon(props: {
     const h = Math.round(height * dpr * 0.44);
     const ctx = relief.getContext("2d");
     if (!ctx) return;
-    const tone = stage() ?? "latency";
     if (relief.width !== w || relief.height !== h || !ink) {
       if (relief.width !== w) relief.width = w;
       if (relief.height !== h) relief.height = h;
@@ -106,8 +107,9 @@ export function Horizon(props: {
     }
     ctx.clearRect(0, 0, w, h);
     ctx.save();
-    const path = new Path2D(source);
-    path.addPath(path, mirror);
+    const side = new Path2D(source);
+    const path = new Path2D(side);
+    path.addPath(side, mirror);
     for (let i = -1; i < 10; i++) {
       const t = Math.max(i, 0) / 9;
       const y = 58 + 61 * t + 34 * t * t;

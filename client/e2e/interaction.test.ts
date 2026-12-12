@@ -248,6 +248,15 @@ test.chrome(
     await expect(chips).toHaveCount(3);
     await page.press("Escape");
     await expect(chips).toHaveCount(0);
+    await page.locator('.dial-choices [data-tone="download"]').click();
+    const term = page.locator('.results .card[data-tone="download"] [data-tip][tabindex="0"]');
+    await expect(term).toBeVisible();
+    await term.evaluate((node: HTMLElement) => node.focus());
+    await page.press("Home");
+    await page.press("ArrowLeft");
+    await expect(
+      page.locator('.results .card[data-tone="download"] [data-tip]:focus'),
+    ).toBeVisible();
     const readout = page.locator(".graph .readout.shown");
     const stage = page.locator(".measurement-stage");
     await expect
@@ -529,8 +538,10 @@ test("a graph's reading stays inside a narrow card wherever it reads", async (pa
       .toBe(true);
   }
   const twoWay = page.locator('.chip[data-tone="bidirectional"]');
-  await twoWay.click();
+  await twoWay.evaluate((node: HTMLElement) => node.focus());
+  await page.press(" ");
   await expect(twoWay).toHaveCount(0);
+  await expect(page.locator('.chip[data-tone="upload"]:focus')).toHaveCount(1);
   await expect(graph).toBeVisible();
   const settings = await openSettings(page);
   await settings

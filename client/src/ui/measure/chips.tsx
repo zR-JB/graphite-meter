@@ -4,7 +4,7 @@ import type { Shell } from "../shell/api";
 import { planned, type Stage } from "../../engine/run/schedule";
 import { For, Show } from "../../lib/dom";
 import { handoff, reducedMotion } from "../../lib/motion";
-import { computed, effect, untrack, type Read } from "../../lib/signal";
+import { computed, effect, onCleanup, untrack, type Read } from "../../lib/signal";
 import {
   compactTime,
   fmtDuration,
@@ -275,7 +275,7 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
   });
   effect(() => lead.classList.toggle("is-live", look() === "warmup"));
 
-  return (
+  const button = (
     <button
       type="button"
       class={() => `chip chip--${look()}${stopped() ? " stopped" : ""}`}
@@ -343,7 +343,14 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
       </span>
       {bar}
     </button>
-  );
+  ) as HTMLButtonElement;
+  if (stage === "bidirectional") {
+    onCleanup(() => {
+      if (button === document.activeElement)
+        (button.previousElementSibling as HTMLElement | null)?.focus({ preventScroll: true });
+    });
+  }
+  return button;
 }
 
 /** Start, Stop or Cancel; a blocked start stays focusable and says why in its description, its tip and the dial's note. */

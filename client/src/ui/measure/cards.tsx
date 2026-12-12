@@ -139,6 +139,7 @@ function Card(props: {
   const strip = props.strip ?? (() => null);
   const element = (
     <article
+      ref={tipGroup}
       class={() => `card reading ${status()}${strip() ? " with-strip" : ""}`}
       data-tone={stage}
       data-flip={`card-${stage}`}
@@ -228,7 +229,7 @@ function Summary(props: {
 }): Node {
   return (
     <div class="result-summary">
-      <div class="result-cards" ref={tipGroup}>
+      <div class="result-cards">
         <For each={props.stages} by={(stage) => stage}>
           {(stage) => props.card(stage())}
         </For>
