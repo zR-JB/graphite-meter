@@ -488,7 +488,7 @@ impl PacedSendSock {
     pub const MIN_PACE: Duration = Duration::from_millis(8);
     pub const MAX_PACE: Duration = Duration::from_millis(80);
     const MIN_ENTER_BURST: u64 = 256 << 10;
-    const RAW_NOTSENT_MIN: u64 = 1280 << 10;
+    const MAX_RESERVE: u64 = 1280 << 10;
     const RAW_NOTSENT_MAX: u64 = 1792 << 10;
     const RAW_MIN_REFILL: u64 = 64 << 10;
     const RAW_MAX_REFILL: u64 = 1 << 20;
@@ -521,8 +521,14 @@ impl PacedSendSock {
         matches!(self.sock, Some(SockState::Raw(_)))
     }
 
-    fn raw_target_notsent(snd_cwnd: u32) -> u64 {
-        (u64::from(snd_cwnd) * 1448).clamp(Self::RAW_NOTSENT_MIN, Self::RAW_NOTSENT_MAX)
+    fn raw_target_notsent(info: &TcpPathInfo) -> u64 {
+        // Keep two refill intervals in reserve, or the full allowance until delivery is known.
+        let reserve = match info.delivery_bytes_per_sec {
+            0 => Self::MAX_RESERVE,
+            rate => (u128::from(rate) * 2 * Self::MAX_PACE.as_millis() / 1000)
+                .clamp(384 << 10, u128::from(Self::MAX_RESERVE)) as u64,
+        };
+        (u64::from(info.snd_cwnd) * 1448).clamp(reserve, Self::RAW_NOTSENT_MAX)
     }
 
     /// Performs one `sendfile` attempt and decides whether to continue, wait on `epoll`, or sleep in `Raw` mode.
@@ -544,7 +550,7 @@ impl PacedSendSock {
                     self.reattach()?;
                     return Ok(SendOutcome::Writable);
                 };
-                let target_notsent = Self::raw_target_notsent(info.snd_cwnd);
+                let target_notsent = Self::raw_target_notsent(&info);
                 let cur = u64::from(info.notsent_bytes);
                 if self.raw_burst == 0 {
                     self.queued_at_wake = cur;
@@ -664,7 +670,7 @@ impl PacedSendSock {
         if self.queued_at_wake == 0 {
             return (self.pace * 2 / 3).max(Self::MIN_PACE);
         }
-        let goal = (target / 2).max(self.raw_refill_floor);
+        let goal = self.raw_refill_floor.clamp(target / 2, target - target / 4);
         let next_us = (self.pace.as_micros() * u128::from(goal) / u128::from(drained))
             .clamp(Self::MIN_PACE.as_micros(), Self::MAX_PACE.as_micros());
         let smoothed_us = (self.pace.as_micros() + next_us) / 2;
