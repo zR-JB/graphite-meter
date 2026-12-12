@@ -38,13 +38,13 @@ const CANVAS: Tone = tone((0xffffff, 231, 15), (0x050505, 232, 0));
 const PLATE_OFF: Tone = tone((0xd6d8da, 252, 7), (0x2b2c2e, 236, 8));
 const BORDER: Tone = tone((0xc3c5c7, 250, 15), (0x414245, 238, 8));
 const STAGES: [Tone; Stage::ALL.len()] = [
-    tone((0x236878, 24, 6), (0x6bf4fb, 87, 14)),
+    tone((0x355f5e, 23, 6), (0xaedbd7, 152, 14)),
     tone((0x2a257d, 18, 4), (0x6ea2fd, 75, 12)),
     tone((0x84571f, 94, 3), (0xfbcf6e, 221, 11)),
     tone((0x661a35, 53, 5), (0xe68ea6, 175, 13)),
 ];
 const TRACES: [Tone; Stage::ALL.len()] = [
-    tone((0x088ba4, 31, 6), (0x0bf5fe, 51, 14)),
+    tone((0x3b7e7d, 30, 6), (0x9dd6d1, 116, 14)),
     tone((0x341ba8, 55, 4), (0x4d8dfe, 69, 12)),
     tone((0xb47206, 130, 3), (0xfec63e, 221, 11)),
     tone((0x85053f, 89, 5), (0xe17594, 174, 13)),

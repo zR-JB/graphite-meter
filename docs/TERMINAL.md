@@ -99,9 +99,9 @@ Durations take units such as `800ms`, `4s` or `1m30s`. Boolean flags accept `tru
 
 ## Console
 
-Before a test, the dial estimates the total time. At 80 columns and wider, the console also shows connection
-details when space allows. During the test, the stage switches show progress and the dial follows the active
-stage. Afterward, use ← and → to cycle through the transfer results.
+Press **Enter** or click **Start test** below the time estimate. At 80 columns and wider, the console also
+shows connection details when space allows. During a test, the switches show progress and the dial follows
+the active stage. Afterward, use ← and → to cycle through the transfer results.
 
 Press **s** for Settings. Select **Bidirectional** under **Stages** to measure both directions at once.
 Turning it off removes the fourth switch from the console. Press **d** for Details, including paths, rates

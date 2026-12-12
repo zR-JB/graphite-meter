@@ -145,14 +145,14 @@ impl Ring {
     }
 }
 
-/// `ring` keeps the area's geometry between frames.
+/// A planned dial returns the space between the ends of the arc for the run key.
 pub fn draw(
     canvas: &mut Canvas,
     area: Rect,
     palette: &Palette,
     dial: &Dial,
     ring: &RefCell<Option<Ring>>,
-) {
+) -> Option<Rect> {
     let mut kept = ring.borrow_mut();
     let ring = Ring::for_area(area, &mut kept);
     let (cx, cy, radius, band) = (ring.cx, ring.cy, ring.radius, ring.band);
@@ -210,6 +210,22 @@ pub fn draw(
         }
     }
     canvas.dots(&dots);
+    let middle = area.y + (cy / CELL.1) as u16;
+    if matches!(dial.track, Track::Plan(_)) {
+        const WIDTH: u16 = 17;
+        stack(
+            canvas,
+            Rect::new(area.x, middle - 4, area.width, 7),
+            palette,
+            dial,
+        );
+        return Some(Rect::new(
+            area.x + (area.width - WIDTH) / 2,
+            (middle + 4).min(area.bottom() - 3),
+            WIDTH,
+            3,
+        ));
+    }
     let point = |fraction, reach| ring.point(fraction, reach);
     // The labels sit beyond the ticks, the half's over the crown and the others beside their ticks.
     for (index, tick) in dial.ticks.iter().enumerate() {
@@ -233,7 +249,6 @@ pub fn draw(
             &text,
         );
     }
-    let middle = area.y + (cy / CELL.1) as u16;
     stack(
         canvas,
         Rect::new(area.x, middle.saturating_sub(3), area.width, 7),
@@ -247,6 +262,7 @@ pub fn draw(
         area.width,
         &dial.note,
     );
+    None
 }
 
 pub fn readout(canvas: &mut Canvas, area: Rect, palette: &Palette, dial: &Dial) {

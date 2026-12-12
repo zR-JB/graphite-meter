@@ -419,7 +419,12 @@ export function ResultSummary(props: {
 const RUNNING_STATES = new Set<StageState>(["warmup", "running", "recovering"]);
 
 /** The live console's cards: settled stages from the results, the running one on the frame clock, the rest waiting. */
-export function ResultCards(props: { app: App; live: Live; away: Read<boolean> }): Node {
+export function ResultCards(props: {
+  app: App;
+  live: Live;
+  stages: () => readonly Stage[];
+  away: Read<boolean>;
+}): Node {
   const { app, live } = props;
   const { run } = app;
   const units = live.rateUnits;
@@ -658,5 +663,5 @@ export function ResultCards(props: { app: App; live: Live; away: Read<boolean> }
     untrack(() => announce(resultSentence(cards)));
   });
 
-  return <Summary stages={live.stages} card={card} />;
+  return <Summary stages={props.stages} card={card} />;
 }

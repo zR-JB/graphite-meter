@@ -24,7 +24,7 @@ use graphite_meter_client::{
     status,
     style::Palette,
     text::{self, Line, Profile},
-    tui::{App, Effect, chrome::Progress},
+    tui::{App, Effect, Target, chrome::Progress},
 };
 use graphite_meter_proto::{
     catalog::{ServerEntry, ServerId},
@@ -849,7 +849,8 @@ fn the_ready_console_shows_the_checked_path_until_the_next_check() {
         now,
     );
     for (width, height) in [(60, 16), (80, 24), (96, 30), (120, 40)] {
-        let view = rows_at(&mut app, now, Rect::new(0, 0, width, height)).join("\n");
+        let rows = rows_at(&mut app, now, Rect::new(0, 0, width, height));
+        let view = rows.join("\n");
         assert!(!view.split_whitespace().any(|field| field == "–"), "{view}");
         assert!(
             view.contains("Start test") && view.contains("settings"),
@@ -857,10 +858,25 @@ fn the_ready_console_shows_the_checked_path_until_the_next_check() {
         );
         if width >= 80 {
             assert!(view.contains("HTTP/2") && view.contains("0.4 ms"), "{view}");
+            let y = rows.iter().position(|row| row.contains('▶')).unwrap();
+            let ring = rows
+                .iter()
+                .flat_map(|row| row.chars().enumerate())
+                .filter_map(|(x, ch)| matches!(ch, '\u{2801}'..='\u{28ff}').then_some(x as u16));
+            let center = (ring.clone().min().unwrap() + ring.max().unwrap()) / 2;
+            app.input(pointer(MouseEventKind::Moved, (center, y as u16)), now);
+            assert_eq!(app.hovered(), Some(Target::Key), "{view}");
         }
     }
     app.event(&Event::Checking(Kind::Check), now);
-    assert!(!shows(&mut app, now, "0.4 ms"));
+    let checking = rows_at(&mut app, now, Rect::new(0, 0, 96, 30)).join("\n");
+    assert!(!checking.contains("0.4 ms"));
+    assert!(
+        checking.contains("250 ms") && checking.contains("Reply-driven"),
+        "{checking}"
+    );
+    press(&mut app, KeyCode::Enter, now);
+    assert_eq!(app.hovered(), None);
 }
 
 #[test]

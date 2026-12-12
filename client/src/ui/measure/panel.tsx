@@ -1,7 +1,8 @@
 // The console body; width classes come from its measured box, as a size container would restyle every frame.
 import type { App } from "../../app/app";
 import { For, Show } from "../../lib/dom";
-import { computed, effect } from "../../lib/signal";
+import { animate } from "../../lib/frame";
+import { computed, effect, onCleanup, signal } from "../../lib/signal";
 import { fmtCounted, fmtLatency, MISSING } from "../../view/format";
 import { prepareFlip } from "../flip";
 import { Icon } from "../kit/icon";
@@ -33,7 +34,6 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
   const { app } = props;
   const live = liveOf(app);
   const { run } = app;
-  // Under History or a missing page the workspace skips rendering, and its painters wait for its return.
   const away = computed(() => {
     const route = props.shell.route();
     return route.kind !== "app" || route.workspace.kind !== "measurement";
@@ -65,31 +65,49 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
     const play = prepareFlip(["dial", "run", "plan", "connection", "lanes", "record"]);
     if (play) queueMicrotask(play);
   });
+
+  // Prepare one plot per frame after first paint. An immediate Start bypasses the queue.
+  const prepared = signal(-2);
+  onCleanup(
+    animate(() => {
+      const count = prepared.peek() + 1;
+      const more = ready.peek() && count <= live.stages.peek().length;
+      prepared.set(more ? count : Infinity);
+      return more;
+    }),
+  );
+  const stages = () => (ready() ? live.stages().slice(0, prepared()) : live.stages());
+  const resting = computed(() => ready() || away());
+
+  const key = RunButton({ app, shell: props.shell, ready });
   section.append(
     <div class={() => (ready() ? "instrument ready" : "instrument")}>
-      <Dial wide={wide} app={app} live={live} away={away} lens={<Lens app={app} live={live} />} />
+      <Dial
+        action={key}
+        wide={wide}
+        app={app}
+        live={live}
+        away={away}
+        lens={<Lens app={app} live={live} />}
+      />
       <div class="station">
-        <RunButton app={app} shell={props.shell} />
+        {key}
         <StageTrack wide={wide} app={app} live={live} away={away} />
       </div>
-      <Show
-        when={ready}
-        fallback={() => (
-          <>
-            <div class="record results" data-flip="record">
-              <ResultCards app={app} live={live} away={away} />
-            </div>
-            <Show when={live.latencyEnabled}>
-              {() => (
-                <div class="latency-panel" data-flip="lanes">
-                  <LatencyProfile wide={wide} app={app} live={live} away={away} />
-                </div>
-              )}
-            </Show>
-          </>
+      <Show when={ready}>{() => <Connection app={app} live={live} />}</Show>
+      <Show when={() => !ready() || prepared() > 0}>
+        {() => (
+          <div class="record results" inert={ready} data-flip="record">
+            <ResultCards stages={stages} app={app} live={live} away={resting} />
+          </div>
         )}
-      >
-        {() => <Connection app={app} live={live} />}
+      </Show>
+      <Show when={() => live.latencyEnabled() && (!ready() || prepared() === Infinity)}>
+        {() => (
+          <div class="latency-panel" inert={ready} data-flip="lanes">
+            <LatencyProfile wide={wide} app={app} live={live} away={resting} />
+          </div>
+        )}
       </Show>
     </div>,
   );
@@ -111,12 +129,7 @@ function Connection({ app, live }: { app: App; live: Live }): Node {
   const status = computed(() => READINESS[servers.selectionState()]);
   const compare = computed(() => targets().length > 1 && live.latencyEnabled());
   return (
-    <section
-      data-flip="connection"
-      class="connection reading"
-      data-tone="latency"
-      aria-label="Connection"
-    >
+    <section data-flip="connection" class="connection" data-tone="latency" aria-label="Connection">
       <header>
         <Icon name="server" tone />
         <h3 ref={clip()}>{title}</h3>

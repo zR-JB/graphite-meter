@@ -92,7 +92,7 @@ export function StageTrack(props: {
         popover={() => (folded() ? "auto" : undefined)}
         aria-label={title}
       >
-        <Show when={folded}>{() => <h3>{NEXT_RUN.label}</h3>}</Show>
+        <Show when={() => folded() || live.ready()}>{() => <h3>{title}</h3>}</Show>
         <div class="chips">
           <For each={stages} by={(stage) => stage}>
             {(stage) => <Chip app={app} live={live} away={props.away} stage={stage()} />}
@@ -347,44 +347,44 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
 }
 
 /** Start, Stop or Cancel; a blocked start stays focusable and says why in its description, its tip and the dial's note. */
-export function RunButton(props: { app: App; shell: Shell }): Node {
+export function RunButton(props: { app: App; shell: Shell; ready: Read<boolean> }): HTMLElement {
   const { app } = props;
   const { run, servers } = app;
   const busy = computed(() => run.running() || run.preparing());
   const idle = computed(() => !busy());
-  const blocker = computed(() => (idle() && !servers.loading() ? app.blocker() : ""));
+  const blocker = computed(() =>
+    !idle() ? "" : servers.loading() ? "Loading test servers…" : app.blocker(),
+  );
   const eta = computed(() => fmtDuration(app.plannedMs(), 0));
   return (
-    <>
-      <button
-        type="button"
-        data-flip="run"
-        class={() => `run-button${busy() ? " running" : ""}${run.preparing() ? " pending" : ""}`}
-        aria-disabled={() => (blocker() ? "true" : "false")}
-        aria-describedby={() => (idle() ? "run-duration" : undefined)}
-        ref={tip(blocker)}
-        onclick={() => props.shell.toggleRun()}
-      >
-        <span class="run-button-content">
-          {() => busy() && <span class="stop-sq" aria-hidden="true" />}
-          {props.shell.runWord}
-        </span>
-        {() =>
-          idle() &&
-          run.phase() !== "idle" && (
-            <span class="duration" aria-hidden="true">
-              ~{() => compactTime(eta())}
-            </span>
-          )
-        }
-      </button>
+    <button
+      type="button"
+      data-flip={() => (props.ready() ? undefined : "run")}
+      class={() => `run-button${busy() ? " running" : ""}${run.preparing() ? " pending" : ""}`}
+      aria-disabled={() => (blocker() ? "true" : "false")}
+      aria-describedby={() => (idle() ? "run-duration" : undefined)}
+      ref={tip(blocker)}
+      onclick={() => props.shell.toggleRun()}
+    >
+      <span class="run-button-content">
+        {() => (busy() ? <span class="stop-sq" aria-hidden="true" /> : <Icon name="play" />)}
+        {props.shell.runWord}
+      </span>
+      {() =>
+        idle() &&
+        run.phase() !== "idle" && (
+          <span class="duration" aria-hidden="true">
+            ~{() => compactTime(eta())}
+          </span>
+        )
+      }
       {() =>
         idle() && (
-          <span id="run-duration" class="sr-only">
+          <span id="run-duration" hidden>
             {() => (blocker() ? `${PHASE.blocked}: ${blocker()}` : `Estimated duration ${eta()}`)}
           </span>
         )
       }
-    </>
-  );
+    </button>
+  ) as HTMLElement;
 }

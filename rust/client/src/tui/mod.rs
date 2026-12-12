@@ -760,6 +760,7 @@ impl App {
         }
         (self.recheck, self.asked) = (None, Some(self.config.key()));
         (self.overlay, self.stopping) = (Overlay::None, false);
+        self.hover = None;
         self.view.starting = true;
         Effect::command(Command::Run(self.config.clone()))
     }

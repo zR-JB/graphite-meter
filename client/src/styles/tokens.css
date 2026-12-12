@@ -219,9 +219,9 @@
     --brand-strong: light-dark(oklch(0.22 0 0), oklch(0.97 0 0));
     --brand-soft: color-mix(in oklab, var(--brand) 12%, transparent);
 
-    /* Cyan, blue, amber and rose identify the same stages everywhere. */
+    /* Teal, blue, amber and rose identify the same stages everywhere. */
     --phase-warmup: light-dark(oklch(0.52 0.012 258), oklch(0.66 0.012 258));
-    --phase-latency: light-dark(oklch(0.588 0.103 216), oklch(0.881 0.149 200));
+    --phase-latency: light-dark(oklch(0.55 0.068 194), oklch(0.835 0.058 190));
     --phase-download: light-dark(oklch(0.375 0.204 278), oklch(0.657 0.181 261));
     --phase-upload: light-dark(oklch(0.608 0.131 69), oklch(0.855 0.157 85));
     --phase-bidirectional: light-dark(oklch(0.4 0.158 3), oklch(0.694 0.137 3));

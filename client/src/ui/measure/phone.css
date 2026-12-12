@@ -1,10 +1,12 @@
 @layer components {
+  :is(.compact, .wide.short) {
+    --switch-h: 52px;
+  }
   .compact .instrument {
     --spacing: clamp(8px, 4svh - 18px, 20px);
     height: 100%;
     min-height: min-content;
     gap: var(--spacing);
-    --switch-h: 52px;
     --plot-h: clamp(96px, 32svh - 128px, 204px);
     grid-template-areas: "dial" "plan" "record" "latency" "key";
     grid-template-rows: minmax(min-content, 1fr) repeat(4, auto);
@@ -97,7 +99,7 @@
       }
     }
   }
-  .compact .stage-track {
+  :is(.compact, .short .ready) .stage-track {
     &.popover {
       width: min(520px, calc(100vw - var(--space-4)));
       padding: var(--space-2);
@@ -108,11 +110,7 @@
         padding: var(--space-1) var(--space-1) var(--space-3);
       }
     }
-    & .chips {
-      gap: var(--space-1);
-    }
     & .chip {
-      --check: 14px;
       height: var(--switch-h);
       padding-inline: var(--space-1);
       align-content: center;
@@ -122,9 +120,7 @@
       position: relative;
       display: grid;
       grid-template-rows: 18px 22px;
-      grid-auto-flow: column;
-      justify-content: center;
-      column-gap: var(--space-1);
+      justify-items: center;
       row-gap: 0;
     }
     & .chip-label {
@@ -167,10 +163,6 @@
         font-variant-numeric: tabular-nums;
       }
     }
-    & .check {
-      grid-column: 2;
-      grid-row: 1;
-    }
     & .tone-icon {
       display: none;
     }
@@ -178,6 +170,9 @@
   .compact .instrument:has(.run-button.running) .stage-track {
     & .chips {
       gap: var(--space-2);
+    }
+    & .check {
+      display: none;
     }
     & .chip {
       border-radius: 0;
@@ -189,9 +184,6 @@
       &.chip--warmup .chip-tag {
         color: var(--tone-ink);
       }
-    }
-    & .check {
-      display: none;
     }
     & .chip[aria-disabled="false"] .chip-label {
       text-decoration: underline var(--text-soft);
@@ -206,15 +198,51 @@
       opacity: 0.4;
     }
   }
-  .compact .instrument.ready {
-    grid-template-areas: "dial" "latency" "plan" "key";
-    grid-template-rows: minmax(min-content, 1fr) repeat(3, auto);
+  :is(.compact, .wide.tablet) .instrument.ready {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "dial" "key" "note" "plan" "latency";
+    grid-template-rows: clamp(180px, 82svh - 292px, min(80vw, 378px)) repeat(4, auto);
+    max-width: 624px;
+    gap: 0;
+    & .stage-track,
     & .connection {
-      --row: clamp(32px, 6svh - 8px, var(--hit));
-      min-height: calc(4 * var(--row) + var(--space-4));
-      & dd {
-        font-size: var(--type-sm);
+      margin-top: clamp(var(--space-4), 5svh - 18px, 28px);
+    }
+    & .connection {
+      --row: clamp(32px, 5.2svh, var(--hit));
+      min-height: calc(4 * var(--row));
+    }
+  }
+  :is(.compact, .wide.tablet, .wide.short) .instrument.ready,
+  .compact .stage-track.popover {
+    & .chips {
+      gap: var(--space-2);
+    }
+    & .check {
+      display: none;
+    }
+    & .chip {
+      border-radius: var(--r-well);
+      &::before {
+        content: "";
+        position: absolute;
+        inset: 0 1px auto;
+        height: 2px;
+        border-radius: var(--r-well) var(--r-well) 0 0;
+        background: var(--tone);
+        transition: scale var(--dur-stage) var(--ease-out);
       }
+      &[aria-checked="false"] {
+        background: none;
+        box-shadow: inset 0 0 0 var(--hairline) var(--border);
+        &::before {
+          scale: 0 1;
+        }
+      }
+    }
+    & .chip-tag.time {
+      font: var(--role-label);
+      font-variant-numeric: tabular-nums;
     }
   }
   .compact .dial {
@@ -267,7 +295,7 @@
       }
     }
   }
-  .wide.short {
+  .wide.short .instrument:not(.ready) {
     & .chips {
       gap: var(--space-2);
       &:has(> :nth-child(4)) {
@@ -300,19 +328,11 @@
     }
   }
   @media (max-height: 720px) {
-    .compact .instrument {
+    .compact .instrument:not(.ready) {
       grid-template-areas: "dial" "plan" "key" "record" "latency";
-      &.ready {
-        grid-template-areas: "dial" "latency" "plan" "key";
-      }
       &:has(.plan-trigger) {
         grid-template-areas: "dial" "key" "record" "latency";
       }
-    }
-  }
-  @media (max-height: 640px) {
-    .compact .instrument.ready {
-      grid-template-areas: "dial" "plan" "key" "latency";
     }
   }
   .wide.short .record .card:is(.active, .recovering) {
@@ -323,8 +343,17 @@
     grid-template-areas: "dial station" "record record" "latency latency";
     grid-template-rows: max(186px, 100svh - var(--topbar-h) - 72px) auto auto;
     &.ready {
-      grid-template-areas: "dial station" "latency latency";
+      grid-template-areas: "dial plan" "dial latency" "key latency" "note latency";
+      grid-template-rows: 1fr 1.5fr 32px auto;
+      height: 100%;
+      min-height: 256px;
+      row-gap: 0;
+      & .stage-track {
+        align-self: end;
+      }
       & .connection {
+        align-self: start;
+        margin-top: var(--space-4);
         --row: 32px;
       }
     }
@@ -362,14 +391,6 @@
     }
     & .reading {
       padding-inline: var(--space-3);
-    }
-    &.ready {
-      grid-template-areas: "dial latency" "key key" "plan plan";
-      grid-template-columns: minmax(222px, 46%) minmax(0, 1fr);
-      grid-template-rows: clamp(270px, 40svh, 430px) 48px auto;
-      & .run-button {
-        max-width: 320px;
-      }
     }
     &:not(.ready, :has(.latency-panel)) {
       grid-template-areas: "dial dial" "key key" "plan plan" "record record";

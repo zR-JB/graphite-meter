@@ -284,6 +284,12 @@ test.chrome(
     await expect(tip(page)).toContainText("Stability");
     await tap(page, stability);
     await expect(tip(page)).toHaveCount(0);
+
+    await page.getByRole("button", { name: /start over$/ }).click();
+    await expect(page.locator(".connection")).toBeVisible();
+    await page.getByRole("button", { name: "Start test", exact: true }).click();
+    await expect(page.locator(".latency-comparison")).toBeVisible();
+    await expect(page.locator(".latency-comparison")).toHaveAttribute("aria-expanded", "false");
   },
 );
 
@@ -642,13 +648,43 @@ test("the diagnostic report copies on a page without the Clipboard API, and says
   await expect.poll(shown).toBe("Could not copy");
 });
 
-test("changing loaded latency in Settings keeps the ready instrument in place", async (page) => {
-  await page.setViewportSize({ width: 1600, height: 900 });
+test("Start stays below the estimate and clear of hidden plots across layouts and latency changes", async (page) => {
   await open(page, home.http);
   await ready(page);
   const paths = page.locator(".connection dl > div");
   await expect(paths).toHaveCount(3);
-  await expect(page.locator(".result-cards")).toHaveCount(0);
+  await expect(page.locator(".record, .latency-panel")).toHaveCount(2);
+  const start = page.getByRole("button", { name: "Start test", exact: true });
+  for (const [width, height] of [
+    [320, 568],
+    [667, 375],
+    [768, 1024],
+    [1600, 900],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect
+      .poll(() =>
+        start.evaluate((key: HTMLElement) => {
+          const r = key.getBoundingClientRect();
+          const estimate = document
+            .querySelector(".gauge-face .terminal-number")!
+            .getBoundingClientRect();
+          const x = r.x + r.width / 2;
+          return (
+            r.top >= estimate.bottom &&
+            r.bottom <= innerHeight &&
+            document.querySelector(".connection")!.getBoundingClientRect().bottom <= innerHeight &&
+            Math.abs(x - (estimate.x + estimate.width / 2)) <= 1 &&
+            key.contains(document.elementFromPoint(x, r.y + r.height / 2)) &&
+            [...document.querySelectorAll(".record, .latency-panel")].every(
+              (el) =>
+                !el.checkVisibility({ visibilityProperty: true }) && el.closest("[inert]") !== null,
+            )
+          );
+        }),
+      )
+      .toBe(true);
+  }
   await page.getByRole("switch", { name: /^Latency stage/ }).click();
   await expect(paths).toHaveCount(1);
   const settings = await openSettings(page);

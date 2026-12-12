@@ -38,7 +38,8 @@ function boxes(only?: readonly string[]): Map<string, { el: HTMLElement; box: DO
   const found = new Map<string, { el: HTMLElement; box: DOMRect }>();
   for (const el of document.querySelectorAll<HTMLElement>("[data-flip]")) {
     const key = el.dataset.flip!;
-    if (only && !only.includes(key)) continue;
+    if ((only && !only.includes(key)) || !el.checkVisibility({ visibilityProperty: true }))
+      continue;
     const box = el.getBoundingClientRect();
     if (box.width > 0 || box.height > 0) found.set(key, { el, box });
   }

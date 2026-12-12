@@ -183,18 +183,29 @@ impl App {
         let panel = centered(width, top, face);
         let mut x = panel.x;
         let mut bottom = panel.bottom();
+        let reading = self.dial();
+        let keys = if !wide {
+            28
+        } else if ready {
+            ((width - dial::SMALLEST.0 - 4) / 2).min(34)
+        } else {
+            (width / 5).saturating_sub(3).max(20)
+        };
         if side {
-            let keys = if wide && !ready {
-                (width / 5).saturating_sub(3).max(20)
-            } else if wide {
-                (width - 72).min(28)
-            } else {
-                28
-            };
-            let key_height = if wide { 3 } else { 1 };
-            let pitch = ((face - key_height) / switches).min(4);
+            let plan = matches!(reading.track, Track::Plan(_));
+            let key_height = if wide && !plan { 3 } else { 1 };
+            let pitch = ((face - key_height) / switches).min(if plan { 3 } else { 4 });
             let start = top + (face - key_height - pitch * switches).div_ceil(2);
-            self.run_key(canvas, Rect::new(x, start, keys, key_height));
+            if plan {
+                canvas.line(
+                    x + 1,
+                    start,
+                    keys - 2,
+                    &Line::styled("Test stages", self.palette.heading),
+                );
+            } else {
+                self.run_key(canvas, Rect::new(x, start, keys, key_height));
+            }
             let first = start + key_height + pitch - 2;
             self.chips(
                 canvas,
@@ -204,12 +215,14 @@ impl App {
             );
             x += keys + 2;
         } else if compact_key {
-            self.run_key(canvas, Rect::new(x, top, 28, 1));
-            x += 30;
+            self.run_key(canvas, Rect::new(x, top, keys, 1));
+            x += keys + 2;
         }
         let remaining = panel.right() - x;
         let dial = if wide && (ready || !lanes.is_empty()) {
-            let size = if side {
+            let size = if ready {
+                remaining - keys - 2
+            } else if side {
                 ((remaining - 6) / 2).clamp(dial::SMALLEST.0, 54)
             } else {
                 dial::SMALLEST.0
@@ -231,7 +244,7 @@ impl App {
         } else {
             dial
         };
-        self.gauge(canvas, Rect::new(x, top, centered_dial, face));
+        self.gauge(canvas, Rect::new(x, top, centered_dial, face), reading);
         if !side {
             if wide || compact_key {
                 if wide {
@@ -287,78 +300,57 @@ impl App {
     fn run_key(&self, canvas: &mut Canvas, area: Rect) {
         let palette = &self.palette;
         let hovered = self.hover == Some(Target::Key);
-        let (label, note, cap, plate, faint) = match self.blocked() {
-            _ if self.running() => {
-                let plate = if hovered {
-                    palette.selected
-                } else {
-                    palette.surface
-                };
-                let faint = Style {
-                    bg: Some(plate),
-                    ..palette.muted
-                };
-                (
-                    "■  Stop test".to_owned(),
-                    String::new(),
-                    "esc",
-                    Style {
-                        bg: Some(plate),
-                        ..palette.value
-                    },
-                    faint,
-                )
-            }
-            Some(reason) => (
-                "Start test".into(),
-                reason,
-                "",
-                palette.plate_off,
-                palette.plate_off,
-            ),
-            None => {
-                let label = if self.view.run.is_some() {
+        let running = self.running();
+        let (label, note, cap, plate) = if !running && let Some(reason) = self.blocked() {
+            let off = palette.plate_off;
+            (Line::styled("Start test", off), reason, "", off)
+        } else {
+            let bg = Some(if hovered {
+                palette.selected
+            } else if running {
+                palette.surface
+            } else {
+                palette.raised
+            });
+            let plate = Style {
+                bg,
+                ..palette.value
+            };
+            let (symbol, ink, word, cap) = if running {
+                ("■  ", palette.err, "Stop test", "esc")
+            } else {
+                let word = if self.view.run.is_some() {
                     "Run again"
                 } else {
                     "Start test"
                 };
-                let plate = Style {
-                    bg: Some(if hovered {
-                        palette.selected
-                    } else {
-                        palette.raised
-                    }),
-                    ..palette.value
-                };
-                (
-                    format!("▶  {label}"),
-                    if self.view.run.is_some() {
-                        format!("~{}", format::stage_time(self.plan_time()))
-                    } else {
-                        String::new()
-                    },
-                    "enter",
-                    plate,
-                    Style {
-                        bg: plate.bg,
-                        ..palette.muted
-                    },
-                )
-            }
+                ("▶  ", palette.stage(Stage::Latency), word, "enter")
+            };
+            let label = Line::styled(symbol, Style { bg, ..ink }).and(word, plate);
+            let note = if !running && self.view.run.is_some() {
+                format!("~{}", format::stage_time(self.plan_time()))
+            } else {
+                String::new()
+            };
+            (label, note, cap, plate)
+        };
+        let faint = Style {
+            bg: plate.bg,
+            ..palette.muted
         };
         canvas.plate(area, plate);
         let room = usize::from(area.width.saturating_sub(2));
-        let needed = text::width(&label) + text::width(&note);
+        let needed = label.width() + text::width(&note);
         let mut text = if !note.is_empty() && needed < room {
             let gap = if needed + 2 <= room { "  " } else { " " };
-            Line::styled(label, plate).and(gap, plate).and(note, faint)
+            label.and(gap, plate).and(note, faint)
         } else if cap.is_empty() {
             if area.height >= 3 {
-                canvas.center(area.x, area.y, area.width, &Line::styled(label, plate));
+                canvas.center(area.x, area.y, area.width, &label);
             }
             Line::styled(note, faint)
         } else {
-            Line::styled(label, plate)
+            label
         };
         let free = usize::from(area.width).saturating_sub(text.width() + cap.len());
         if !cap.is_empty() && free >= 3 {
@@ -593,12 +585,15 @@ impl App {
                 ));
             }
             if self.config.stages.contains(&Stage::Latency) {
-                facts.push(("Idle probes", format::cadence(self.config.ping)));
+                facts.push(("Idle probe", format::probe_interval(self.config.ping)));
             }
             if self.config.loaded_latency()
                 && self.config.stages.iter().any(|&s| s != Stage::Latency)
             {
-                facts.push(("Loaded probes", format::cadence(self.config.loaded_ping)));
+                facts.push((
+                    "Load probe",
+                    format::probe_interval(self.config.loaded_ping),
+                ));
             }
         }
         facts.push(("Warmup per stage", format::stage_time(self.config.warmup)));
@@ -1440,8 +1435,7 @@ impl App {
         }
     }
 
-    fn gauge(&self, canvas: &mut Canvas, area: Rect) {
-        let mut dial = self.dial();
+    fn gauge(&self, canvas: &mut Canvas, area: Rect, mut dial: Dial) {
         if self.offers(Action::Gauge) {
             dial.label = Line::styled("← ", self.palette.muted)
                 .with(dial.label)
@@ -1465,7 +1459,9 @@ impl App {
         } else {
             self.live.hide_needle();
         }
-        dial::draw(canvas, area, &self.palette, &dial, &self.ring);
+        if let Some(key) = dial::draw(canvas, area, &self.palette, &dial, &self.ring) {
+            self.run_key(canvas, key);
+        }
     }
 
     /// What the dial shows: the live stage while one measures, the result once the run ends, at rest otherwise.
@@ -1516,11 +1512,18 @@ impl App {
                 .plan_ends()
                 .map(|(stage, end)| (end.as_secs_f64(), palette.trace(stage)))
                 .collect();
+            let time = format::stage_time(self.plan_time());
+            let (value, unit) = time.split_once(' ').unwrap_or((&time, ""));
+            let unit = match unit {
+                "s" if value == "1" => "second",
+                "s" => "seconds",
+                other => other,
+            };
             return Dial {
                 track: Track::Plan(spans),
                 label: Line::styled("Estimated time", palette.heading),
-                value: self.plan_time().as_secs().to_string(),
-                unit: "s".into(),
+                value: value.into(),
+                unit: unit.into(),
                 ..at_rest(
                     Default::default(),
                     muted(&format!("1–{}  Toggle stages", self.stage_controls().len())),

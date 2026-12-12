@@ -7,7 +7,6 @@ import { pageMs } from "../../lib/frame";
 import { HANDOFF_OUT_MS, handoff, reducedMotion } from "../../lib/motion";
 import { computed, effect, type Read } from "../../lib/signal";
 import {
-  compactTime,
   fmtDuration,
   fmtMs,
   fmtSpeed,
@@ -56,6 +55,7 @@ export function Dial(props: {
   live: Live;
   away: Read<boolean>;
   lens: Node;
+  action: HTMLElement;
   wide: Read<boolean>;
 }): HTMLElement {
   const { app, live } = props;
@@ -167,7 +167,7 @@ export function Dial(props: {
   );
   // A screen reader hears the unanimated value: the receiver's accounting, or the round trip shown.
   const spoken = computed(() => {
-    if (live.ready()) return `Estimated time ${fmtDuration(app.plannedMs(), 0)}`;
+    if (live.ready()) return "";
     const arc = headline();
     if (arc) return `${rate(arc.bytesPerSec)} ${unit()}, ${arcLabel(arc)}`;
     const shown = reading();
@@ -449,10 +449,11 @@ export function Dial(props: {
 
   const planning = computed(() => hero.shown().key === "plan");
   const estimate = computed(() => {
-    const seconds = Math.round(app.plannedMs() / 1000);
-    return seconds < 60
-      ? { value: String(seconds), unit: "s" }
-      : { value: compactTime(fmtDuration(app.plannedMs(), 0)), unit: "" };
+    const text = fmtDuration(app.plannedMs(), 0);
+    const [value, unit, more] = text.split(" ");
+    if (more || !unit) return { value: text, unit: "" };
+    const word = unit === "s" ? "second" : unit === "min" ? "minute" : "hour";
+    return { value, unit: value === "1" ? word : `${word}s` };
   });
   const spans = computed(() => {
     const total = app.plannedMs() || 1;
@@ -466,6 +467,23 @@ export function Dial(props: {
       start = end;
       return { offset, length: span - gap };
     });
+  });
+  const light = (<div class="plan-light" aria-hidden="true" />) as HTMLElement;
+  effect(() => {
+    if (!live.ready()) return;
+    const lamps: string[] = [];
+    spans().forEach(({ offset, length }, i) => {
+      if (!length) return;
+      const tone = `var(--phase-${STAGES[i]})`;
+      const center = { x: 50, y: 50 };
+      const wash = pointAt(center, 19, offset + 0.41 * length);
+      const glint = pointAt(center, 25, offset + 0.68 * length);
+      lamps.push(
+        `radial-gradient(ellipse 14% 12% at ${glint.x}% ${glint.y}%, color-mix(in srgb, ${tone} var(--glint), transparent), transparent)`,
+        `radial-gradient(ellipse 29% 26% at ${wash.x}% ${wash.y}%, color-mix(in srgb, ${tone} var(--wash), transparent), transparent)`,
+      );
+    });
+    light.style.backgroundImage = lamps.join(",");
   });
   const art = (
     <svg class="dial-art" aria-hidden="true">
@@ -615,20 +633,32 @@ export function Dial(props: {
       </div>
     </div>
   ) as HTMLElement;
-  // Only the readout reads the face's size: set on it, a resize restyles its few elements, not the whole dial.
+  // Lift the key between the arc ends only while the opening is wide enough.
   effect(() => {
-    const { center, height, faceMin } = layout();
+    const { center, height, faceMin, radius } = layout();
+    if (live.ready()) {
+      const end = center.y + Math.SQRT1_2 * radius;
+      light.style.backgroundSize = `${4 * radius}px ${4 * radius}px`;
+      light.style.backgroundPosition = `50% calc(50% + ${center.y - height / 2}px)`;
+      props.action.style.setProperty(
+        "--dock",
+        `${end - height + Math.max(-24, Math.min(16, 104 - radius))}px`,
+      );
+      props.action.style.setProperty("--radius", `${radius}px`);
+    }
     readout.style.setProperty("--gauge-center-offset", `${center.y - height / 2}px`);
     readout.style.setProperty("--face-min", `${faceMin}px`);
   });
   const stage = computed(() => (unusable() ? null : (headline()?.stage ?? stageName.shown())));
   face.append(
+    light,
     <Horizon
       app={app}
       live={live}
       stage={stage}
       result={headline}
       dial={dial}
+      size={sizes.face}
       visible={() => seen() && !props.away()}
     />,
     dial,

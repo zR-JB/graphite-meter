@@ -58,12 +58,13 @@ the [native listeners](docs/DEPLOYMENT.md#native-listeners) or a
 
 ## Running a test
 
-The dial estimates the run time. The connection check shows the selected server and the paths the browser
-verified. The round trip shown here comes from that check. The test measures idle and loaded latency separately.
+Use the stage switches to choose what to measure. Each arc shows its stage’s share of the estimated time.
+The connection check shows the selected server, the verified paths and the round trip during that check.
+The test measures idle and loaded latency separately.
 
-Select **Start test** to run latency, download and upload. The stage switches show progress during the test.
-For simultaneous download and upload, turn on **Bidirectional stage** under **Settings → Duration**.
-When off, it disappears from the main screen.
+Select **Start test** below the estimate to run latency, download and upload by default. The switches show
+progress during the test. For simultaneous download and upload, turn on **Bidirectional stage** under
+**Settings → Duration**. When off, it disappears from the main screen.
 
 On a phone, tap a result to show it on the dial and graph. **Compare latency** shows how the round trips
 changed under load. **Stages** beside **Run again** edits the next test and leaves the readings intact.

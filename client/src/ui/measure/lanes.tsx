@@ -575,6 +575,9 @@ export function LatencyProfile(props: {
   });
   const head = computed<LanesHead>(() => failed() ?? (several() ? picker : NONE));
   const expanded = signal(false);
+  effect(() => {
+    if (live.ready()) expanded.set(false);
+  });
   return (
     <div class="live-profile">
       <Show when={() => !props.wide()}>
