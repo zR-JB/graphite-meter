@@ -417,6 +417,10 @@ export class Page {
     const driver = await this.init();
     await driver.addInitScript(`(${fn})(${encode(arg)})`);
   }
+  async activate() {
+    const driver = await this.init();
+    await within("activating the tab", driver.activate(), 10_000);
+  }
   async goto(url: string) {
     const driver = await this.init();
     const document = (href: string) => href.split("#")[0];

@@ -9,6 +9,7 @@ export const browser: "chrome" | "firefox" =
 export interface Driver {
   /** Evaluates an expression, awaiting a promise; the value comes back as JSON. */
   evaluate<T>(source: string): Promise<T>;
+  activate(): Promise<void>;
   navigate(url: string): Promise<void>;
   reload(): Promise<void>;
   url(): Promise<string>;
@@ -94,6 +95,7 @@ async function chromeDriver(events: DriverEvents): Promise<Driver> {
   });
   return {
     evaluate: (source) => view.evaluate(source),
+    activate: () => view.cdp("Page.bringToFront"),
     navigate: (url) => view.navigate(url),
     reload: () => view.reload(),
     url: async () => view.url,
@@ -412,6 +414,9 @@ async function firefoxDriver(events: DriverEvents): Promise<Driver> {
     });
   return {
     evaluate,
+    async activate() {
+      await bidi.send("browsingContext.activate", { context });
+    },
     async navigate(url) {
       await bidi.send("browsingContext.navigate", {
         context,
