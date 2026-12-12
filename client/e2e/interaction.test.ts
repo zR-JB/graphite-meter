@@ -689,7 +689,6 @@ test("starting over from the logo clears the live dial and plots even after idle
     .getByRole("button", { name: "Stop test", exact: true })
     .click();
   await expect(phase(page, "idle")).toHaveCount(1);
-  await page.evaluate(settled);
   await expect(runButton(page, "Start test")).toBeVisible();
   await expect(page.locator(".plan-ring")).toBeVisible();
   await expect(page.locator(".record[inert], .latency-panel[inert]")).toHaveCount(2);
@@ -706,7 +705,7 @@ test("starting over from the logo clears the live dial and plots even after idle
           )
           .map((node) => node.getAttribute("class") ?? node.tagName),
       );
-  expect(await painted()).toEqual([]);
+  await expect.poll(painted, { timeout: 1_000 }).toEqual([]);
   await expect(page.locator(".pulse .spoken")).toContainText(/of \d+ probes/);
   expect(await painted()).toEqual([]);
 });
