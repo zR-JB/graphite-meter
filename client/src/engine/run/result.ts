@@ -97,8 +97,20 @@ export interface RunResult extends StageResults {
   durationMs: number;
 }
 
+/** Why a stage did or did not finish early, recorded once when it settles for diagnostics. */
+export interface EarlyFinishDiagnostic {
+  state: "confirmed" | "disabled" | "excluded" | "not-met";
+  samples?: number;
+  confidence?: number;
+  /** Steady-window relative standard error of the mean (transfers only); null while unsteady. */
+  relativeError?: number | null;
+}
+
 /** What each stage was measured against when it settled; the settings may have changed since. */
-export type StagePlans = Record<Stage, { planned: boolean; durationMs: number; early: boolean }>;
+export type StagePlans = Record<
+  Stage,
+  { planned: boolean; durationMs: number; early: boolean; earlyFinish?: EarlyFinishDiagnostic }
+>;
 
 export const failureScope = (stage: Stage): Role =>
   stage === "latency" ? "latency" : "throughput";

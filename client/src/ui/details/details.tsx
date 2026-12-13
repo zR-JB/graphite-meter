@@ -209,6 +209,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
           connectivity: (latencyServer && views.get(latencyServer)?.connectivity) ?? null,
           stall: run.stall.peek(),
           stages: run.statuses.peek(),
+          stagePlans: run.plans.peek(),
           stageResults: run.results.peek(),
           result: run.result.peek(),
           servers: measured,

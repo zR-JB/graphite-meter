@@ -44,6 +44,7 @@ import {
   lanes,
   perStage,
   stageStatus,
+  type EarlyFinishDiagnostic,
   type MultiServerResult,
   type RunResult,
   type ServerFailure,
@@ -1210,6 +1211,36 @@ export class Run {
     return confirmed;
   }
 
+  /** Summarizes the stage's early-finish state and trailing steadiness evidence once as it closes. */
+  #earlyDiagnostic(stage: StageRun): EarlyFinishDiagnostic {
+    if (!this.#plan.adaptive) return { state: "disabled" };
+    const state =
+      stage.early === "confirmed"
+        ? "confirmed"
+        : stage.early === "excluded"
+          ? "excluded"
+          : "not-met";
+    if (!stage.measured) return { state };
+    if (stage.activity.stage === "latency") {
+      const scores = stage.seats.map((seat) => seat.idle?.confidence()).filter((c) => c != null);
+      if (!scores.length) return { state };
+      const least = scores.reduce((a, b) => (b.score < a.score ? b : a));
+      return {
+        state,
+        samples: Math.min(...scores.map((c) => c.sampleCount)),
+        confidence: Number(least.score.toFixed(4)),
+      };
+    }
+    const steady = this.#aggregate.steadyError;
+    const confidence = this.#aggregate.confidence();
+    return {
+      state,
+      samples: steady.count,
+      confidence: Number(confidence.score.toFixed(4)),
+      relativeError: Number.isFinite(steady.relative) ? Number(steady.relative.toFixed(6)) : null,
+    };
+  }
+
   /** Each participant stops as soon as its own final evidence is known. */
   async #endStage(stage: StageRun): Promise<void> {
     if (stage.phase === "finalizing" || stage.phase === "settled") return;
@@ -1218,7 +1249,8 @@ export class Run {
     stage.phase = "finalizing";
     const name = stage.activity.stage;
     const durationMs = this.#duration(stage);
-    const plan = { planned: true, durationMs, early: stage.early === "confirmed" };
+    const earlyFinish = this.#earlyDiagnostic(stage);
+    const plan = { planned: true, durationMs, early: stage.early === "confirmed", earlyFinish };
     stage.closedAt = this.#clock.activeMs();
     stage.sealedAt = this.#clock.read();
     this.#clock.hold();

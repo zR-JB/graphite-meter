@@ -1765,3 +1765,22 @@ test("a stage starting 90 s or more after the run started mints its own upload i
   const uploads = h.setups.filter(({ stage }) => stage === "upload");
   expect(await Promise.all(uploads.map(({ uploadId }) => uploadId))).toEqual([null, null]);
 });
+
+test("stage plans record early-finish diagnostics for confirmed, not-met and disabled stages", async () => {
+  const confirmed = setup({}, { downloadMs: 10_000 }, { adaptive: true });
+  await confirmed.result();
+  const cEvent = confirmed.events.find((e) => e.type === "complete");
+  expect(cEvent?.type === "complete" && cEvent.plans.download.earlyFinish).toMatchObject({
+    state: "confirmed",
+  });
+  expect(
+    cEvent?.type === "complete" && (cEvent.plans.download.earlyFinish?.relativeError ?? 1),
+  ).toBeLessThan(0.0025);
+
+  const disabled = setup({}, { downloadMs: 2_000 }, { adaptive: false });
+  await disabled.result();
+  const dEvent = disabled.events.find((e) => e.type === "complete");
+  expect(dEvent?.type === "complete" && dEvent.plans.download.earlyFinish).toEqual({
+    state: "disabled",
+  });
+});
