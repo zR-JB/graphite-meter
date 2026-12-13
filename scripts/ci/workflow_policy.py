@@ -22,6 +22,7 @@ DEVELOPMENT_BUILDS = ("--development", "scripts.build")
 NAMING = ("scripts/legal/rust.py", "scripts/ci/workflow_policy.py")
 
 TRIGGERS = {
+    "updates.yml": {"schedule", "workflow_dispatch"},
     "advisories.yml": {"schedule", "workflow_dispatch"},
     "ci.yml": {"pull_request", "push", "schedule", "workflow_dispatch"},
     "release-request.yml": {"workflow_dispatch"},
@@ -105,7 +106,7 @@ SUPPLY_CHAIN = re.compile(r"(?:^|/)(?:Cargo\.(?:toml|lock)|deny\.toml|build\.rs|
                           r"|package\.json|bun\.lock|bunfig\.toml|mise\.(?:toml|lock))$"
                           r"|(?:^|/)\.cargo/")
 # The Dependabot ecosystem that updates each lockfile's directory.
-ECOSYSTEMS = {"Cargo.lock": "cargo", "bun.lock": "bun"}
+ECOSYSTEMS = {"Cargo.lock": "cargo", "bun.lock": "bun", "rust-toolchain.toml": "rust-toolchain"}
 FORBIDDEN = {
     "workflows/release.yml": ("head_sha", "pull_request.head", "mise run", "secrets["),
     "workflows/release-request.yml": (
@@ -369,7 +370,7 @@ def owned(path: str, patterns: list[str]) -> bool:
 
 
 def check_dependencies(root: Path) -> None:
-    """CODEOWNERS covers every supply-chain file, and Dependabot updates every lockfile's ecosystem."""
+    """Check owners and Dependabot coverage for tracked manifests."""
     patterns = [line.split()[0] for line in read(root, ".github/CODEOWNERS").splitlines()
                 if line.strip() and not line.startswith("#")]
     names = files(root)

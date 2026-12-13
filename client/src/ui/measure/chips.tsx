@@ -37,14 +37,7 @@ import { Figure, painter } from "./paint";
 
 /** How a chip looks: off, waiting, or the stage's state in the shown run. */
 type Look =
-  | "off"
-  | "pending"
-  | "warmup"
-  | "active"
-  | "recovering"
-  | "complete"
-  | "partial"
-  | "failed";
+  "off" | "pending" | "warmup" | "active" | "recovering" | "complete" | "partial" | "failed";
 const LOOK: Record<StageState, Look> = {
   skipped: "pending",
   upcoming: "pending",

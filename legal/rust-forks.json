@@ -1,12 +1,12 @@
 [
   {
     "fork": "https://github.com/zR-JB/noq",
-    "branch": "graphite-meter/noq-v1.6.0",
-    "rev": "b5298a6fb7cdf54ae1d34364ec33e16f083d4271",
+    "branch": "graphite-meter/noq-v1.7.0",
+    "rev": "4dcfcdab10fff209e7d6d0bd93e429a272140856",
     "upstream": "https://github.com/n0-computer/noq",
-    "baseTag": "noq-v1.6.0",
-    "base": "e7ccaf74afc63b29003f48c817cb6ac4260684a9",
-    "diffSha256": "747d7ef4ad7e5a866dea28c4f458963fc3399071094f3cf3a840339492ae09bc",
+    "baseTag": "noq-v1.7.0",
+    "base": "192aa482b8f4cdbf39f97b757cebb6b4a787f023",
+    "diffSha256": "3f764d407e6b903e4c94937195af260431b7919b21750bf107449c69d63ed822",
     "modifiedPackages": [
       "noq",
       "noq-proto",
@@ -27,7 +27,7 @@
       "RUSTSEC-2026-0343": "Not affected: DatagramBuffer subtracts an evicted datagram once, in pop_front.",
       "RUSTSEC-2026-0523": "Fixed by \"Validate peer stream limits in MAX_STREAM_DATA\", with the existing limit guard in ensure_remote.",
       "RUSTSEC-2026-0524": "Fixed by \"proto: reject Initial tokens that prevent packet construction\" and \"proto: reserve close frame space after large Initial headers\".",
-      "RUSTSEC-2026-0538": "Fixed upstream in noq 1.5.0 (04807b674, #884), before the fork's base noq-v1.6.0."
+      "RUSTSEC-2026-0538": "Fixed upstream in noq 1.5.0 (04807b674, #884)."
     },
     "commits": [
       {"subject": "feat: reset_stream_at TransportParameter", "purpose": "Adds the reset_stream_at transport parameter and its endpoint option and 0-RTT compatibility check.", "origin": "n0-computer/noq#805 b7a4d3663e904d5d9b20fa3d2fa28295aacfb4f5"},
@@ -122,8 +122,8 @@
       {"subject": "Drop a lowered reliable size's tail only once it halves", "purpose": "Drops a lowered reliable size's buffered tail only once the undelivered span has halved since the last drop, so byte-by-byte reductions cannot cost quadratic time.", "origin": "graphite-meter"},
       {"subject": "Release a reassembly heap that a reset emptied", "purpose": "Releases the reassembly heap's charged capacity once dropping a reset's tail empties it.", "origin": "graphite-meter"},
       {"subject": "Validate peer stream limits in MAX_STREAM_DATA", "purpose": "Closes the connection when MAX_STREAM_DATA names a peer-initiated bidirectional stream above the advertised limit.", "origin": "quinn-rs/quinn 3eb7465d9e11d7a245e99cde1a4eb872ec26d264"},
-      {"subject": "fix(noq): make `Connection::authenticated()` succeed for a handshake that completed before the connection closed (#923)", "purpose": "Keeps Connection::authenticated() returning true after a connection closes once the handshake completed.", "origin": "n0-computer/noq#923 61983fab62f2627b6a44ef6c0d39a9a7d6d518b4"},
-      {"subject": "Adapt fork to noq-v1.6.0 and Rust 1.100.1", "purpose": "Updates the fork CI workflow to Rust 1.100.1, adapts SendBuffer::clear and budget/probing checks to noq-v1.6.0, removes unused PacketMap::keys_range, and updates unit tests for the new stream scheduling API.", "origin": "graphite-meter"}
+      {"subject": "Adapt fork to noq-v1.6.0 and Rust 1.100.1", "purpose": "Updates the fork CI workflow to Rust 1.100.1, adapts SendBuffer::clear and budget/probing checks to noq-v1.6.0, removes unused PacketMap::keys_range, and updates unit tests for the new stream scheduling API.", "origin": "graphite-meter"},
+      {"subject": "Adapt transport tests to the new burst and MTU defaults", "purpose": "Keeps discovery disabled in three test pairs and drops every eighteenth client step instead of the nineteenth to reach untracked probes after the initial burst change.", "origin": "graphite-meter"}
     ],
     "metadataFiles": [
       ".github/workflows/graphite-meter.yml"

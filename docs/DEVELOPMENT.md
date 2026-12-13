@@ -132,7 +132,7 @@ runtimes ([client differences](MEASUREMENTS.md#client-differences)).
 | Crate              | Role                                                                                                     |
 | ------------------ | -------------------------------------------------------------------------------------------------------- |
 | `proto`            | Contracts without IO: routes, wire records, strict JSON, discovery and catalog types, origins, durations, PKCE and the flag parser. |
-| `net`              | OS and network glue: the pinned runtime pool, UDP sizing and `SO_REUSEPORT`, dialing, proxies, the trust store, the ring crypto provider and QUIC settings. |
+| `net`              | OS and network glue: the pinned runtime pool, UDP sizing and `SO_REUSEPORT`, dialing, proxies, the trust store, the aws-lc-rs crypto provider and QUIC settings. |
 | `http3`            | HTTP/3 and WebTransport over the Noq fork, for both roles.                                               |
 | `server`, `client` | The two binaries.                                                                                        |
 | `legal`            | Notice embedding for the build scripts and the `--legal` printer.                                        |
@@ -146,8 +146,8 @@ runtimes ([client differences](MEASUREMENTS.md#client-differences)).
 | `CC_<target>`, `CFLAGS_<target>` | musl cross compilers; flags a caller sets replace `.cargo/config.toml`'s `-DMI_DEFAULT_ALLOW_THP=0`. |
 
 The workspace pins exact revisions of the [Noq](https://github.com/zR-JB/noq) and [h2](https://github.com/zR-JB/h2)
-forks, and [`legal/rust-forks.json`](../legal/rust-forks.json) records each commit's purpose. Ring is the only TLS
-and QUIC crypto provider, and first-party crates forbid `unsafe`.
+forks, and [`legal/rust-forks.json`](../legal/rust-forks.json) records each commit's purpose. The only TLS
+and QUIC crypto provider is aws-lc-rs. First-party crates forbid `unsafe`.
 
 Each TCP connection and its streams live on one pinned current-thread runtime. There is one per worker, and on Linux
 it runs five nice steps lower than the rest of the process. HTTP/3 on Linux runs endpoints on half the runtime
@@ -237,6 +237,12 @@ changed sources or under captions naming another version (`python3 scripts/ci/sc
 that, CI warns, without failing, while the UI sources differ from those the images were rendered from.
 
 ## Toolchain pins
+
+Dependabot opens weekly PRs for GitHub Actions, Cargo, Bun and the Rust toolchain. A Rust channel change also
+needs the matching manifest hash and builder image. The read-only **Upstream updates** workflow checks the
+other tool pins, browser releases, images and fork bases weekly. Its summary links the commits since each
+fork base. Review those changes before dropping local patches. A newer stable version, changed Docker Hub
+digest or failed lookup fails that maintenance run independently of product CI.
 
 | Pin                              | Owner                                                   | Consumers                                 |
 | -------------------------------- | ------------------------------------------------------- | ----------------------------------------- |

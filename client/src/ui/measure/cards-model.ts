@@ -42,14 +42,7 @@ import {
 import { CARDS, FACT, type FactKey } from "./copy";
 
 type CardStatus =
-  | "pending"
-  | "not-run"
-  | "active"
-  | "recovering"
-  | "stopped"
-  | "complete"
-  | "partial"
-  | "failed";
+  "pending" | "not-run" | "active" | "recovering" | "stopped" | "complete" | "partial" | "failed";
 
 interface Fact {
   key: FactKey;
