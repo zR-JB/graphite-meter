@@ -473,6 +473,7 @@ test("a peer grant revoked mid-run ends in the sign-in state", async (page) => {
   const approval = await approve(row);
   let startedAt = 0;
   try {
+    await page.activate();
     await ready(page);
     startedAt = Date.now();
     await runButton(page, "Start test").click();
