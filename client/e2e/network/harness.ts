@@ -391,6 +391,18 @@ export function measured(run: Attempt) {
   };
 }
 
+export async function repeatRuns(page: Page, fleet: Fleet, gapsMs: readonly number[]) {
+  const runs: Attempt[] = [];
+  for (const gap of gapsMs) {
+    if (gap) await Bun.sleep(gap);
+    const run = await attempt(page, fleet);
+    expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
+    runs.push(run);
+  }
+  checkBudget(runs);
+  return runs;
+}
+
 export function checkBudget(runs: Attempt[]) {
   const servers = runs.flatMap((run) => run.servers);
   expect(servers.some((server) => server.requests > 0)).toBe(true);

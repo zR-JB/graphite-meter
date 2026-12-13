@@ -1,7 +1,7 @@
 // Section 2.3: four servers at 10, 40, 90 and 160 ms RTT, each 100 Mbit/s with one 1000-packet queue per direction.
 import type { TestConfig } from "../../src/engine/types";
-import { attempt, checkBudget, link, measured, openApp, runConfig, shapedFleet } from "./harness";
-import { expect, test } from "../webview";
+import { link, openApp, repeatRuns, runConfig, shapedFleet } from "./harness";
+import { test } from "../webview";
 
 const paths: [string, string, Partial<TestConfig>?][] = [
   ["Automatic", "auto"],
@@ -31,9 +31,7 @@ for (const [name, target, patch] of paths)
           ...patch,
         }),
       );
-      const runs = [await attempt(page, fleet), await attempt(page, fleet)];
-      for (const run of runs) expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
-      checkBudget(runs);
+      await repeatRuns(page, fleet, [0, 0]);
     },
     { timeout: 300_000 },
   );

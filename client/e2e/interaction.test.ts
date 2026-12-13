@@ -758,11 +758,9 @@ test("Start and the duration presets stay usable across layouts and latency chan
   await page.evaluate(settled);
   const lanes = page.locator(".latency-panel .lane");
   await expect(lanes).toHaveCount(3);
-  await page.locator(".quick-duration label.switch").click();
-  await expect(lanes).toHaveCount(1);
-  await expect(paths).toHaveCount(3);
   await page.getByRole("switch", { name: /^Latency stage/ }).click();
-  await expect(paths).toHaveCount(1);
+  await expect(lanes).toHaveCount(2);
+  await expect(paths).toHaveCount(3);
   await openSettings(page);
   await expect(edit).toHaveAttribute("aria-expanded", "false");
   await expect(edit).toHaveAttribute("aria-pressed", "true");
@@ -770,28 +768,20 @@ test("Start and the duration presets stay usable across layouts and latency chan
   await expect(settings.getByRole("spinbutton", { name: "Download stage time" })).toHaveValue(
     "12 s",
   );
-  const position = () =>
-    page.locator(".run-button").evaluate((key: HTMLElement) => {
-      const { x, y } = key.getBoundingClientRect();
-      return { x, y };
-    });
-  const before = await position();
-  const loaded = settings.getByRole("switch", { name: "Latency during transfers" });
-  const idle = settings.getByRole("switch", { name: "Idle latency stage" });
-  expect(await loaded.evaluate((input: HTMLInputElement) => input.checked)).toBe(false);
-  expect(await idle.evaluate((input: HTMLInputElement) => input.checked)).toBe(false);
-  await loaded.evaluate((input: HTMLInputElement) => input.click());
-  expect(await position()).toEqual(before);
-  await expect(paths).toHaveCount(3);
-  await expect(lanes).toHaveCount(2);
-  await idle.evaluate((input: HTMLInputElement) => input.click());
-  await expect(lanes).toHaveCount(3);
+  await settings.locator("label.switch", { hasText: "Latency during transfers" }).click();
+  await expect(paths).toHaveCount(1);
+  await expect(lanes).toHaveCount(0);
 });
 
 test("idle and loaded latency can each run alone alongside the same transfers", async (page) => {
   await open(page, home.http);
   await ready(page);
-  await page.locator(".quick-duration label.switch").click();
+  const toggleLoaded = async () => {
+    const settings = await openSettings(page);
+    await settings.locator("label.switch", { hasText: "Latency during transfers" }).click();
+    await closeSettings(page);
+  };
+  await toggleLoaded();
   const idle = await run(page);
   expect(idle.result.latencyByStage.latency?.probeCount).toBeGreaterThan(0);
   for (const stage of ["download", "upload"] as const) {
@@ -802,10 +792,8 @@ test("idle and loaded latency can each run alone alongside the same transfers", 
   const visible = () => tracks.all((els) => els.filter((el) => el.checkVisibility()).length);
   await expect(page.locator(".latency-panel .lane")).toHaveCount(1);
   expect(await visible()).toBe(0);
-  const settings = await openSettings(page);
-  await settings.locator("label.switch", { hasText: "Idle latency stage" }).click();
-  await settings.locator("label.switch", { hasText: "Latency during transfers" }).click();
-  await closeSettings(page);
+  await page.getByRole("switch", { name: /^Latency stage/ }).click();
+  await toggleLoaded();
   await expect(page.locator(".latency-panel .lane")).toHaveCount(1);
   const loaded = await run(page);
   expect(loaded.result.latencyByStage.latency).toBeNull();

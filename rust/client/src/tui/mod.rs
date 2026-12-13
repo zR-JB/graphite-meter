@@ -250,14 +250,15 @@ impl App {
             self.kept = None;
             return vec![Effect::Forget];
         }
-        if self.view.check == Check::Ready && self.asked == Some(self.config.key()) {
-            return self.keep();
-        }
-        Vec::new()
+        self.keep()
     }
 
     fn keep(&mut self) -> Vec<Effect> {
         if self.remembering
+            && self.view.check == Check::Ready
+            && !self.view.servers.is_empty()
+            && self.ready_count() == self.view.servers.len()
+            && self.asked == Some(self.config.key())
             && self.config.url != self.kept
             && let Some(url) = &self.config.url
         {
@@ -282,6 +283,12 @@ impl App {
     /// Takes `event`; a run ending while the interface quits ends it.
     pub fn event(&mut self, event: &Event, now: Instant) -> Vec<Effect> {
         self.now = now;
+        if matches!(event, Event::Prepared { .. } | Event::CheckFailed(_))
+            && !self.running()
+            && self.asked != Some(self.config.key())
+        {
+            return Vec::new();
+        }
         let shown =
             matches!(event, Event::Probes { server, .. } if Some(server) == self.latency_server());
         self.view.apply(event);
@@ -290,38 +297,27 @@ impl App {
             self.live.event(event, self.view.run.as_ref(), shown, now);
         }
         match event {
-            Event::Prepared { servers, .. } => {
-                if std::mem::take(&mut self.setup.chooser) {
+            Event::Prepared { .. } | Event::CheckFailed(_) => {
+                if std::mem::take(&mut self.setup.chooser)
+                    && matches!(event, Event::Prepared { .. })
+                {
                     self.open_chooser();
                 }
-                // Only the address this check was for, which a later edit may already have replaced.
-                let current = self.asked == Some(self.config.key());
-                let prepared = current
-                    && !servers.is_empty()
-                    && servers.iter().all(|server| server.path.is_ok());
-                if current
-                    && matches!(self.overlay, Overlay::Connect(_))
-                    && servers.iter().any(|server| server.path.is_ok())
+                if !self.running() && matches!(self.overlay, Overlay::None) && self.address_failed()
+                {
+                    self.ask_for_server();
+                }
+                if matches!(self.overlay, Overlay::Connect(_))
+                    && self.view.check == Check::Ready
+                    && self.ready_count() > 0
                 {
                     self.overlay = Overlay::None;
-                    let ready = self.labels().join(", ");
                     self.notify(
-                        Line::styled("Ready  ", self.palette.ok).and(ready, self.palette.text),
+                        Line::styled("Ready  ", self.palette.ok)
+                            .and(self.labels().join(", "), self.palette.text),
                     );
                 }
-                if current && !self.running() && self.address_failed() {
-                    self.unreachable();
-                }
-                if prepared {
-                    return self.keep();
-                }
-            }
-            Event::CheckFailed(_) => {
-                self.setup.chooser = false;
-                // A sign-in that lapsed leaves the address as it is; a server that could not be reached opens it.
-                if !self.running() && self.address_failed() {
-                    self.unreachable();
-                }
+                return self.keep();
             }
             Event::SignIn(_) => {
                 self.overlay = Overlay::SignIn(SignIn {
@@ -376,13 +372,6 @@ impl App {
             | Event::StageFinished(_) => {}
         }
         Vec::new()
-    }
-
-    /// Opens the address again when it is to blame, unless something else is open.
-    fn unreachable(&mut self) {
-        if matches!(self.overlay, Overlay::None) && self.config.url.is_some() {
-            self.ask_for_server();
-        }
     }
 
     pub fn input(&mut self, input: Input, now: Instant) -> Vec<Effect> {

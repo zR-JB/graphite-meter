@@ -134,11 +134,11 @@ struct Scales {
 }
 
 /// A latency lane: a population's statistics, its latest reply while it is measured, and whether it is.
-pub(super) struct Lane {
-    pub stage: Stage,
-    pub summary: Option<Summary>,
-    pub latest: Option<Duration>,
-    pub live: bool,
+struct Lane {
+    stage: Stage,
+    summary: Option<Summary>,
+    latest: Option<Duration>,
+    live: bool,
 }
 
 impl App {
@@ -149,7 +149,14 @@ impl App {
         };
         let ready = self.view.run.is_none() && !self.running();
         let width = (area.width - 4).min(if ready { 128 } else { 160 });
-        let lanes = if ready { Vec::new() } else { self.lanes() };
+        let (plan, loaded) = match &self.view.run {
+            Some(run) if !run.plan.is_empty() => {
+                (Cow::Borrowed(run.plan.as_slice()), run.loaded_latency)
+            }
+            _ if ready => (Cow::default(), false),
+            _ => (Cow::Owned(self.config.plan()), self.config.loaded_latency()),
+        };
+        let lanes = self.lanes(&plan, loaded);
         let controls = self.stage_controls();
         let switches = controls.len() as u16;
         let wide = area.width >= WIDE.0 && area.height >= WIDE.1;
@@ -279,7 +286,7 @@ impl App {
             }
             return;
         }
-        let count = self.plan().len() as u16;
+        let count = plan.len() as u16;
         let table = 3 + lanes.len() as u16;
         let mut room = area.bottom() - bottom;
         if !wide && !lanes.is_empty() && room > table + count * 4 {
@@ -295,6 +302,7 @@ impl App {
         self.cards(
             canvas,
             centered(width, bottom + gap, room - gap - margin),
+            &plan,
             wide,
         );
     }
@@ -304,7 +312,12 @@ impl App {
         let palette = &self.palette;
         let hovered = self.hover == Some(Target::Key);
         let running = self.running();
-        let (label, note, cap, plate) = if !running && let Some(reason) = self.blocked() {
+        let (label, note, cap, plate) = if let Some(reason) = self.blocked() {
+            let reason = match reason {
+                Invalid::NoServer => "needs a server".into(),
+                Invalid::NoStages => "turn on a stage".into(),
+                invalid => invalid.to_string(),
+            };
             let off = palette.plate_off;
             (Line::styled("Start test", off), reason, "", off)
         } else {
@@ -370,16 +383,11 @@ impl App {
         self.config.url.is_some() && self.blocked().is_some()
     }
 
-    pub(super) fn blocked(&self) -> Option<String> {
-        match () {
-            _ if self.running() => None,
-            _ if self.config.url.is_none() => Some("needs a server".into()),
-            _ => match self.config.validate() {
-                Ok(()) => None,
-                Err(Invalid::NoStages) => Some("turn on a stage".into()),
-                Err(invalid) => Some(invalid.to_string()),
-            },
+    fn blocked(&self) -> Option<Invalid> {
+        if self.running() {
+            return None;
         }
+        self.config.validate().err()
     }
 
     fn switch_duration(&self, stage: Stage) -> Option<Duration> {
@@ -622,7 +630,21 @@ impl App {
         }
     }
 
-    /// The latency lanes in `area`, a lane each `pitch` rows: figures, a 10th to 90th percentile box plot and Added.
+    fn lanes(&self, plan: &[(Stage, Duration)], loaded: bool) -> Vec<Lane> {
+        plan.iter()
+            .filter(|(stage, _)| loaded || *stage == Stage::Latency)
+            .map(|&(stage, _)| {
+                let live = self.stage_state(stage) == State::Measuring;
+                Lane {
+                    stage,
+                    summary: self.population(stage),
+                    latest: self.latest().filter(|_| live),
+                    live,
+                }
+            })
+            .collect()
+    }
+
     fn lanes_area(&self, canvas: &mut Canvas, area: Rect, lanes: &[Lane], pitch: u16) {
         const LABEL: u16 = 15;
         const FIGURE: u16 = 10;
@@ -833,14 +855,13 @@ impl App {
         );
     }
 
-    fn cards(&self, canvas: &mut Canvas, area: Rect, wide: bool) {
-        let plan = self.plan();
+    fn cards(&self, canvas: &mut Canvas, area: Rect, plan: &[(Stage, Duration)], wide: bool) {
         if plan.is_empty() || area.height < 2 {
             return;
         }
         let count = plan.len() as u16;
         if wide {
-            let scales = self.scales(&plan, None);
+            let scales = self.scales(plan, None);
             for (index, &planned) in plan.iter().enumerate() {
                 let edge = |i: u16| area.x + (area.width + 2) * i / count;
                 let x = edge(index as u16);
@@ -872,7 +893,7 @@ impl App {
             && plot >= 12
             && end > 0.0
             && seconds.all(|duration| duration * f64::from(plot) >= 4.0 * end);
-        let scales = self.scales(&plan, shared.then_some(end));
+        let scales = self.scales(plan, shared.then_some(end));
         for (index, &planned) in plan.iter().enumerate() {
             let row = Rect::new(area.x, y + index as u16 * pitch, width, pitch - gap);
             self.card(canvas, row, planned, Some(facts), scales);
@@ -1708,41 +1729,6 @@ impl App {
                 at(first_stage, first)
             ),
             count => format!("{count} servers with issues, each marked on its card"),
-        }
-    }
-
-    /// A lane for idle latency and, with loaded latency on, each transfer stage, in plan order.
-    pub(super) fn lanes(&self) -> Vec<Lane> {
-        let loaded = |stage: Stage| stage == Stage::Latency || self.loaded_latency();
-        let plan = self.plan();
-        let lanes = plan
-            .iter()
-            .copied()
-            .filter(|(stage, _)| loaded(*stage))
-            .map(|(stage, _)| {
-                let live = self.stage_state(stage) == State::Measuring;
-                Lane {
-                    stage,
-                    summary: self.population(stage),
-                    latest: self.latest().filter(|_| live),
-                    live,
-                }
-            });
-        lanes.collect()
-    }
-
-    /// The stages shown: the run's plan once it started, else the settings'.
-    pub(super) fn plan(&self) -> Cow<'_, [(Stage, Duration)]> {
-        match &self.view.run {
-            Some(run) if !run.plan.is_empty() => Cow::Borrowed(&run.plan),
-            _ => Cow::Owned(self.config.plan()),
-        }
-    }
-
-    fn loaded_latency(&self) -> bool {
-        match &self.view.run {
-            Some(run) if !run.plan.is_empty() => run.loaded_latency,
-            _ => self.config.loaded_latency(),
         }
     }
 }

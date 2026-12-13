@@ -7,7 +7,7 @@ import {
   openApp,
   runConfig,
   shapedFleet,
-  type Attempt,
+  repeatRuns,
 } from "./harness";
 import { expect, test } from "../webview";
 
@@ -18,20 +18,13 @@ test(
   async (page) => {
     await using fleet = await shapedFleet([link(100, 100)], { signIn: true });
     await openApp(page, fleet, runConfig("protocol:http3"));
-    const runs: Attempt[] = [];
-    for (let i = 0; i < 2; i++) {
-      await Bun.sleep(20_000);
-      runs.push(await attempt(page, fleet));
-    }
-    for (const run of runs) {
-      expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
+    for (const run of await repeatRuns(page, fleet, [20_000, 20_000])) {
       expect(run.record!.result.multiServer.servers[0]!.throughput.browserProtocol).toBe("h3");
       const { downloads, uploads, quicTransfers } = run.servers[0]!;
       expect(downloads).toBeGreaterThan(0);
       expect(uploads).toBeGreaterThan(0);
       expect(quicTransfers).toBe(downloads + uploads);
     }
-    checkBudget(runs);
   },
   { timeout: 120_000 },
 );

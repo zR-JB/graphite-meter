@@ -17,7 +17,7 @@ import { Segments } from "../kit/segments";
 import { Switch } from "../kit/switch";
 import { tip } from "../kit/tip";
 import type { Shell } from "../shell/api";
-import { DurationGroup, LoadedLatency, StageSwitch } from "./duration";
+import { DurationGroup } from "./duration";
 import { ConnectionPickers } from "./picker";
 import { ServerSelection } from "./servers";
 import { flip } from "../flip";
@@ -264,11 +264,17 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
             <section class="group">
               <h3>Latency probes</h3>
               <p class="hint">
-                Measure before transfers, during them, or both to see added latency.
+                Select Latency in Test stages to measure idle latency. Enable both to see added
+                latency.
               </p>
               <div class="kv">
-                <StageSwitch stage="latency" app={app} edits={edits} />
-                <LoadedLatency app={app} edits={edits} />
+                <Switch
+                  label="Latency during transfers"
+                  tip={() => (run.onlyStage("latency") ? TIP.noTransfer : TIP.loadedLatency)}
+                  checked={() => config().loadedLatency}
+                  disabled={() => run.onlyStage("latency")}
+                  onToggle={(loadedLatency) => configure("probes", { loadedLatency })}
+                />
                 {CADENCE_ROWS.map(([key, label, explained]) => (
                   <div class="stacked">
                     <span ref={tip(explained)}>{label}</span>

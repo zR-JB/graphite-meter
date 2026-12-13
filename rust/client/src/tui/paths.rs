@@ -63,38 +63,33 @@ impl App {
     }
 
     pub(super) fn start_failure(&self) -> Option<String> {
-        let host = self.config.url.as_ref().map(format::authority);
-        match &self.view.check {
-            Check::Failed(failure) if failure.text == UNREACHABLE => {
-                Some(format!("Could not reach {}", host.unwrap_or_default()))
-            }
-            Check::Failed(failure) => {
-                Some(format!("{}: {}", host.unwrap_or_default(), failure.text))
-            }
-            _ if self.could_not_start() => {
-                let failed: Vec<_> = self
-                    .view
-                    .servers
-                    .iter()
-                    .filter_map(|server| Some((&server.name, server.path.as_ref().err()?)))
-                    .collect();
-                let Some(((name, failure), rest)) = failed.split_first() else {
-                    return Some("No test server answered".into());
-                };
-                let first = match failure.reason {
-                    _ if failure.text == UNREACHABLE => format!("Could not reach {name}"),
-                    FailureReason::ServerStopped if rest.is_empty() => {
-                        format!("{name} stopped during the path check; try again when it is back")
-                    }
-                    _ => format!("{name}: {}", text::lowered(failure.reason.label())),
-                };
-                Some(match rest.len() {
-                    0 => first,
-                    more => format!("{first} and {more} more"),
-                })
-            }
-            _ => None,
+        if !self.could_not_start() {
+            return None;
         }
+        if let Check::Failed(failure) = &self.view.check {
+            let host = format::authority(self.config.url.as_ref()?);
+            return Some(if failure.text == UNREACHABLE {
+                format!("Could not reach {host}")
+            } else {
+                format!("{host}: {}", failure.text)
+            });
+        }
+        let Some((server, rest)) = self.view.servers.split_first() else {
+            return Some("No test server answered".into());
+        };
+        let name = &server.name;
+        let failure = server.path.as_ref().err()?;
+        let first = match failure.reason {
+            _ if failure.text == UNREACHABLE => format!("Could not reach {name}"),
+            FailureReason::ServerStopped if rest.is_empty() => {
+                format!("{name} stopped during the path check; try again when it is back")
+            }
+            _ => format!("{name}: {}", text::lowered(failure.reason.label())),
+        };
+        Some(match rest.len() {
+            0 => first,
+            more => format!("{first} and {more} more"),
+        })
     }
 
     pub(super) fn address_failed(&self) -> bool {
@@ -106,7 +101,10 @@ impl App {
         };
         match &self.view.check {
             Check::Failed(failure) => failure.text == UNREACHABLE,
-            _ => !self.view.servers.is_empty() && self.view.servers.iter().all(unreachable),
+            Check::Ready => {
+                !self.view.servers.is_empty() && self.view.servers.iter().all(unreachable)
+            }
+            _ => false,
         }
     }
 

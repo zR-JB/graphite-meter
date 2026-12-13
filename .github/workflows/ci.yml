@@ -33,6 +33,7 @@ jobs:
       code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
       full: ${{ (github.event_name != 'pull_request' || steps.filter.outputs.code == 'true') && !github.event.pull_request.draft }}
       native: ${{ github.event_name != 'pull_request' || steps.filter.outputs.native != 'false' }}
+      packages: ${{ github.event_name != 'pull_request' || steps.filter.outputs.packages != 'false' }}
       groups: ${{ github.event_name == 'pull_request' && steps.filter.outputs.network == 'false' && '["browser"]' || '["browser","network"]' }}
       chrome: ${{ steps.browsers.outputs.chrome }}
       firefox: ${{ steps.browsers.outputs.firefox }}
@@ -266,7 +267,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     needs: plan
-    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.native == 'true'
+    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.packages == 'true'
     env:
       VERSION: 0.0.0-ci
       GM_CLIENT_REVISION: source
@@ -319,7 +320,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     needs: plan
-    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.native == 'true'
+    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.packages == 'true'
     # One runner per TUI platform of rust/Cargo.toml; staging refuses a missing or extra archive.
     strategy:
       matrix:
@@ -362,7 +363,7 @@ jobs:
     runs-on: windows-11-arm
     timeout-minutes: 15
     needs: [plan, tui]
-    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.native == 'true'
+    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.packages == 'true'
     defaults:
       run: {shell: bash}
     env:
@@ -391,7 +392,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     needs: [plan, image, tui]
-    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.native == 'true'
+    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.packages == 'true'
     env:
       VERSION: 0.0.0-ci
     steps:

@@ -333,6 +333,12 @@ test("legal notices recover through Retry and keep focus in the dialog", async (
   await dialog.button("Retry").click();
   await expect(dialog).toContainText("Third-party software");
 
+  const close = dialog.button("Close About & legal");
+  await close.click();
+  await page.blockRequests(["*legal/about.json*"]);
+  await page.button("About & legal").click();
+  await expect(dialog).toContainText("Rust crates");
+
   // A link's label never breaks, at any width.
   for (const width of [1280, 600, 390]) {
     await page.setViewportSize({ width, height: 900 });
@@ -349,7 +355,6 @@ test("legal notices recover through Retry and keep focus in the dialog", async (
   }
 
   const link = dialog.locator(".group:last-child .component:last-child .where a:last-child");
-  const close = dialog.button("Close About & legal");
   await link.focus();
   // Past the last control a modal hands focus to the browser, never the page; only Chrome has its UI headless.
   if (browser !== "chrome") return;

@@ -1,8 +1,7 @@
 # Terminal client
 
-`graphite-meter-client` runs the browser's measurement from a terminal. It tests against one to four test servers,
-lets you choose the throughput and latency paths independently, measures idle and loaded latency, and times
-throughput at the receiver. It has an interactive console and a report mode for scripts.
+Run `graphite-meter-client` interactively or use `--report` for scripts. Both modes use the same
+[measurement rules](MEASUREMENTS.md#client-differences) on up to four servers.
 
 <div align="center">
 
@@ -15,45 +14,35 @@ throughput at the receiver. It has an interactive console and a report mode for 
 
 ## Install
 
-Each [release](https://github.com/zR-JB/graphite-meter/releases) attaches one archive per platform, holding the
-executable and its license notices (`--legal` prints them too). The Linux builds are static.
+[Download a release](https://github.com/zR-JB/graphite-meter/releases/latest) for Linux (static tar.gz)
+or Windows (zip). Replace `X.Y.Z` with the version and `amd64` with `arm64` if needed.
+[Verify the archive](DEPLOYMENT.md#without-docker) with
+`gh release verify-asset vX.Y.Z FILE -R zR-JB/graphite-meter`.
 
-| Platform       | Archive                                          |
-| -------------- | ------------------------------------------------ |
-| Linux, amd64   | `graphite-meter-client_X.Y.Z_linux_amd64.tar.gz` |
-| Linux, arm64   | `graphite-meter-client_X.Y.Z_linux_arm64.tar.gz` |
-| Windows, amd64 | `graphite-meter-client_X.Y.Z_windows_amd64.zip`  |
-| Windows, arm64 | `graphite-meter-client_X.Y.Z_windows_arm64.zip`  |
-
-To check that a download is the one the release published, run
-`gh release verify-asset vX.Y.Z FILE -R zR-JB/graphite-meter` ([details](DEPLOYMENT.md#without-docker)).
+Linux
 
 ```sh
 tar -xzf graphite-meter-client_X.Y.Z_linux_amd64.tar.gz
 ./graphite-meter-client_X.Y.Z_linux_amd64/graphite-meter-client --url http://192.168.1.20:7246
 ```
 
-On Windows, extract the zip and run the client in PowerShell:
+Windows PowerShell
 
 ```powershell
 Expand-Archive graphite-meter-client_X.Y.Z_windows_amd64.zip -DestinationPath .
 .\graphite-meter-client_X.Y.Z_windows_amd64\graphite-meter-client.exe --url http://192.168.1.20:7246
 ```
 
-The server itself ships for Linux; on Windows, see [running the server on Windows](DEPLOYMENT.md#on-windows). To
-build the client from source, see the [development guide](DEVELOPMENT.md#commands).
+For a [Windows server](DEPLOYMENT.md#on-windows) use Docker Desktop or WSL2. See
+[Development](DEVELOPMENT.md#commands) for source builds.
 
 ## The server address
 
-`--url` names the Graphite Meter server, and its server catalog lists the test servers. Without `--url` the console
-asks for the address. A pasted page URL works too, because only its origin is used.
+Pass `--url` or enter the server address when prompted. The client uses only the origin of a pasted URL.
+Without a scheme it chooses HTTP for loopback, private or link-local IPs, single-label names and names ending
+in `.localhost`, `.local`, `.lan`, `.home.arpa` or `.internal`. Otherwise it chooses HTTPS, with no HTTP fallback.
 
-An address without a scheme gets `http://` when its host is on the local network and `https://` otherwise. Local
-means a loopback, private or link-local IP address, a name without a dot (`nas:7246`), or a name ending in
-`.localhost`, `.local`, `.lan`, `.home.arpa` or `.internal`. HTTPS never falls back to HTTP.
-
-When Remember this server is on (Tab on the address card, or the row in the settings), the client keeps the address
-for the next start, and that start needs no `--url`. Turning it off deletes the file, and nothing else is kept.
+**Remember this server** (Tab on the address card) saves only the address. Turn it off to delete the file.
 
 | System  | File                                                                             |
 | ------- | -------------------------------------------------------------------------------- |
@@ -62,89 +51,67 @@ for the next start, and that start needs no `--url`. Turning it off deletes the 
 
 ## Sign-in
 
-A server with [authentication](DEPLOYMENT.md#authentication) asks the console to sign in. The console shows a short
-code and the server's approval page, and Enter (or o) opens the page in your browser. Sign in there as usual, check
-that the page shows the same code, and approve. The approval waits up to 2 minutes.
+For a [protected server](DEPLOYMENT.md#authentication), press Enter or **o** to open its approval page.
+Sign in and approve within two minutes only if the codes match. The client receives an in-memory
+measurement grant bound to the server's HTTPS origin. It never sees the password. Signing out revokes the grant.
 
-The client never sees the operator password. It receives a measurement-only grant bound to that server's HTTPS
-origin and keeps it in memory until it exits, and signing out on the server revokes it. Sign-in needs an `https://`
-address and TLS verification, so it is refused over HTTP and with `--insecure`. Report mode cannot sign in, so
-against a protected server it ends with "Sign-in required" and status 1.
+Approval requires verified HTTPS. HTTP and `--insecure` block sign-in. Report mode returns status 1
+if any selected server requires sign-in.
 
 ## Flags
 
 Durations take units such as `800ms`, `4s` or `1m30s`. Boolean flags accept `true`, `false`, `1` or `0`
 (`--skip-loaded-latency=false`).
 
-| Flag                                             | Default                   | Meaning                                                                                   |
-| ------------------------------------------------ | ------------------------- | ----------------------------------------------------------------------------------------- |
-| `--url <origin>`                                 | the remembered server     | The Graphite Meter server. Required in report mode unless a server is remembered.         |
-| `--server <id>`                                  | the catalog's default     | A test server ID from the server catalog; repeat for up to 4.                             |
-| `--stages <list>`                                | `latency,download,upload` | `latency` (`ping`), `download` (`down`), `upload` (`up`), `bidirectional` (`bidi`); they run in this order. |
-| `--latency-duration`                             | `4s`                      | Measured time of the latency stage, 1 s to 24 h and within every test server's limit.     |
-| `--download-/--upload-/--bidirectional-duration` | `10s`                     | The same for each transfer stage.                                                         |
-| `--warmup`                                       | `800ms`                   | Before each stage, 0 to 4 s; stretched to at least 10 idle round trips, at most 4 s.      |
-| `--throughput-origin`, `--latency-origin`        | `auto`                    | An origin from discovery, or `auto`.                                                      |
-| `--throughput-protocol`                          | `auto`                    | `http1`, `http2` or `http3` for a negotiated throughput origin.                           |
-| `--throughput-transport`                         | `auto`                    | `fetch-stream` or `webtransport`.                                                         |
-| `--latency-transport`                            | `auto`                    | `websocket` or `webtransport`.                                                            |
-| `--ping`                                         | `reply-driven`            | Idle probe interval: `reply-driven`, `fast` (80 ms), `medium` (250 ms), `slow` (600 ms) or 80 ms to 15 s. |
-| `--loaded-ping`                                  | `medium`                  | Loaded probe interval, the same values.                                                   |
-| `--skip-loaded-latency`                          | `true`                    | Skip loaded latency if the Latency stage is off; with that stage on, transfers probe.     |
-| `--auto-streams`                                 | `6`                       | HTTP/1.1 stream limit per direction, 1 to 14.                                             |
-| `--streams`                                      | `0`                       | Exact stream count per server and direction, 1 to 14; `0` is automatic.                   |
-| `--insecure`                                     | `false`                   | Skip TLS certificate verification. Sign-in is refused.                                    |
-| `--report`                                       | `false`                   | Run once without the console; automatic when stdout is not a terminal.                   |
-| `--version`, `--legal`, `--help`                 |                           | Print the version, the license notices or the usage, and exit.                            |
+| Flag | Default | Values |
+| --- | --- | --- |
+| `--url` | Remembered server | Catalog origin. Required in report mode without a saved address. |
+| `--server` | Catalog default | Repeat for up to four server IDs. |
+| `--stages` | `latency,download,upload` | Comma-separated, in fixed run order of `latency`, `download`, `upload`, `bidirectional`. Aliases are `ping`, `down`, `up`, `bidi`. |
+| `--latency-duration` | `4s` | 1 s to 24 h, within each server's limit. |
+| `--download-duration`, `--upload-duration`, `--bidirectional-duration` | `10s` each | Same limits. |
+| `--warmup` | `800ms` | 0–4 s before each stage, extended to ten RTTs up to 4 s. |
+| `--throughput-origin`, `--latency-origin` | `auto` | Discovered origin. |
+| `--throughput-protocol` | `auto` | `http1`, `http2` or `http3` on negotiated origins. |
+| `--throughput-transport` | `auto` | `fetch-stream` or `webtransport`. |
+| `--latency-transport` | `auto` | `websocket` or `webtransport`. |
+| `--ping`, `--loaded-ping` | `reply-driven` idle, `medium` loaded | `reply-driven`, `fast` (80 ms), `medium` (250 ms), `slow` (600 ms) or 80 ms–15 s. |
+| `--skip-loaded-latency` | `true` | Skip probes during transfers when idle latency is off. |
+| `--auto-streams` | `6` | HTTP/1.1 streams per direction, 1–14. |
+| `--streams` | `0` | Exact count per server and direction, 1–14. Zero selects automatic. |
+| `--insecure` | `false` | Disable certificate verification. Blocks sign-in. |
+| `--report` | `false` | Run once. Automatic when stdout is redirected. |
+| `--version`, `--legal`, `--help` | | Print version, notices or usage and exit. |
+
+The terminal always probes transfers when the Latency stage runs. To probe during a download
+without an idle stage, override the default.
+
+```sh
+graphite-meter-client --url https://meter.example.net --stages download --skip-loaded-latency=false --report
+```
 
 ## Console
 
-Press **Enter** or click **Start test** below the time estimate. At 80 columns and wider, the console also
-shows connection details when space allows. During a test, the switches show progress and the dial follows
-the active stage. Afterward, use ← and → to cycle through the transfer results.
+Press **Enter** to start and **?** for all keys. Click controls or use the wheel to scroll.
+Hold Shift to select text. Settings changes apply to the next run. On exit the console prints the latest report.
 
-Press **s** for Settings. Select **Bidirectional** under **Stages** to measure both directions at once.
-Turning it off removes the fourth switch from the console. Press **d** for Details, including paths, rates
-and failures, or **?** for the available keys.
-
-Every selected test server is probed for latency. The console shows the first selected server's latency, or a
-surviving server's once the first one leaves the test. l switches the server shown. A test server that fails its
-check leaves the test, and the test continues and ends Partial.
-
-| Keys                       | Where         | Action                                                             |
-| -------------------------- | ------------- | ------------------------------------------------------------------ |
-| enter, space, r            | console       | Start a test, or run again.                                        |
-| esc, space, r              | console, test | Stop the test; esc first closes Settings, Details or Keys.         |
-| 1, 2, 3                    | console       | Toggle latency, download or upload.                                |
-| 4                          | console       | Turn off bidirectional when shown. Enable it again in Settings.     |
-| ← →                        | console       | Cycle through the transfer results on the dial.                    |
-| s, d, ?                    | console       | Settings, Details, Keys; esc or the same key closes them.          |
-| l                          | console       | With several test servers, the server whose latency is shown.      |
-| v                          | console       | Check the server again.                                            |
-| ↑ ↓ (k j, tab), ← →        | settings      | Move; change the focused value.                                    |
-| enter, space, r            | settings      | Edit or open the row; switch it on or off; start or stop a test.   |
-| ← →, home, end, enter, esc | editing       | Move the cursor, apply, cancel.                                    |
-| tab                        | address card  | Remember this server, or forget it.                                |
-| ↑ ↓, space, enter, esc     | test servers  | Move, select, apply, cancel.                                       |
-| enter (o), esc             | sign-in       | Open the sign-in page, cancel sign-in.                             |
-| ↑ ↓                        | Details, Keys | Scroll.                                                            |
-| pgup, pgdn, home, end      | Details       | Scroll by a page, to the top, to the end.                         |
-| q                          | anywhere      | Quit; a running test stops first. While editing, q is typed.       |
-| ctrl+c                     | anywhere      | Stop the test and quit; a second ctrl+c quits at once.             |
-
-The mouse works too. A click presses the run key, a stage switch, a key in the bottom bar or a row, and the wheel
-scrolls a sheet or moves the focus in the settings. Hold Shift to select text. When the console exits after a test,
-it prints the report to stdout.
-
-The console asks the terminal for its background color and picks a light or dark palette to match; on Windows it
-assumes a dark background. It sets the window title while it runs and restores the previous one on exit. Windows
-Terminal, ConEmu and Ghostty also show the test's progress in their tab or taskbar.
+| Where | Keys | Action |
+| --- | --- | --- |
+| Console | Enter, Space, r | Start or rerun. During a test use Esc, Space or r to stop. |
+| Console | 1, 2, 3, 4 | Toggle a visible stage. Enable Bidirectional in Settings with Space. |
+| Console | ← →, l, v | Cycle transfer results, change the displayed latency server, recheck the server. |
+| Console | s, d, ? | Settings, Details, Keys. Esc closes the panel. |
+| Settings | ↑ ↓ or k j or Tab, ← → | Move focus, change a value. |
+| Settings | Enter, Space, r | Edit a duration or open a row, toggle a switch, start or stop. |
+| Server list | ↑ ↓, Space, Enter, Esc | Move, select, apply, cancel. |
+| Editing | ← →, Home, End, Enter, Esc | Move, jump, apply, cancel. |
+| Details | ↑ ↓, PgUp, PgDn, Home, End | Scroll by line, page or to either end. |
+| Anywhere | q, Ctrl+C | Quit. While editing, q inserts text. A second Ctrl+C quits immediately. |
 
 ## Report mode
 
-With `--report`, or when stdout is not a terminal, the client runs one test without the console. It writes each
-stage's name to stderr as the stage starts, and it writes the report to stdout at the terminal's width, or at 100
-columns when stdout is a file or pipe.
+Report mode writes stage names to stderr and a report to stdout at terminal width (100 columns for a file
+or pipe). Other servers can continue when a selected server fails.
 
 | Status | Meaning                                                                         |
 | ------ | ------------------------------------------------------------------------------- |
@@ -155,20 +122,19 @@ columns when stdout is a file or pipe.
 | 141    | On Unix, the report was written into a closed pipe.                             |
 | 143    | SIGTERM, or closing the Windows console, stopped the test.                      |
 
-A signal stops the test, and the report still prints; before the test started, stderr says "Test stopped before it
-started." instead. A second signal exits at once with its own status, and a signal after the test finished does not
-change the status.
+A signal during a test still allows a report. Before Start, the client reports cancellation on stderr.
+A second signal exits immediately. A signal after completion leaves the status unchanged.
 
 ## Environment
 
-| Variable                        | Effect                                                                                                                 |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `HTTPS_PROXY`, `HTTP_PROXY`     | The proxy for `https://` and `http://` servers, given as an `http://`, `https://`, `socks5://` or `socks5h://` URL with optional credentials. Lowercase names work too, and `ALL_PROXY` is not read. |
-| `NO_PROXY`                      | A comma-separated list of names (`example.com` with its subdomains, `.example.com` the subdomains only), IP addresses, CIDRs and `host:port` entries. `*` bypasses every proxy. Loopback and `localhost` never use a proxy. |
-| `SSL_CERT_FILE`, `SSL_CERT_DIR` | On Linux, `SSL_CERT_FILE` replaces the system CA bundle and `SSL_CERT_DIR`, a list separated like `PATH`, the system certificate directories; each one unset keeps the system's. On Windows, either one replaces the system's certificates. |
-| `NO_COLOR`                      | No color, though a terminal still gets bold text.                                                                      |
-| `CLICOLOR_FORCE`, `FORCE_COLOR` | Color even when stdout is not a terminal or `TERM=dumb`.                                                               |
-| `COLORTERM`, `TERM`             | The color depth. `COLORTERM=truecolor` or `24bit`, a `TERM` ending in `direct` or naming a 24-bit terminal such as `kitty`, `foot` or `wezterm`, and Windows Terminal give 24-bit color. `screen` and `tmux` give 256 colors even with `COLORTERM` set, any other `TERM` with `256color` gives 256 colors, and anything else gives 16. A Windows console without `TERM` gets 24-bit color. |
+| Variable | Effect |
+| --- | --- |
+| `HTTPS_PROXY`, `HTTP_PROXY` | HTTP, HTTPS, SOCKS5 or SOCKS5H proxy URL with optional credentials. Lowercase names work. `ALL_PROXY` is ignored. |
+| `NO_PROXY` | Comma-separated names, IPs, CIDRs or `host:port` entries. `example.com` includes subdomains, `.example.com` only subdomains, `*` all hosts. Loopback and localhost always bypass proxies. |
+| `SSL_CERT_FILE`, `SSL_CERT_DIR` | On Linux replace the system bundle or certificate directories independently. Separate directories as in `PATH`. On Windows either variable replaces system certificates. |
+| `NO_COLOR` | Disable color. Terminals retain bold text. |
+| `CLICOLOR_FORCE`, `FORCE_COLOR` | Force color even for pipes or `TERM=dumb`. |
+| `COLORTERM`, `TERM` | Select 16, 256 or 24-bit color. `screen` and `tmux` use 256 colors. |
 
-If the client cannot use a proxy variable, every request that would go through that proxy fails and names the
-variable. HTTP/3 and WebTransport connect directly over UDP, without the proxy.
+Invalid proxy settings fail affected requests and identify the variable. HTTP/3 and WebTransport always
+connect directly over UDP.

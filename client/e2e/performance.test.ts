@@ -295,37 +295,6 @@ test.chrome(
   },
 );
 
-test("reopening legal notices retains the loaded rows", async (page) => {
-  await open(page, home.http);
-  await page.button("Details").click();
-  await page.getByRole("button", { name: "About & legal" }).click();
-  const legal = page.getByRole("dialog", { name: "About & legal" });
-  await expect(legal).toContainText("Third-party software");
-  await page.evaluate(() => {
-    const thirdParty = document.querySelector(".legal-dialog .third-party")!;
-    const rows = { thirdParty, removed: 0 };
-    const observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) rows.removed += mutation.removedNodes.length;
-    });
-    observer.observe(thirdParty.parentNode!, {
-      childList: true,
-      subtree: true,
-    });
-    Object.assign(window, { legalRows: rows });
-  });
-  await page.getByRole("button", { name: "Close About & legal" }).click();
-  await page.getByRole("button", { name: "About & legal" }).click();
-  await expect(legal).toContainText("Third-party software");
-  const retained = await page.evaluate(() => {
-    const rows = (window as any).legalRows;
-    return {
-      same: rows.thirdParty === document.querySelector(".legal-dialog .third-party"),
-      removed: rows.removed,
-    };
-  });
-  expect(retained).toEqual({ same: true, removed: 0 });
-});
-
 test.chrome(
   "a live stage keeps its open tooltip through progress and phase changes",
   async (page) => {

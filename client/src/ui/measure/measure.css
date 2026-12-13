@@ -103,11 +103,6 @@
     grid-area: duration;
     container: duration / inline-size;
     min-width: 0;
-    & > .kv {
-      --row-inset: 2px;
-      margin-top: var(--space-2);
-      border: none;
-    }
   }
   .duration-choice {
     display: flex;
@@ -374,18 +369,7 @@
     color: var(--tone);
     background: radial-gradient(ellipse 46% 44%, var(--tone-wash), transparent);
     &:has(canvas:not([hidden])) {
-      --light: color-mix(in srgb, currentColor 13%, transparent);
-      background:
-        radial-gradient(
-          ellipse var(--wing) 28% at calc(var(--wing) / 2) 56%,
-          var(--light),
-          transparent
-        ),
-        radial-gradient(
-          ellipse var(--wing) 28% at calc(100% - var(--wing) / 2) 56%,
-          var(--light),
-          transparent
-        );
+      background: none;
     }
     & span {
       position: absolute;
@@ -393,6 +377,11 @@
       width: var(--wing);
       height: 44%;
       overflow: clip;
+      background: radial-gradient(
+        ellipse 75% 50%,
+        color-mix(in srgb, currentColor 13%, transparent),
+        transparent
+      );
       --fade: transparent, black 16% 58%, transparent;
       mask-image: linear-gradient(to left, var(--fade));
       pointer-events: auto;
@@ -1309,80 +1298,28 @@
   }
   .chip-bar {
     position: absolute;
-    inset: 0 var(--space-3) 2px;
-    z-index: -1;
-    opacity: 0;
-    transition: opacity var(--dur-graph) var(--ease-out);
-    :is(.chip--warmup, .chip--active, .chip--recovering, .stopped) &::before {
-      content: "";
-      position: absolute;
-      inset: auto 0 0;
-      height: 3px;
-      background: repeating-linear-gradient(to right, var(--tone-line) 0 1px, transparent 1px 6px);
-    }
-  }
-  .instrument:has(.run-button.running) .chip:not(.chip--off, .chip--pending) .chip-bar,
-  .chip.stopped .chip-bar {
-    opacity: 1;
-  }
-  .chip-window {
-    position: absolute;
-    inset: 0 0 0 var(--lead);
+    inset: auto var(--space-2) var(--space-1);
+    height: 3px;
     overflow: hidden;
-  }
-  .chip-fill,
-  .chip-lead {
-    position: absolute;
-    inset: 0;
-    transition: transform var(--dur-stage) var(--ease-out-head);
-    &.is-live,
-    .chip--warmup &.chip-lead {
-      transition: none;
+    border-radius: var(--r-full);
+    background: var(--tone-wash);
+    opacity: 0;
+    :is(.chip--warmup, .chip--active, .chip--recovering, .stopped) & {
+      opacity: 1;
     }
   }
   .chip-fill {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--tone);
     transform: translateX(-100%);
-    &::before,
-    &.is-live::after {
-      content: "";
-      position: absolute;
-      bottom: 1px;
-      height: 2px;
-      border-radius: var(--r-full);
-      background: var(--tone);
-    }
-    &::before {
-      width: 100%;
-      left: 0;
-      opacity: 0.72;
-    }
-    &.is-live::after {
-      right: 0;
-      width: 6px;
-      height: 4px;
-      bottom: 0;
-      box-shadow:
-        0 0 9px var(--tone),
-        -5px 0 14px 6px var(--tone-wash);
-    }
-    .chip--partial &::before {
-      background: repeating-linear-gradient(90deg, var(--tone) 0 6px, transparent 6px 9px);
-    }
-    .chip--failed &::before {
-      background: var(--err);
+    .chip--warmup & {
+      opacity: 0.6;
     }
     .chip--recovering & {
       animation: stall-pulse var(--dur-pulse) var(--ease-out) infinite;
     }
-  }
-  .chip-lead {
-    inset: auto auto 1px 0;
-    height: 2px;
-    width: var(--lead);
-    border-radius: var(--r-full);
-    background: var(--phase-warmup);
-    transform: scaleX(0);
-    transform-origin: left center;
   }
   .chip-row {
     display: grid;

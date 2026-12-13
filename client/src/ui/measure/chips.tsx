@@ -154,57 +154,37 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
     return look() === "pending" && starting ? CHIPS.lockedStarting : CHIPS.lockedUntilEnd;
   });
 
-  const fill = (
-    <span
-      class={() => (timed() ? "chip-fill is-live" : "chip-fill")}
-      data-tone={() => (look() === "recovering" ? "warn" : undefined)}
-    />
-  ) as HTMLElement;
-  const lead = (<span class="chip-lead" />) as HTMLElement;
+  const fill = (<span class="chip-fill" />) as HTMLElement;
   const bar = (
-    <span class="chip-bar" aria-hidden="true">
-      {lead}
-      <span class="chip-window">{fill}</span>
+    <span
+      class="chip-bar"
+      aria-hidden="true"
+      data-tone={() => (look() === "recovering" ? "warn" : undefined)}
+    >
+      {fill}
     </span>
   ) as HTMLElement;
-  // The warmup's share of the stage as planned; a stage without one fills the whole bar.
-  const leadShare = computed(() => {
-    const warmup = duration().warmupMs;
-    return warmup > 0 ? warmup / (warmup + lengthMs()) : 0;
-  });
-  effect(() => {
-    const share = leadShare();
-    bar.style.setProperty("--lead", `${share * 100}%`);
-  });
   const full = new Figure("full");
   const short = new Figure("short");
-  // The bar: its warmup's lead, then its window's progress; a stopped stage keeps the share it reached, a settled one is full.
-  const stopped = computed(() => state() === "stopped" && run.stage() === stage);
-  const warming = computed(() => look() === "warmup" || (stopped() && live.endedIn() === "warmup"));
-  const clocked = computed(() => {
-    const now = look();
-    return now === "active" || now === "recovering" || stopped();
+  const stopped = computed(() => selected() && state() === "stopped" && run.stage() === stage);
+  const showing = computed(() => runningStage(state()) || stopped());
+  const leadShare = computed(() => {
+    const plan = live.shownPlan().duration;
+    return plan.warmupMs / (plan.warmupMs + plan[`${stage}Ms`]);
   });
   let progress = Number.NaN;
-  let warmed = Number.NaN;
   let tenths = Number.NaN;
   const draw = (now: number) => {
-    const looks = look.peek();
+    const warmup = live.endedIn.peek() === "warmup";
     const length = live.budget.peek();
     const clock = live.phaseClock.at(now);
     const share = length > 0 ? Math.min(1, clock / length) : 0;
-    const done = selected.peek() && settled(state.peek());
-    // Reduced motion draws the warmup's lead at its length, without the fill.
-    const lit = warming.peek()
-      ? reducedMotion.peek() && looks === "warmup" && length > 0
-        ? 1
-        : share
-      : done || clocked.peek()
-        ? 1
-        : 0;
-    const next = done ? 1 : clocked.peek() && !warming.peek() ? share : 0;
-    // Plain transforms, not custom properties: Chrome then restyles each from its previous style.
-    if (!(Math.abs(lit - warmed) < 5e-4)) lead.style.transform = `scaleX(${(warmed = lit)})`;
+    const lead = leadShare.peek();
+    const next = !showing.peek()
+      ? 0
+      : warmup
+        ? lead * (reducedMotion.peek() && !stopped.peek() ? 1 : share)
+        : lead + (1 - lead) * share;
     if (!(Math.abs(next - progress) < 5e-4))
       fill.style.transform = `translateX(${((progress = next) - 1) * 100}%)`;
     if (timed.peek() && Math.round(clock / 100) !== tenths) {
@@ -212,17 +192,17 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
       full.set(fmtProgress(clock, length));
       short.set(compactTime(fmtDuration(clock, 1)));
     }
-    return (clocked.peek() || looks === "warmup") && live.active(now);
+    return showing.peek() && live.active(now);
   };
   const wake = painter(draw, props.away);
   effect(() => {
-    look();
-    timed();
-    if (clocked() || warming()) {
+    if (showing()) {
+      timed();
+      stopped();
+      live.endedIn();
       live.budget();
-      run.running();
+      leadShare();
     }
-    leadShare();
     tenths = Number.NaN;
     wake();
   });

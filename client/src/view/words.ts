@@ -373,7 +373,7 @@ export const TIP = {
   saveResults: `Save results\nKeeps the newest ${HISTORY_LIMIT.toLocaleString("en-US")} results in this browser\nNothing is uploaded`,
   idleCadence: `Idle probe interval\nReply: the next probe leaves on each reply, 1 ms apart at least\n${SPACINGS}`,
   loadedCadence: `Loaded probe interval\nProbes during transfers, start to start\n${SPACINGS}`,
-  idleLatencyStage: "Idle latency stage\nMeasure round trips before transfers",
+  idleLatencyStage: "Latency stage\nMeasure round trips before transfers",
   loadedLatency:
     "Latency during transfers\nMeasure round trips during each transfer without adding a stage",
   noTransfer: "Latency during transfers\nSelect a transfer stage to measure latency under load",

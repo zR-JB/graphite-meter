@@ -69,7 +69,6 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
         "connection",
         "duration",
         "times",
-        "probes",
         "lanes",
         "record",
       ]);

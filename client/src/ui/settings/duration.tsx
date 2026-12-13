@@ -22,44 +22,6 @@ import { Unfold } from "./unfold";
 type DurationKey = keyof TestConfig["duration"];
 const NAME = { short: "Short", medium: "Medium", long: "Long", custom: "Custom" } as const;
 
-export function StageSwitch(props: { app: App; edits: Edits; stage: "latency" | "bidirectional" }) {
-  const {
-    stage,
-    edits,
-    app: { run },
-  } = props;
-  const idle = stage === "latency";
-  return (
-    <Switch
-      label={idle ? "Idle latency stage" : "Bidirectional stage"}
-      tip={() =>
-        run.onlyStage(stage) ? TIP.lastStage : idle ? TIP.idleLatencyStage : TIP.bidirectionalStage
-      }
-      checked={() => run.upcoming().stages[stage]}
-      disabled={() => !run.canToggle(stage)}
-      onToggle={() => edits.edit(idle ? "probes" : "duration", () => run.toggleStage(stage))}
-    />
-  );
-}
-
-export function LoadedLatency({ app, edits }: { app: App; edits?: Edits }) {
-  const { run } = app;
-  const idleOnly = () => run.onlyStage("latency");
-  return (
-    <Switch
-      label="Latency during transfers"
-      tip={() => (idleOnly() ? TIP.noTransfer : TIP.loadedLatency)}
-      checked={() => run.upcoming().loadedLatency}
-      disabled={idleOnly}
-      onToggle={(loadedLatency) => {
-        const change = () => run.configure({ loadedLatency });
-        if (edits) edits.edit("probes", change);
-        else flip(change);
-      }}
-    />
-  );
-}
-
 export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?: Edits }) {
   const { app, custom, edits } = props;
   const config = app.run.upcoming;
@@ -94,17 +56,7 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
             custom.set(false);
         };
         if (edits && preset !== "custom") choose();
-        else
-          flip(choose, [
-            "dial",
-            "connection",
-            "duration",
-            "times",
-            "probes",
-            "station",
-            "run",
-            "plan",
-          ]);
+        else flip(choose, ["dial", "connection", "duration", "times", "station", "run", "plan"]);
       }}
     />
   );
@@ -166,9 +118,6 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
             </div>
           )}
         </Show>
-        <div class="kv" data-flip="probes">
-          <LoadedLatency app={app} />
-        </div>
       </div>
     );
   const segment = (stage: Stage) => {
@@ -214,7 +163,13 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
         </div>
         <Unfold when={custom}>{times}</Unfold>
         {warmupRow()}
-        <StageSwitch stage="bidirectional" app={app} edits={edits} />
+        <Switch
+          label="Bidirectional stage"
+          tip={() => (app.run.onlyStage("bidirectional") ? TIP.lastStage : TIP.bidirectionalStage)}
+          checked={bidirectional}
+          disabled={() => !app.run.canToggle("bidirectional")}
+          onToggle={() => edit(() => app.run.toggleStage("bidirectional"))}
+        />
         <Switch
           label="Finish stable stages early"
           tip={TIP.earlyFinish}

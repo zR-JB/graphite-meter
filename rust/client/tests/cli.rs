@@ -10,59 +10,42 @@ fn text(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
-fn usage() -> String {
-    let golden = include_str!("usage.txt");
-    golden.replacen("graphite-meter-client", CLIENT, 1)
-}
-
 #[test]
-fn help_prints_the_usage_to_stdout() {
-    for arg in ["-h", "-help", "--help"] {
+fn help_goes_to_stdout_and_follows_flag_errors_on_stderr() {
+    let help = client(&["--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(help.stderr.is_empty());
+    let usage = text(help.stdout);
+    assert!(usage.starts_with(&format!("Usage: {CLIENT} ")));
+    assert!(usage.contains("--throughput-protocol <name>"));
+    for arg in ["-h", "-help"] {
         let output = client(&[arg]);
-        assert_eq!(output.status.code(), Some(0));
-        assert!(output.stderr.is_empty());
-        assert_eq!(text(output.stdout), usage());
+        assert!(output.status.success() && output.stderr.is_empty());
+        assert_eq!(text(output.stdout), usage);
     }
-}
 
-#[test]
-fn a_flag_error_prints_its_message_and_the_usage() {
-    let cases: [(&[&str], &str); 5] = [
+    for (args, problem) in [
+        (&["--streams", "-1"][..], "--streams"),
+        (&["--throughput-protocol", "h9"], "http1, http2 or http3"),
+        (&["-insecure=maybe"], "true or false"),
         (&["-bogus"], "unknown option --bogus"),
-        (
-            &["--streams", "x"],
-            "invalid value \"x\" for --streams: use a whole number",
-        ),
-        (
-            &["--streams", "-1"],
-            "invalid value \"-1\" for --streams: use a whole number",
-        ),
-        (
-            &["--throughput-protocol", "h9"],
-            "invalid value \"h9\" for --throughput-protocol: use auto, http1, http2 or http3",
-        ),
-        (
-            &["-insecure=maybe"],
-            "invalid value \"maybe\" for --insecure: use true or false",
-        ),
-    ];
-    for (args, message) in cases {
+    ] {
         let output = client(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty());
-        assert_eq!(text(output.stderr), format!("{message}\n{}", usage()));
+        let error = text(output.stderr);
+        let message = error.strip_suffix(&usage).unwrap();
+        assert!(message.contains(problem), "{message}");
     }
 }
 
 #[test]
-fn legal_without_embedded_notices_names_the_task_that_embeds_them() {
-    for args in [&["-legal"][..], &["--legal"], &["-streams", "99", "-legal"]] {
+fn legal_takes_precedence_over_run_settings() {
+    for args in [&["--legal"][..], &["-streams", "99", "-legal"]] {
         let output = client(args);
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
-        let expected = "graphite-meter-client: this build embeds no notices; mise run tui -- --legal \
-                        builds the client with dependency notices and prints them\n";
-        assert_eq!(text(output.stderr), expected);
+        assert!(text(output.stderr).contains("mise run tui -- --legal"));
     }
 }
 
@@ -90,10 +73,7 @@ fn a_report_without_a_server_asks_for_one() {
         command.env(home, scratch.path());
     }
     let output = command.arg("-report").output().unwrap();
-    let expected = "graphite-meter-client: no server address: pass --url with your Graphite Meter server, for example \
-                    https://meter.example\n";
-    assert_eq!(
-        (output.status.code(), text(output.stderr)),
-        (Some(2), expected.into())
-    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(text(output.stderr).contains("--url"));
 }

@@ -1,12 +1,10 @@
 # Server reference
 
-Every server command, setting and limit. The [deployment guide](DEPLOYMENT.md) shows how to use them, and the
-terminal client has [its own flags](TERMINAL.md#flags).
+See [Deployment](DEPLOYMENT.md) for examples and [Terminal](TERMINAL.md#flags) for client flags.
 
 ## Commands
 
-The server executable is `/graphite-meter` in the image and `graphite-meter-server` in a release archive or a
-source build. Besides serving, it takes these commands:
+Run `/graphite-meter` in the image or `graphite-meter-server` from an archive or source build.
 
 | Command                | Effect                                                                                              |
 | ---------------------- | --------------------------------------------------------------------------------------------------- |
@@ -18,10 +16,9 @@ source build. Besides serving, it takes these commands:
 
 ## Settings
 
-The environment loads first, and a flag overrides it. Rows marked _env only_ have no flag, so secrets stay out of
-process arguments. Listen addresses take `:port` or `host:port`, durations take units such as `90s`, `5m` or `2h`,
-and booleans take `true`, `false`, `1` or `0`. A configuration error stops the server with exit status 1 and names
-the setting.
+Flags override the environment. _Env only_ settings have no corresponding flag. Addresses take `:port`
+or `host:port`, durations need units (`90s`, `5m`, `2h`) and booleans accept `true`, `false`, `1` or `0`.
+Invalid settings stop startup with status 1.
 
 | Environment                             | Flag                                   | Default          | Meaning                                                                                |
 | --------------------------------------- | -------------------------------------- | ---------------- | -------------------------------------------------------------------------------------- |
@@ -40,7 +37,7 @@ the setting.
 | `GM_PUBLIC_LATENCY_ORIGINS`             | `--public-latency-origins`             | empty            | WebSocket latency-only origins (or `self`).                                            |
 | `GM_SERVER_NAME`                        | `--name`                               | `graphite-meter` | Name in `/preflight` and clients; at most 256 bytes, no control characters.            |
 | `GM_SERVER_LOCATION`                    | `--location`                           | empty            | Location label, with the same limits.                                                  |
-| `GM_RESULT_HISTORY_DEFAULT`             | `--result-history-default`             | `false`          | Default for saving completed browser results on the device.                            |
+| `GM_RESULT_HISTORY_DEFAULT`             | `--result-history-default`             | `false`          | Default for saving browser results on this device.                            |
 | `GM_VERBOSE`                            | `--verbose`                            | `false`          | Log every request with the address it arrived from, each QUIC connection's start and end, throughput every second, admission counters every 30 s and sign-in debug lines. |
 | `GM_MAX_ACTIVE_MEASUREMENTS`            | `--max-active-measurements`            | `256`            | Measurements running at once: downloads, uploads, latency connections and WebTransport sessions. |
 | `GM_MAX_ACTIVE_MEASUREMENTS_PER_CLIENT` | `--max-active-measurements-per-client` | `32`             | Measurements per client identity, including those its [leases](../api/discovery.md#the-lease) reserve; one lease reserves at most this many. |
@@ -70,46 +67,38 @@ the setting.
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | _env only_                             | empty            | Proxy for OIDC requests, read as the [terminal client](TERMINAL.md#environment) reads them. |
 | `SSL_CERT_FILE`, `SSL_CERT_DIR`         | _env only_                             | the system's     | CA roots for OIDC requests. `SSL_CERT_FILE` replaces the system bundle and `SSL_CERT_DIR`, a `:`-separated list, the system directories; each one unset keeps the system's. |
 
-- Listener addresses must differ, except port 0, which binds a free port for each. Numeric limits must be positive,
-  per-client limits may not exceed their global limit, sessions may not exceed measurements, and the session duration
-  must be at least the operation duration. An unset or empty operation lifetime is at least the stage limit plus a
-  minute, so a server that allows multi-hour stages never cuts their transfers short, and an unset or empty session
-  lifetime is at least the operation lifetime. Set them to cut transfers sooner, and clients reconnect across each cut.
-  Something must carry throughput, so with no native endpoint advertised, set `GM_PUBLIC_ORIGINS` or
-  `GM_PUBLIC_THROUGHPUT_ORIGINS`, or startup fails with "configuration advertises no throughput endpoint".
-- Any other `GM_AUTH_*` setting needs `GM_AUTH_MODE` on, a password hash or an OIDC issuer, client or group setting
-  needs a mode that uses it, and each secret takes its inline or its file form, not both. A password hash must be
-  Argon2id `v=19` with `m=19456,t=2,p=1`, a 16-byte salt and a 32-byte output, as `hash-password` prints it.
-- A native listener is advertised on the host the client asked for, at the listener's own port. Set its
-  `GM_H*_PUBLIC_ORIGIN` when clients reach it on another host or port, such as a remapped container port. HTTP/3
-  uses that port for both TCP and UDP, so a remap must publish both protocols on it.
-- A client identity is a login or measurement grant, and its subject shares twice its limit. Every password login
-  is the one operator subject. Without a login, the identity is an IPv4 address or an IPv6 /64, and its /56 and
-  /48 share two and four times its limit. Upload receivers are counted the same way, and connections are counted
-  by address.
-- Connections count TCP and QUIC alike. A QUIC connection gets a `GOAWAY` after 20 s without work, so the client's
-  next request opens a fresh one, and ends without a close at its 30 s idle timeout, so Firefox keeps the server's HTTP/3.
-  A client that keeps an idle connection open with keep-alive pings is closed after 60 s.
-- Graphite Meter never throttles measured traffic. Public deployments need authentication or connection policy at
-  a trusted proxy or firewall.
-- `GM_TRUSTED_PROXIES` rejects the default routes `0.0.0.0/0` and `::/0`. A trusted peer names its client with
-  exactly one `X-Real-IP`, and any `X-Forwarded-For` must end in that address. Measurement admission refuses with
-  HTTP 400 any other request from the peer unless it carries a sign-in, the sign-in page says the proxy names no
-  client, and the server logs the fault under `proxy` at most once a minute.
-- The browser keeps History in its own IndexedDB, and its own choice overrides `GM_RESULT_HISTORY_DEFAULT`. Stopped
-  and Failed runs are not saved.
+- Listener addresses must differ except for port 0 (automatic). Advertise at least one throughput path.
+  Set `GM_H*_PUBLIC_ORIGIN` when the advertised host or port differs from the requested host and listener
+  port. Publish HTTP/3 on the same TCP and UDP port.
+- Limits must be positive. Per-client limits cannot exceed global limits, sessions cannot exceed
+  measurements and session lifetime must cover operation lifetime.
+- Authentication settings require a matching mode. Choose one source per secret. Password hashes must use
+  Argon2id `v=19` with `m=19456,t=2,p=1`, 16-byte salt and 32-byte output.
+- `GM_TRUSTED_PROXIES` rejects `0.0.0.0/0` and `::/0`. A trusted peer must supply one `X-Real-IP` matching
+  the final `X-Forwarded-For` address if present. Invalid forwarding blocks unauthenticated measurements
+  (HTTP 400) and sign-in. See [proxy requirements](DEPLOYMENT.md#proxy-requirements).
+- The browser's [History choice](MEASUREMENTS.md#saved-history) overrides `GM_RESULT_HISTORY_DEFAULT`.
+
+### Admission
+
+The server limits concurrency without throttling bandwidth. Protect public installations with authentication
+or a trusted proxy or firewall.
+
+Measurements and upload receivers count per login or grant. A subject shares twice that limit, and all
+password logins share one subject. Anonymous clients and connections count by IPv4 address or IPv6 /64.
+IPv6 /56 and /48 prefixes share twice and four times the limit respectively.
+
+Idle QUIC connections receive `GOAWAY` after 20 s and expire after 30 s. Keep-alive pings can extend this
+to 60 s.
 
 ## Sign-in limits
 
-Browser sessions are HTTPS-only and last eight hours. A subject holds at most 8 sessions, and the server holds at
-most 1024.
+HTTPS sessions last eight hours, up to 8 per subject and 1,024 overall. Each address (same IPv6 grouping)
+gets 5 password attempts, 10 OIDC exchanges, 10 OIDC starts and 10 approval pages per minute.
 
-Sign-in is rate limited per client address. An IPv6 client counts as its /64, and its /56 and /48 share two and
-four times the limit. Each address gets 5 password attempts, 10 OIDC code exchanges, 10 OIDC sign-in starts and 10
-sign-in approval pages per minute, and all clients together get at most 60 wrong passwords per minute. A password
-sign-in also leaves a 30-day device cookie. The cookie is signed with a key derived from the password hash, so
-changing the password forgets every device. A browser holding the cookie keeps its own address's limit but skips
-the bounds all clients share, so others' attempts cannot lock a known operator out.
+After 60 wrong passwords in one minute, unknown devices cannot try again until the count drops.
+A successful password sign-in sets a signed 30-day device cookie. Known devices bypass the shared
+ceiling but retain address limits. Changing the password hash invalidates all device cookies.
 
 ## Server catalog
 
@@ -131,34 +120,27 @@ and changing an origin creates a new one.
 
 ## Resources
 
-`GM_MAX_BUFFER_BYTES` defaults to 8 GiB and bounds the connection buffers the HTTP/2 and HTTP/3 listeners share. It
-must cover every allowed connection's floor, which is 1.5 MiB with the HTTP/2 listener on, about 0.5 MiB with HTTP/3
-alone and none for HTTP/1.1, plus a 256 KiB download block and, with HTTP/3, the QUIC endpoints' buffers. The
-default `GM_MAX_CONNECTIONS` of 4096 therefore needs a little over 6 GiB. A small host lowers both, for example to
-`GM_MAX_BUFFER_BYTES=1073741824` with `GM_MAX_CONNECTIONS=512`. A budget that falls short stops the server at start
-with the values that fit.
+The HTTP/2 and QUIC buffer budget must cover all allowed connections at the larger enabled floor (1.5 MiB
+for HTTP/2, about 0.5 MiB for QUIC, zero for HTTP/1.1), QUIC endpoint buffers and a 256 KiB download block.
+With HTTP/2, 4,096 connections need just over 6 GiB. For a smaller host try `GM_MAX_BUFFER_BYTES=1073741824`
+and `GM_MAX_CONNECTIONS=512`. Startup reports limits that fit.
 
-Connections run on pinned transfer workers (by default one per CPU) beside up to two base Tokio runtime workers.
-Setting `TOKIO_WORKER_THREADS` overrides both counts on a host shared with other services. On Linux those transfer
-threads run five nice steps lower, so transfers yield to the host's other services and to the server's own probes.
+The default is one transfer worker per CPU plus up to two base Tokio workers. `TOKIO_WORKER_THREADS`
+overrides both. Linux transfer workers run five nice steps lower to yield to probes and other services.
 
 ## Logs
 
-The server logs to stderr and writes one line per event in UTC, or in the zone `TZ` names:
+The server writes one event per line to stderr.
 
 ```text
 2026-10-06T14:31:02Z INFO  server:    ready
 2026-10-06T14:31:09Z WARN  tls:       certificate expires in 3 days; renew it (transport::tls)
 ```
 
-Each line has a level of `DEBUG`, `INFO`, `WARN` or `ERROR`, then a topic and the message. Warnings and errors end
-with the module that wrote them. Lines a peer can repeat, such as failed handshakes, appear at most once a minute
-with a count of those held back. Connections refused at a client's limit are logged once a minute per client, so an
-address many users share shows up by name. On a terminal with `TERM` set and not `dumb` the lines are colored, and a
-warning's or error's advice after its `; ` moves to a `help:` line below it. A `NO_COLOR` other than empty or `0`
-turns color off, and otherwise such a `FORCE_COLOR` turns it on anywhere.
+Levels are `DEBUG`, `INFO`, `WARN` and `ERROR`. Warnings and errors include the module. Repeated peer
+failures are summarized once a minute, connection limit refusals once per client per minute.
+Terminals with `TERM` set to anything except `dumb` get color and separate help lines. Nonempty
+`NO_COLOR` takes precedence over `FORCE_COLOR`. A value of `0` disables either override.
 
-`TZ` takes an IANA zone name such as `Europe/Berlin`, and each line then carries the offset in effect at that time,
-such as `2026-10-06T16:31:02+02:00`. The zone data is built into the server, so it needs no mounts and is as
-current as the release. The server refuses to start on any other `TZ` value, such as a POSIX rule or a path. Only
-log lines change; cookies, HTTP dates and certificates stay UTC.
+`TZ` accepts bundled IANA zones such as `Europe/Berlin`. Invalid zones, POSIX rules and paths prevent
+startup. Logs use the local UTC offset. Cookies, HTTP dates and certificates stay in UTC.
