@@ -83,8 +83,8 @@ Durations take units such as `800ms`, `4s` or `1m30s`. Boolean flags accept `tru
 | `--report` | `false` | Run once. Automatic when stdout is redirected. |
 | `--version`, `--legal`, `--help` | | Print version, notices or usage and exit. |
 
-The terminal always probes transfers when the Latency stage runs. To probe during a download
-without an idle stage, override the default.
+The command line enables probes during transfers when the Latency stage is selected or
+`--skip-loaded-latency=false`. To measure loaded latency during a download without an idle stage, run
 
 ```sh
 graphite-meter-client --url https://meter.example.net --stages download --skip-loaded-latency=false --report
@@ -92,8 +92,12 @@ graphite-meter-client --url https://meter.example.net --stages download --skip-l
 
 ## Console
 
-Press **Enter** to start and **?** for all keys. Click controls or use the wheel to scroll.
-Hold Shift to select text. Settings changes apply to the next run. On exit the console prints the latest report.
+Press **Enter** to start and **?** for all keys. Click a transfer result or scroll over the gauge
+to choose its reading. Hold Shift to select text. **Next test** changes leave the displayed result intact.
+On exit the console prints the latest report.
+
+The console starts with the command-line choices. In Settings, **Latency during transfers** controls
+loaded probes independently of the **Latency** stage. Enable both to see added latency.
 
 | Where | Keys | Action |
 | --- | --- | --- |

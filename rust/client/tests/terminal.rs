@@ -63,14 +63,10 @@ fn after_restore(session: &Session) -> &str {
 }
 
 #[test]
-fn q_at_setup_exits_0() {
+fn resizing_restores_the_console_before_quitting() {
     let Some(session) = drive("quit") else { return };
-    assert_eq!((session.keys, session.status), (1, 0), "{:?}", session.text);
-    assert!(
-        session.text.contains("Start"),
-        "the setup frame: {:?}",
-        session.text
-    );
+    assert_eq!((session.keys, session.status), (3, 0), "{:?}", session.text);
+    assert!(session.text.contains("\x1b[?25h"), "cursor restored");
     assert!(
         !session.text.contains("\x1b]9;4"),
         "no progress bar where the terminal draws none"

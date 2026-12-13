@@ -12,11 +12,12 @@ use crate::{
     text::Profile,
 };
 use crossterm::{
+    cursor::{Hide, Show},
     event::{
         DisableBracketedPaste, EnableBracketedPaste, Event as Input, EventStream, KeyEventKind,
         MouseEventKind,
     },
-    execute,
+    execute, queue,
     terminal::{
         Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
         enable_raw_mode,
@@ -25,7 +26,7 @@ use crossterm::{
 use futures_util::StreamExt;
 use graphite_meter_net::Pool;
 use graphite_meter_proto::origin::Origin;
-use ratatui_core::{buffer::Buffer, terminal::Terminal};
+use ratatui_core::{backend::Backend, buffer::Buffer};
 use ratatui_crossterm::CrosstermBackend;
 use std::{
     io::{self, BufWriter, IsTerminal, Write},
@@ -53,25 +54,17 @@ pub async fn interactive(
         Some(asked) => asked.await.unwrap_or_default(),
         None => style::Answer::default(),
     };
-    // The clear wipes what a terminal that ignores the query shows.
-    execute!(io::stdout(), Clear(ClearType::All))?;
     let palette = answer
         .background
         .map_or_else(|| Palette::new(true), Palette::over);
-    let mut terminal = Terminal::new(CrosstermBackend::new(BufWriter::with_capacity(
-        1 << 16,
-        io::stdout(),
-    )))?;
-    terminal.hide_cursor()?;
+    let mut terminal = CrosstermBackend::new(BufWriter::with_capacity(1 << 16, io::stdout()));
+    let mut screen = Screen::default();
     let (events, mut received) = Events::channel();
     let mut controller = Controller::new(true, runtimes, events);
     // A read error ends the input, which quits, instead of polling a broken terminal again.
     let input = EventStream::new().take_while(|input| std::future::ready(input.is_ok()));
     let mut input = pin!(input.filter_map(|input| std::future::ready(input.ok())));
-    let (mut app, mut shown) = (
-        App::new(config, kept, (profile, palette), Instant::now()),
-        None,
-    );
+    let mut app = App::new(config, kept, (profile, palette), Instant::now());
     // Ctrl+C while the terminal was asked quits, as it does at setup.
     if answer.interrupted {
         return Ok(app.exit());
@@ -129,11 +122,12 @@ pub async fn interactive(
         }
         if paint {
             changed = false;
-            // The terminal's size is asked for only after it reported a resize.
-            if std::mem::take(&mut resized) {
-                terminal.autoresize()?;
-            }
-            draw(&mut terminal, &mut app, &mut shown, progress)?;
+            screen.draw(
+                &mut terminal,
+                &mut app,
+                progress,
+                std::mem::take(&mut resized),
+            )?;
             painted = app.now;
         }
         let next = app.next_frame(painted, changed);
@@ -146,53 +140,56 @@ pub async fn interactive(
     }
 }
 
-type Screen = Terminal<CrosstermBackend<BufWriter<io::Stdout>>>;
+#[derive(Default)]
+struct Screen {
+    current: Buffer,
+    previous: Buffer,
+    shown: Chrome,
+}
 
-/// Draws a frame's changed cells, chrome and progress bar in one synchronized write; an unchanged frame writes nothing.
-fn draw(
-    terminal: &mut Screen,
-    app: &mut App,
-    shown: &mut Option<(Buffer, Chrome)>,
-    progress: bool,
-) -> io::Result<()> {
-    let mut frame = terminal.get_frame();
-    let cells = frame.buffer_mut();
-    let mut drawn = app.draw(cells, Instant::now());
-    if !progress {
-        drawn.progress = Progress::None;
-    }
-    let unchanged = shown.as_ref().is_some_and(|(last, _)| last == cells);
-    let bytes = drawn.bytes(
-        shown.as_ref().map(|(_, chrome)| chrome),
-        !unchanged,
-        app.profile,
-    );
-    if unchanged && bytes.is_empty() {
-        cells.reset();
-        return Ok(());
-    }
-    // The last frame's cells are overwritten in place, so a frame allocates no screen-sized buffer.
-    match shown {
-        Some((last, chrome)) => {
-            last.area = cells.area;
-            last.content.clone_from(&cells.content);
-            *chrome = drawn;
+impl Screen {
+    /// Draws a frame's changed cells, chrome and progress bar in one synchronized write; an unchanged frame writes nothing.
+    fn draw(
+        &mut self,
+        out: &mut CrosstermBackend<BufWriter<io::Stdout>>,
+        app: &mut App,
+        progress: bool,
+        resized: bool,
+    ) -> io::Result<()> {
+        if resized {
+            let area = out.size()?.into();
+            self.current.resize(area);
+            self.previous.resize(area);
+            self.previous.reset();
         }
-        None => *shown = Some((cells.clone(), drawn)),
+        let mut drawn = app.draw(&mut self.current, Instant::now());
+        if !progress {
+            drawn.progress = Progress::None;
+        }
+        let redraw = resized || self.current != self.previous;
+        let bytes = drawn.bytes(Some(&self.shown), redraw, app.profile);
+        if redraw || !bytes.is_empty() {
+            out.write_all(b"\x1b[?2026h")?;
+            if resized {
+                queue!(out, Clear(ClearType::All))?;
+            }
+            if redraw {
+                out.draw(self.previous.diff_iter(&self.current))?;
+                std::mem::swap(&mut self.current, &mut self.previous);
+            }
+            out.write_all(&bytes)?;
+            out.write_all(b"\x1b[?2026l")?;
+            Write::flush(out)?;
+            self.shown = drawn;
+        }
+        self.current.reset();
+        Ok(())
     }
-    terminal.backend_mut().write_all(b"\x1b[?2026h")?;
-    terminal.flush()?;
-    terminal.swap_buffers();
-    let out = terminal.backend_mut();
-    out.write_all(&bytes)?;
-    out.write_all(b"\x1b[?2026l")?;
-    out.flush()?;
-    Ok(())
 }
 
 /// Pushes the window title and reports every pointer move in SGR form, so what the pointer rests on lights up.
 const ENTER: &[u8] = b"\x1b[22;0t\x1b[?1003h\x1b[?1006h";
-const LEAVE: &[u8] = b"\x1b[?1006l\x1b[?1003l\x1b[23;0t";
+const LEAVE: &[u8] = b"\x1b[?2026l\x1b[?1006l\x1b[?1003l\x1b[23;0t";
 
 /// The terminal raw on the alternate screen with mouse and pastes; dropping it restores it all and clears the progress.
 struct Session {
@@ -218,7 +215,7 @@ impl Session {
         }));
         let session = Self { hook, progress };
         enable_raw_mode()?;
-        execute!(io::stdout(), EnterAlternateScreen)?;
+        execute!(io::stdout(), EnterAlternateScreen, Hide)?;
         io::stdout().write_all(ENTER)?;
         let _ = execute!(io::stdout(), EnableBracketedPaste);
         Ok(session)
@@ -242,6 +239,11 @@ fn restore(progress: bool) {
     }
     out.extend_from_slice(LEAVE);
     let _ = io::stdout().write_all(&out);
-    let _ = execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen);
+    let _ = execute!(
+        io::stdout(),
+        DisableBracketedPaste,
+        Show,
+        LeaveAlternateScreen
+    );
     let _ = disable_raw_mode();
 }

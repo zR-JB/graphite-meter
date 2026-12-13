@@ -41,7 +41,7 @@ pub struct Config {
     pub streams: Streams,
     pub ping: Cadence,
     pub loaded_ping: Cadence,
-    pub skip_loaded_latency: bool,
+    pub loaded_latency: bool,
     pub insecure: bool,
     pub report: bool,
 }
@@ -105,7 +105,7 @@ impl Default for Config {
             },
             ping: CADENCES[0].1,
             loaded_ping: CADENCES[2].1,
-            skip_loaded_latency: true,
+            loaded_latency: true,
             insecure: false,
             report: false,
         }
@@ -149,15 +149,11 @@ impl Config {
 
     /// Whether a stage probes latency: the latency stage, or loaded latency during transfers.
     pub fn probes(&self) -> bool {
-        let transfers = self
-            .stages
-            .iter()
-            .any(|stage| !stage.directions().is_empty());
-        self.stages.contains(&Stage::Latency) || self.loaded_latency() && transfers
+        self.stages.contains(&Stage::Latency) || self.probes_transfers()
     }
 
-    pub fn loaded_latency(&self) -> bool {
-        self.stages.contains(&Stage::Latency) || !self.skip_loaded_latency
+    pub(crate) fn probes_transfers(&self) -> bool {
+        self.loaded_latency && self.stages.iter().any(|&stage| stage != Stage::Latency)
     }
 
     /// Whether a stage uploads, which takes receiver checkpoints.
@@ -304,13 +300,16 @@ pub fn usage(program: &str) -> String {
 #[derive(Default)]
 struct Flags {
     config: Config,
+    force_loaded_latency: bool,
     legal: bool,
     version: bool,
 }
 
 impl Flags {
     /// The settings; a missing server is for `main` to recall or refuse.
-    fn finish(self) -> Result<Config, String> {
+    fn finish(mut self) -> Result<Config, String> {
+        self.config.loaded_latency =
+            self.force_loaded_latency || self.config.stages.contains(&Stage::Latency);
         match self.config.validate() {
             Ok(()) | Err(Invalid::NoServer) => Ok(self.config),
             Err(invalid) => Err(invalid.to_string()),
@@ -569,7 +568,7 @@ const FLAGS: [Flag<Flags>; 22] = [
     row!("server", "id", "Test server ID from the server catalog; repeat for up to 4 (default: its default selection)",
         |f, v| server(&mut f.config.servers, v)?, |_f| String::new()),
     row!("skip-loaded-latency", "", "Skip loaded latency if the Latency stage is off",
-        |f, v| f.config.skip_loaded_latency = flag::parse_bool(v)?, |f| f.config.skip_loaded_latency.to_string()),
+        |f, v| f.force_loaded_latency = !flag::parse_bool(v)?, |f| (!f.force_loaded_latency).to_string()),
     row!("stages", "list", "Comma-separated stages: latency (ping), download (down), upload (up) or bidirectional \
         (bidi)", |f, v| f.config.stages = stages(v)?,
         |f| f.config.stages.iter().map(|stage| stage.name()).collect::<Vec<_>>().join(",")),
@@ -634,19 +633,21 @@ mod tests {
     }
 
     #[test]
-    fn transfers_skip_loaded_latency_only_while_the_latency_stage_is_off() {
-        for (args, loaded, probes) in [
-            ("-stages down", false, false),
-            ("-stages down -skip-loaded-latency=false", true, true),
-            ("-stages ping,down", true, true),
-            ("-stages ping -skip-loaded-latency=false", true, true),
+    fn cli_keeps_loaded_latency_with_idle_or_explicit_opt_in() {
+        for (args, loaded) in [
+            ("-stages down", false),
+            ("-stages down -skip-loaded-latency=false", true),
+            ("-stages ping,down", true),
+            (
+                "--report --skip-loaded-latency=true --stages ping,down",
+                true,
+            ),
+            ("--report --skip-loaded-latency=true --stages down", false),
+            ("-stages ping -skip-loaded-latency=false", true),
         ] {
             let config = run(args).unwrap();
-            assert_eq!(
-                (config.loaded_latency(), config.probes()),
-                (loaded, probes),
-                "{args}"
-            );
+            assert_eq!(config.loaded_latency, loaded, "{args}");
+            assert_eq!(config.probes(), loaded, "{args}");
         }
     }
 

@@ -81,7 +81,7 @@ pub async fn run(
         plan: plan.clone(),
         focus,
         at: started,
-        loaded_latency: config.loaded_latency(),
+        loaded_latency: config.loaded_latency,
     });
     let run = Run {
         prepared,
@@ -214,7 +214,7 @@ impl Run<'_> {
         });
         let latency = match stage {
             Stage::Latency => Some(config.ping),
-            _ => config.loaded_latency().then_some(config.loaded_ping),
+            _ => config.loaded_latency.then_some(config.loaded_ping),
         };
         let plan = StagePlan {
             stage,

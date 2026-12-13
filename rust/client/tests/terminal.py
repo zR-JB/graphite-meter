@@ -12,18 +12,16 @@ import os
 import pty
 import select
 import signal
-import struct
 import subprocess
 import sys
 import termios
 import time
 
-# Each mode's arguments and keys, each key sent once its cue follows the previous one: the first frame's title, then
-# the run's busy progress bar.
+# Wait for the previous frame before sending a key or resizing the terminal.
 FRAME, PREPARING, QUERY = b"\x1b]2;Graphite Meter", b"\x1b]9;4;3\x07", b"\x1b]11;?"
 ANSWER = b"\x1b]11;rgb:0000/0000/0000\x1b\\\x1b[?62;22c"
 MODES = {
-    "quit": ([], [(FRAME, b"q")], {}),
+    "quit": ([], [(FRAME, (14, 50)), (b"Enlarge", (24, 80)), (b"Start", b"q")], {}),
     "interrupt": ([], [(FRAME, b"r"), (PREPARING, b"\x03")], {"TERM_PROGRAM": "ghostty"}),
     "signals": (["--report"], [], {}),
     "query": (["--report"], [(QUERY, b"\x03")], {}),
@@ -34,7 +32,7 @@ if mode not in MODES or not 0 < port <= 65535:
     raise SystemExit("usage: terminal.py quit|interrupt|signals|query PORT")
 arguments, keys, named = MODES[mode]
 master, slave = pty.openpty()
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+termios.tcsetwinsize(slave, (24, 100))
 
 
 def session():
@@ -77,7 +75,11 @@ try:
                 os.write(master, ANSWER)
                 answered = True
             if step < len(keys) and keys[step][0] in output[mark:]:
-                os.write(master, keys[step][1])
+                action = keys[step][1]
+                if isinstance(action, tuple):
+                    termios.tcsetwinsize(master, action)
+                else:
+                    os.write(master, action)
                 step, mark = step + 1, len(output)
             if mode == "signals" and terminated is None and QUERY in output:
                 terminated = interrupt_then_terminate(client.pid)

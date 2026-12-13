@@ -202,9 +202,13 @@ fn prompt(now: Instant) -> SignInPrompt {
 
 /// A run of `plan` over `names`, started with enter and prepared at `now`.
 fn running(names: &[&str], plan: &[(Stage, Duration)], now: Instant) -> App {
-    let stages = plan.iter().map(|(stage, _)| *stage).collect();
-    let settings = Config { stages, ..config() };
-    let loaded_latency = settings.loaded_latency();
+    let stages: Vec<_> = plan.iter().map(|(stage, _)| *stage).collect();
+    let loaded_latency = stages.contains(&Stage::Latency);
+    let settings = Config {
+        stages,
+        loaded_latency,
+        ..config()
+    };
     let mut app = App::new(settings, None, (Profile::Plain, Palette::new(true)), now);
     assert_matches!(
         command(&press(&mut app, KeyCode::Enter, now)),
@@ -832,8 +836,8 @@ fn idle_latency_fills_its_lane_live_from_the_replies() {
     for fact in ["Range 10.0 to 29.0 ms", "Replies 20", "1 timeout in a row"] {
         assert!(screen.contains(fact), "{screen}");
     }
-    let switch = KeyCode::Char('l');
-    press(&mut app, switch, later);
+    let switch = find(&mut app, later, "switch");
+    click(&mut app, later, switch);
     assert!(!shows(&mut app, later, "timeout in a row"));
     let rtt = Duration::from_millis(42);
     let mut other = Latency::default();
@@ -853,9 +857,53 @@ fn idle_latency_fills_its_lane_live_from_the_replies() {
         later,
     );
     assert!(shows(&mut app, later, "42.0"));
-    press(&mut app, switch, later);
+    press(&mut app, KeyCode::Char('l'), later);
     assert!(shows(&mut app, later, "1 timeout in a row"));
     assert!(shows(&mut app, later, "19.5 ms"));
+}
+
+#[test]
+fn a_compact_console_keeps_the_latency_table_and_timeouts_without_replies() {
+    let now = Instant::now();
+    let plan = Stage::ALL
+        .iter()
+        .map(|&stage| (stage, SECOND * 10))
+        .collect::<Vec<_>>();
+    let mut app = running(&["a", "b"], &plan, now);
+    measuring(&mut app, Stage::Download, SECOND * 10, now);
+    let at = now + SECOND;
+    let mut latency = Latency::default();
+    latency.record(ProbeOutcome::Timeout);
+    app.event(
+        &Event::Probes {
+            server: id("a"),
+            probes: Box::new([Probed {
+                at: SECOND,
+                rtt: None,
+            }]),
+            latency: latency.summary(),
+        },
+        at,
+    );
+    let area = Rect::new(0, 0, 80, 24);
+    let screen = rows_at(&mut app, at, area);
+    assert!(
+        screen
+            .iter()
+            .any(|row| row.contains("↓ Download") && row.contains("100.0%")),
+        "{screen:#?}"
+    );
+    assert!(screen.iter().any(|row| row.contains("to A")), "{screen:#?}");
+    press(&mut app, KeyCode::Char('l'), at);
+    let other = rows_at(&mut app, at, area);
+    assert!(
+        other.iter().any(|row| row.contains("to B"))
+            && !other.iter().any(|row| row.contains("100.0%")),
+        "{other:#?}"
+    );
+    press(&mut app, KeyCode::Char('l'), at);
+    press(&mut app, KeyCode::Char('d'), at);
+    assert!(shows(&mut app, at, "Replies 0 · Timeouts 1"));
 }
 
 #[test]
@@ -1035,6 +1083,16 @@ fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
     let end = now + SECOND * 10;
     app.event(&Event::StageFinished(result), end);
     app.event(&ended(Outcome::Complete), end);
+    let small = rows_at(&mut app, end, Rect::new(0, 0, 60, 16));
+    let key = small
+        .iter()
+        .position(|row| row.contains("Run again"))
+        .unwrap();
+    assert!(small[key].contains("Next test"), "{small:#?}");
+    assert!(
+        small[key + 1].contains('4') && small[key + 2].contains('↕'),
+        "{small:#?}"
+    );
     press(&mut app, KeyCode::Char('4'), end);
     for frame in frames(&mut app, end + SECOND) {
         assert!(
@@ -1120,6 +1178,15 @@ fn equal_rates_are_selectable_without_changing_the_plan() {
     assert!(shows(&mut app, at, "← ↑ Upload →"));
     assert!(click(&mut app, at, next).is_empty());
     assert!(shows(&mut app, at, "← ↓ Download →"));
+    let upload = find(&mut app, at, "↑ Upload ✓");
+    click(&mut app, at, upload);
+    assert!(shows(&mut app, at, "← ↑ Upload →"));
+    app.input(pointer(MouseEventKind::ScrollUp, next), at);
+    assert!(shows(&mut app, at, "← ↓ Download →"));
+    assert_matches!(
+        command(&press(&mut app, KeyCode::Enter, at)),
+        Command::Run(config) if config.stages == [Stage::Download, Stage::Upload]
+    );
 }
 
 #[test]
@@ -1263,17 +1330,34 @@ fn a_finished_run_keeps_its_loaded_latency_lanes_whatever_the_next_run_s_setting
     app.event(&Event::StageFinished(result_of(Stage::Download)), now);
     app.event(&ended(Outcome::Complete), now);
     assert!(shows(&mut app, now, "↓ Download – – – –"));
-    press(&mut app, KeyCode::Char('1'), now);
-    assert!(
-        shows(&mut app, now, "↓ Download – – – –"),
-        "turning the Latency stage off, which skips loaded latency next time, leaves this run's"
+    press(&mut app, KeyCode::Char('2'), now);
+    assert!(shows(&mut app, now, "↓ Download Off"));
+    assert!(shows(&mut app, now, "↓ Download ✓"));
+    press(&mut app, KeyCode::Char('2'), now);
+    assert!(shows(&mut app, now, "↓ Download 10 s"));
+    let switch_loaded = |app: &mut App| {
+        press(app, KeyCode::Char('s'), now);
+        let toggle = find(app, now, "Latency during transfers");
+        click(app, now, toggle);
+        press(app, KeyCode::Char(' '), now);
+        press(app, KeyCode::Esc, now);
+    };
+    switch_loaded(&mut app);
+    assert!(shows(&mut app, now, "↓ Download – – – –"));
+    assert_matches!(
+        command(&press(&mut app, KeyCode::Enter, now)),
+        Command::Run(config) if !config.loaded_latency && config.probes() && config.stages.contains(&Stage::Latency)
     );
     let mut app = running(&["a"], &plan[1..], now);
     app.event(&ended(Outcome::Complete), now);
-    press(&mut app, KeyCode::Char('1'), now);
+    switch_loaded(&mut app);
     assert!(
         !shows(&mut app, now, "↓ Download – – – –"),
         "a run that skipped loaded latency gets no lane from the next run's settings"
+    );
+    assert_matches!(
+        command(&press(&mut app, KeyCode::Enter, now)),
+        Command::Run(config) if config.loaded_latency && config.probes() && !config.stages.contains(&Stage::Latency)
     );
 }
 
@@ -1433,12 +1517,12 @@ fn a_settings_change_during_a_run_is_checked_once_the_run_ends() {
     let now = Instant::now();
     let mut app = running(&["a"], &[(Stage::Download, SECOND * 10)], now);
     press(&mut app, KeyCode::Char('s'), now);
-    let setting = find(&mut app, now, "Skip loaded latency");
+    let setting = find(&mut app, now, "Latency during transfers");
     click(&mut app, now, setting);
     press(&mut app, KeyCode::Char(' '), now);
     assert_eq!(app.tick(now + REST), [], "a check would replace the run");
     app.event(&ended(Outcome::Complete), now + REST);
-    assert!(!checked(app.tick(now + REST)).skip_loaded_latency);
+    assert!(checked(app.tick(now + REST)).loaded_latency);
 }
 
 #[test]

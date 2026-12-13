@@ -89,6 +89,7 @@ pub enum Target {
     /// A stage's chip: switches it on or off between runs.
     Chip(Stage),
     Gauge(isize),
+    Result(usize),
     /// A key cap in a bar, which does what its key does.
     Cap(Action),
     /// The server in the top bar, which opens its settings.
@@ -289,12 +290,10 @@ impl App {
         {
             return Vec::new();
         }
-        let shown =
-            matches!(event, Event::Probes { server, .. } if Some(server) == self.latency_server());
         self.view.apply(event);
         // A run refused at its start leaves the shown run, and its needle, as they were.
         if !matches!(event, Event::RunFinished { .. }) || self.view.refused.is_none() {
-            self.live.event(event, self.view.run.as_ref(), shown, now);
+            self.live.event(event, self.view.run.as_ref(), now);
         }
         match event {
             Event::Prepared { .. } | Event::CheckFailed(_) => {
@@ -411,6 +410,9 @@ impl App {
                     1
                 };
                 match self.overlay {
+                    Overlay::None if matches!(target, Some(Target::Gauge(_))) => {
+                        self.change_reading(step);
+                    }
                     Overlay::Settings | Overlay::Resetting => self.move_focus(step),
                     Overlay::Details | Overlay::Help => {
                         self.scroll = self.scroll.saturating_add_signed(3 * step);
@@ -452,6 +454,7 @@ impl App {
             }
             Target::Chip(stage) => self.switch(stage),
             Target::Gauge(step) => self.change_reading(step),
+            Target::Result(index) => self.select_reading(index),
             // A cap pressed while typing does what its key does in the editor, and any other cap leaves the editor.
             Target::Cap(Action::Apply) if self.overlay.editor().is_some() => {
                 return self.edit_key(Key::Code(KeyCode::Enter));
@@ -686,7 +689,9 @@ impl App {
         match action {
             Action::Stop => self.running(),
             Action::Start | Action::Stage => !self.running(),
-            Action::Latency => self.view.participants().nth(1).is_some(),
+            Action::Latency => {
+                self.latency_server().is_some() && self.view.participants().nth(1).is_some()
+            }
             Action::Gauge => !self.running() && self.readings().nth(1).is_some(),
             Action::Recheck => self.config.url.is_some() && !self.running(),
             _ => true,
