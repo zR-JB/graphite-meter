@@ -16,9 +16,32 @@ import {
   run,
   runButton,
   savedResult,
+  type Seed,
   spawnPeer,
 } from "./fleet";
 import { type Locator, Page, expect, seriousViolations, settled, test } from "./webview";
+
+// Keep independent sign-ins out of the shared peer's per-minute password budget.
+async function withVault(
+  page: Page,
+  check: (url: string) => Promise<void>,
+  config?: Seed["config"],
+) {
+  const vault = await spawnPeer("Vault", (server) => ({
+    GM_ADVERTISED_NATIVE_ENDPOINTS: "http1-tls",
+    GM_AUTH_MODE: "password",
+    GM_AUTH_PUBLIC_URL: server.url,
+    GM_AUTH_PASSWORD_HASH: passwordHash,
+  }));
+  try {
+    const { url } = vault.server;
+    await open(page, `${url}/login`, { servers: [{ id: "self", url }], config });
+    await check(url);
+  } finally {
+    vault.kill("SIGKILL");
+    await vault.exited;
+  }
+}
 
 async function signIn(page: Page) {
   await page.getByRole("textbox", { name: "Operator password" }).fill(password);
@@ -62,18 +85,19 @@ test("sign-in uses the shared surface and control radii in both themes", async (
 test.chrome("a phone can reveal its password and submit with full touch targets", async (page) => {
   await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   await page.setViewportSize({ width: 320, height: 640 });
-  await open(page, `${locked.url}/login`, { servers: [{ id: "self", url: locked.url }] });
-  const targets = await page.evaluate(() =>
-    [...document.querySelectorAll("button")].map((button) => {
-      const { width, height } = button.getBoundingClientRect();
-      return Math.min(width, height);
-    }),
-  );
-  expect(Math.min(...targets)).toBeGreaterThanOrEqual(44);
-  await page.getByRole("button", { name: "Show password" }).click();
-  await expect(page.locator("#password")).toHaveAttribute("type", "text");
-  await signIn(page);
-  await ready(page);
+  await withVault(page, async () => {
+    const targets = await page.evaluate(() =>
+      [...document.querySelectorAll("button")].map((button) => {
+        const { width, height } = button.getBoundingClientRect();
+        return Math.min(width, height);
+      }),
+    );
+    expect(Math.min(...targets)).toBeGreaterThanOrEqual(44);
+    await page.getByRole("button", { name: "Show password" }).click();
+    await expect(page.locator("#password")).toHaveAttribute("type", "text");
+    await signIn(page);
+    await ready(page);
+  });
 });
 
 test("a signed-in protected home runs automatic, HTTP/3 and WebTransport paths", async (page) => {
@@ -104,33 +128,21 @@ test("a signed-in protected home runs automatic, HTTP/3 and WebTransport paths",
 const feedback = (page: Page, name: string) =>
   page.locator('[aria-label="Settings"] .server-feedback', { hasText: name });
 
-// A server of its own, so the wrong attempt spends none of the shared one's sign-in budget.
 test("a wrong password keeps the card's host, show key and focus", async (page) => {
-  const vault = await spawnPeer("Vault", (server) => ({
-    GM_ADVERTISED_NATIVE_ENDPOINTS: "http1-tls",
-    GM_AUTH_MODE: "password",
-    GM_AUTH_PUBLIC_URL: server.url,
-    GM_AUTH_PASSWORD_HASH: passwordHash,
-  }));
-  try {
-    await open(page, `${vault.server.url}/login`, {
-      servers: [{ id: "self", url: vault.server.url }],
-    });
+  await withVault(page, async (url) => {
     const field = page.getByRole("textbox", { name: "Operator password" });
     await field.fill("not the password");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.getByRole("alert")).toContainText("Incorrect password");
     await expect(field).toBeFocused();
-    await expect(page.locator("[data-host]")).toHaveText(new URL(vault.server.url).host);
+    await expect(page.locator("[data-host]")).toHaveText(new URL(url).host);
     await page.getByRole("button", { name: "Show password" }).click();
     await expect(field).toHaveAttribute("type", "text");
     await expect(page.getByRole("button", { name: "Hide password" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
-  } finally {
-    vault.kill("SIGKILL");
-  }
+  });
 });
 
 test("signing out stops the page's workers and lands on the signed-out notice, even with a token another sign-in replaced", async (page) => {
@@ -185,40 +197,31 @@ test("a sign-out that would leave a result unsaved asks first, and signs out aft
       return put.apply(this, args);
     };
   });
-  // A server of its own, so this sign-in spends none of the shared one's budget.
-  const vault = await spawnPeer("Vault", (server) => ({
-    GM_ADVERTISED_NATIVE_ENDPOINTS: "http1-tls",
-    GM_AUTH_MODE: "password",
-    GM_AUTH_PUBLIC_URL: server.url,
-    GM_AUTH_PASSWORD_HASH: passwordHash,
-  }));
-  try {
-    await open(page, `${vault.server.url}/login`, {
-      servers: [{ id: "self", url: vault.server.url }],
-      config: latencyOnly,
-    });
-    await signIn(page);
-    await ready(page);
-    await page.evaluate(() => ((window as any).writes.failing = true));
-    await runButton(page, "Start test").click();
-    await expect(phase(page, "complete")).toHaveCount(1, { timeout: 20_000 });
-    const signOut = page.getByRole("button", { name: "Sign out Local operator", exact: true });
-    const ask = page.getByRole("alertdialog", { name: "Sign out without saving?" });
-    await signOut.click();
-    await expect(ask).toBeVisible({ timeout: 10_000 });
-    await ask.getByRole("button", { name: "Stay signed in" }).click();
-    await expect(ask).toHaveCount(0);
-    // Storage recovers and the result saves; Sign out works again.
-    await page.evaluate(() => {
-      (window as any).writes.failing = false;
-      window.dispatchEvent(new Event("online"));
-    });
-    await savedResult(page);
-    await signOut.click();
-    await expect(page.getByRole("status")).toHaveText("You are signed out.");
-  } finally {
-    vault.kill("SIGKILL");
-  }
+  await withVault(
+    page,
+    async () => {
+      await signIn(page);
+      await ready(page);
+      await page.evaluate(() => ((window as any).writes.failing = true));
+      await runButton(page, "Start test").click();
+      await expect(phase(page, "complete")).toHaveCount(1, { timeout: 20_000 });
+      const signOut = page.getByRole("button", { name: "Sign out Local operator", exact: true });
+      const ask = page.getByRole("alertdialog", { name: "Sign out without saving?" });
+      await signOut.click();
+      await expect(ask).toBeVisible({ timeout: 10_000 });
+      await ask.getByRole("button", { name: "Stay signed in" }).click();
+      await expect(ask).toHaveCount(0);
+      // Storage recovers and the result saves; Sign out works again.
+      await page.evaluate(() => {
+        (window as any).writes.failing = false;
+        window.dispatchEvent(new Event("online"));
+      });
+      await savedResult(page);
+      await signOut.click();
+      await expect(page.getByRole("status")).toHaveText("You are signed out.");
+    },
+    latencyOnly,
+  );
 });
 
 test("the session recovers online without moving Settings under the pointer", async (page) => {
@@ -233,17 +236,7 @@ test("the session recovers online without moving Settings under the pointer", as
       return Promise.reject(new TypeError("Failed to fetch"));
     }) as typeof fetch;
   });
-  // A server of its own, so this sign-in spends none of the shared one's budget.
-  const vault = await spawnPeer("Vault", (server) => ({
-    GM_ADVERTISED_NATIVE_ENDPOINTS: "http1-tls",
-    GM_AUTH_MODE: "password",
-    GM_AUTH_PUBLIC_URL: server.url,
-    GM_AUTH_PASSWORD_HASH: passwordHash,
-  }));
-  try {
-    await open(page, `${vault.server.url}/login`, {
-      servers: [{ id: "self", url: vault.server.url }],
-    });
+  await withVault(page, async () => {
     await signIn(page);
     await expect.poll(() => page.evaluate(() => (window as any).state.refused)).toBeGreaterThan(0);
     const signOut = page.getByRole("button", { name: "Sign out Local operator", exact: true });
@@ -257,9 +250,7 @@ test("the session recovers online without moving Settings under the pointer", as
     await expect(signOut).toBeVisible();
     await page.click(x, y);
     await expect(settings).toHaveAttribute("aria-expanded", "true");
-  } finally {
-    vault.kill("SIGKILL");
-  }
+  });
 });
 
 test("signing out everywhere waits for confirmation", async (page) => {
