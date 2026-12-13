@@ -248,6 +248,7 @@ test("the page requires Trusted Types and refuses script it did not make", async
 });
 
 test("stopping during download freezes elapsed time, and a rerun starts afresh and completes", async (page) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await open(page, home.url, {
     config: {
       stages: { ...downloadOnly.stages, latency: true },
@@ -261,7 +262,8 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await expect(page.locator('.results .card[data-tone="download"] .headline .num')).toHaveText(
     /\d/,
   );
-  await runButton(page, "Stop test").click();
+  const { x, y } = await runButton(page, "Stop test").hover();
+  await page.click(x, y);
   await expect(phase(page, "aborted")).toHaveCount(1);
   // The dial keeps the rate the download reached, under Stopped.
   await expect(page.locator(".gauge-value")).toHaveText(/\d/);
