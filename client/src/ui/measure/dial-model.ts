@@ -14,7 +14,7 @@ export const DIAL_LABELS = [0, 0.25, 0.5, 0.75, 1] as const;
 const LABEL_CLEARANCE = 8;
 /** The share of the labeled ring's height its centering moves it down. */
 const DROP = (1 - Math.SQRT1_2) / 2;
-const ARC_WIDTH = 0.08;
+const ARC_WIDTH = 0.105;
 const TICK_LENGTH = 0.08;
 const TICK_REACH = 1 + ARC_WIDTH / 2 + TICK_LENGTH;
 const EPSILON = 1e-6;
@@ -30,8 +30,7 @@ export interface DialLayout {
   center: Point;
   radius: number;
   arcWidth: number;
-  /** A head is flat in its hue and a little wider than its arc. */
-  headRadius: number;
+  pinLength: number;
   track: string;
   ticks: string;
   majorTicks: string;
@@ -57,7 +56,7 @@ export function dialLayout(faceWidth: number, faceHeight: number): DialLayout {
       ((height - 42) / (1 + Math.SQRT1_2) - 11) / TICK_REACH,
     ),
   );
-  const arcWidth = Math.max(4, radius * ARC_WIDTH);
+  const arcWidth = Math.max(6, radius * ARC_WIDTH);
   const tickInner = radius + arcWidth / 2 + 3;
   const tickOuter = tickInner + radius * TICK_LENGTH;
   // The ring with its labels, centered in the face.
@@ -85,7 +84,7 @@ export function dialLayout(faceWidth: number, faceHeight: number): DialLayout {
     center,
     radius,
     arcWidth,
-    headRadius: arcWidth / 2 + 2,
+    pinLength: arcWidth + 6,
     track: `M${round(start.x)} ${round(start.y)}A${round(radius)} ${round(radius)} 0 1 1 ${round(end.x)} ${round(end.y)}`,
     ticks,
     majorTicks,
@@ -186,7 +185,7 @@ const SWEEP_MIN_MS = 360;
 /** A result sweeps the rest of the ring from where the needle stood, in its share of SWEEP_MS, never under the floor. */
 export const resultSweepMs = (from: number) => Math.max(SWEEP_MIN_MS, SWEEP_MS * (1 - from));
 
-/** When the sweep's ease-out-cubic front, setting off at `from`, reaches `fraction`: a bead pops then. */
+/** When the sweep's ease-out-cubic front, setting off at `from`, reaches `fraction`: a marker appears then. */
 export const reachMs = (fraction: number, from: number, sweepMs: number) =>
   fraction <= from ? 0 : (1 - Math.cbrt(1 - (fraction - from) / (1 - from))) * sweepMs;
 

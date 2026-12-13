@@ -15,7 +15,6 @@ export function Horizon(props: {
   stage: Read<Stage | null>;
   result: Read<ResultArc | null>;
   visible: () => boolean;
-  dial: HTMLElement;
   size: Read<{ width: number; height: number }>;
 }): Node {
   const { app, live, stage, result } = props;
@@ -44,7 +43,7 @@ export function Horizon(props: {
       ? null
       : trace.rate(app.run.throughput, current, result()?.direction ?? current, at);
   });
-  tip(() => {
+  const explain = tip(() => {
     const data = ridge();
     const current = stage();
     if (!data || !current) return "";
@@ -56,12 +55,14 @@ export function Horizon(props: {
     const from = lo.unit === hi.unit ? lo.figure : `${lo.figure} ${lo.unit}`;
     const label = STAGE[result()?.direction ?? current].label;
     return `${label} · ${from}–${hi.figure} ${hi.unit}\n${COLUMN_MS} ms averages, newest at the edges`;
-  })(props.dial);
+  });
   const relief = document.createElement("canvas");
   const mirror = new DOMMatrix([-1, 0, 0, 1, 0, 0]);
   const layer = (
-    <div class="horizon" aria-hidden="true">
+    <div class="horizon">
       {relief}
+      <span ref={explain} role="img" aria-label="Recent measurements" />
+      <span ref={explain} aria-hidden="true" tabindex="-1" />
     </div>
   ) as HTMLElement;
   const shape = computed(() => ridge()?.path);

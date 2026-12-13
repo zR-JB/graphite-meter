@@ -120,8 +120,8 @@ export function StageGraph(props: StripProps): HTMLElement {
     gradient.setAttribute("y1", paired && direction === "down" ? "1" : "0");
     gradient.setAttribute("y2", paired && direction === "down" ? "0" : "1");
     for (const [offset, opacity] of [
-      ["0", "0.23"],
-      ["0.55", "0.08"],
+      ["0", "0.33"],
+      ["0.55", "0.12"],
       ["1", "0.01"],
     ] as const) {
       const stop = svg("stop");

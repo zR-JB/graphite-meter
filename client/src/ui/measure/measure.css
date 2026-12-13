@@ -70,15 +70,42 @@
   }
   .wide:not(.short, .tablet) {
     & .station {
-      width: min(100%, 680px);
+      --stages: 3;
+      &:has(.chip:nth-child(4)) {
+        --stages: 4;
+      }
+      width: min(100%, calc(var(--stages) * (176px + var(--space-2)) - var(--space-2)));
       place-self: center;
       gap: var(--space-2);
     }
     & .chip {
-      padding-inline: var(--space-2);
+      height: 48px;
+      border-radius: var(--r-chrome);
+    }
+    & .instrument:not(.ready) .chip {
+      padding-top: var(--space-2);
+    }
+    @container (max-width: 112px) {
+      & .chip-row:has(.chip-tag) {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        row-gap: 0;
+        & .chip-label {
+          padding: 0;
+        }
+        & .chip-tag {
+          grid-column: 1;
+        }
+        & .check {
+          grid-area: 1 / 2 / 3;
+        }
+      }
     }
     & .chip-bar {
-      inset: 5px var(--space-2) auto;
+      inset: var(--space-2) var(--space-3) auto;
+    }
+    & .chip[aria-checked="true"] {
+      background: color-mix(in oklab, var(--tone) 6%, var(--surface-1));
     }
     & .chip--complete .chip-bar {
       display: block;
@@ -271,27 +298,26 @@
     overflow: visible;
     contain: size layout style;
   }
-  :is(.dial-art, .graph .art, .live > svg, .live-head svg) {
+  :is(.dial-art, .graph .art, .live > svg) {
     max-width: none;
   }
-  .plan-light {
-    display: none;
+  .dial-light {
     position: absolute;
     inset: -10% calc(-1 * var(--space-3));
     pointer-events: none;
     background-repeat: no-repeat;
-    --glint: 6%;
-    --wash: 7%;
+    --glint: 14%;
+    --wash: 10%;
     [data-theme="dark"] & {
-      --glint: 12%;
-      --wash: 15%;
+      --glint: 27%;
+      --wash: 17%;
     }
     .wide:not(.short, .tablet) & {
       inset: -16% -20%;
     }
   }
-  .ready .plan-light {
-    display: block;
+  .gauge-dial {
+    pointer-events: none;
   }
   .ready .horizon {
     display: none;
@@ -315,10 +341,22 @@
         black 87%,
         transparent
       );
-      --light: color-mix(in srgb, currentColor 11%, transparent);
+      --light: color-mix(in srgb, currentColor 19%, transparent);
       background:
-        radial-gradient(ellipse 23% 22% at 17% 56%, var(--light), transparent),
-        radial-gradient(ellipse 23% 22% at 83% 56%, var(--light), transparent);
+        radial-gradient(ellipse 25% 28% at 17% 56%, var(--light), transparent),
+        radial-gradient(ellipse 25% 28% at 83% 56%, var(--light), transparent);
+    }
+    & span {
+      position: absolute;
+      inset: 42% 3% 29% auto;
+      width: 29%;
+      pointer-events: auto;
+    }
+    & span:first-of-type {
+      inset-inline: 3% auto;
+    }
+    & canvas[hidden] ~ span {
+      display: none;
     }
     & canvas {
       position: absolute;
@@ -354,30 +392,24 @@
     &.visible {
       opacity: 1;
     }
+    --needle: var(--accent, var(--text-soft));
     & path {
       fill: none;
-      stroke: var(--accent, var(--text-soft));
+      stroke: var(--needle);
     }
-    & circle {
-      fill: var(--accent, var(--text-soft));
+    & .dial-pin {
+      background: var(--needle);
     }
     /* A warmup's or a stopped stage's reading is shown, not counted: its hue faded toward the page; opaque, so overlaps paint as one. */
-    &.muted path {
-      stroke: color-mix(in oklab, var(--accent, var(--text-soft)) 62%, var(--canvas));
-    }
-    &.muted circle {
-      fill: color-mix(in oklab, var(--accent, var(--text-soft)) 62%, var(--canvas));
-    }
-    &.muted .ripple {
-      border-color: color-mix(in oklab, var(--accent, var(--text-soft)) 62%, var(--canvas));
+    &.muted {
+      --needle: color-mix(in oklab, var(--accent, var(--text-soft)) 62%, var(--canvas));
     }
     & .ripple {
       position: absolute;
-      left: calc(-1 * var(--head-r));
-      top: calc(-1 * var(--head-r));
-      width: calc(2 * var(--head-r));
-      height: calc(2 * var(--head-r));
-      border: 1px solid var(--accent);
+      translate: -50% -50%;
+      width: var(--pin-length);
+      height: var(--pin-length);
+      border: 1px solid var(--needle);
       border-radius: var(--r-full);
       opacity: 0;
       animation: ripple var(--dur-pulse) var(--ease-out);
@@ -386,23 +418,51 @@
   .gauge-dial.motion .live {
     transition: opacity var(--dur-slide) var(--ease-out);
     /* A draining needle blends into the next stage's hue on its way down. */
-    & :is(path, circle) {
+    & :is(path, .dial-pin) {
       transition:
         stroke calc(0.54 * var(--dur-stage)) var(--ease-out-head),
-        fill calc(0.54 * var(--dur-stage)) var(--ease-out-head);
+        background-color calc(0.54 * var(--dur-stage)) var(--ease-out-head);
     }
   }
   .live > svg {
     position: absolute;
   }
-  .live-head {
+  .live-head,
+  .result-head {
     position: absolute;
+    left: var(--center-x);
+    top: var(--center-y);
     width: 0;
     height: 0;
-    & svg {
-      position: absolute;
-      overflow: visible;
+  }
+  .dial-pin {
+    position: absolute;
+    translate: -50% -50%;
+    width: var(--pin-length);
+    height: 5px;
+    background: var(--tone);
+    border-radius: 1.5px;
+    box-shadow: 0 0 0 1.5px var(--canvas);
+    &.hollow {
+      background: var(--canvas);
+      border: 1.5px solid var(--tone);
     }
+  }
+  .result-head .dial-pin {
+    pointer-events: auto;
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 50% 0 auto;
+      height: var(--pin-hit);
+      translate: 0 -50%;
+    }
+  }
+  .result-head[data-selected="true"] .dial-pin {
+    height: 8px;
+    box-shadow:
+      0 0 0 2px var(--canvas),
+      0 0 10px var(--tone);
   }
   .dial-choices {
     justify-self: center;
@@ -438,40 +498,36 @@
   /* A result arc draws its share up to the sweep's front in lengths: Firefox drops a dash array over bare numbers. */
   .result-arc {
     stroke: var(--tone);
+    &[data-selected="false"] {
+      stroke: color-mix(in oklab, var(--tone) 60%, var(--canvas));
+    }
     stroke-dasharray: calc(var(--arc) * min(var(--fraction), var(--sweep))) var(--arc);
   }
-  .bead {
-    fill: var(--tone);
-    stroke: var(--canvas);
-    stroke-width: 1;
-    &.hollow {
-      fill: var(--canvas);
-      stroke: var(--tone);
-      stroke-width: 2;
-    }
-  }
   @media (prefers-reduced-motion: no-preference) {
-    /* A result sweeps the ring once from where the needle stood, each bead popping as the front reaches it; a rescale only glides. */
+    /* A result sweeps the ring once from where the needle stood, each marker appearing as the front reaches it; a rescale only glides. */
     .result-arc {
-      transition: --fraction var(--rescale) var(--ease-out);
+      transition:
+        --fraction var(--rescale) var(--ease-out),
+        stroke var(--dur-stage) var(--ease-out);
       animation: result-sweep var(--sweep-ms) cubic-bezier(0.33, 1, 0.68, 1) backwards;
     }
-    .head.result {
+    .result-head {
       transition: transform var(--rescale) var(--ease-out);
     }
-    .bead {
-      transform-box: fill-box;
-      transform-origin: center;
+    .result-head .dial-pin {
+      transition:
+        height var(--dur-stage) var(--ease-out),
+        box-shadow var(--dur-stage) var(--ease-out);
       animation: pop var(--dur-stage) var(--ease-spring) var(--at) backwards;
     }
-    /* A new run rewinds the result: the arcs drain back to zero together and the beads drop off. */
+    /* A new run rewinds the result: the arcs drain back to zero together and the markers drop off. */
     .result-layer.handoff-out {
       opacity: 1;
       & .result-arc {
         animation: result-drain var(--drain) var(--ease-out) forwards;
       }
-      & .bead {
-        animation: bead-out calc(0.75 * var(--drain)) var(--ease-out) forwards;
+      & .result-head .dial-pin {
+        animation: pin-out calc(0.75 * var(--drain)) var(--ease-out) forwards;
       }
     }
   }
@@ -520,7 +576,6 @@
     align-items: center;
     width: 100%;
     border-radius: var(--r-chrome);
-    pointer-events: auto;
     &.terminal {
       max-width: 72%;
     }
@@ -650,14 +705,13 @@
   /* The latency lanes: one ruled row per population in the lanes' area, a box plot per row on one shared axis. */
   .reading {
     padding-inline: var(--space-4);
-    background:
-      linear-gradient(90deg, var(--tone), var(--tone-line) 70%, transparent) top / 100%
-      var(--hairline) no-repeat,
-      linear-gradient(180deg, color-mix(in oklab, var(--tone) 8%, transparent), transparent 104px),
-      linear-gradient(180deg, light-dark(#fff, #0c0c0c), transparent);
+    --plate: linear-gradient(var(--surface-1), transparent);
+    background: var(--plate);
+    box-shadow: inset 0 1px var(--tone-line);
   }
   .latency-card {
     display: grid;
+    background: linear-gradient(var(--tone-wash), transparent 92%), var(--plate);
     grid-template-rows: auto 1fr;
     gap: var(--space-2);
     min-width: 0;
@@ -745,6 +799,9 @@
     &[data-active="true"] .lane-name {
       color: var(--tone-ink);
     }
+    &:is([data-active="true"], :focus-within) .lane-art {
+      background: color-mix(in oklab, var(--tone) 6%, transparent);
+    }
   }
   /* Every figure in a row sits on the median's baseline. */
   .lane-name {
@@ -756,6 +813,11 @@
     color: var(--text-muted);
     font: var(--w-normal) var(--type-body) / 1 var(--font-sans);
     white-space: nowrap;
+  }
+  :is(.lane-name, .card-head, .card .name) > .tone-icon {
+    background: var(--tone-wash);
+    box-shadow: 0 0 0 2px var(--tone-wash);
+    border-radius: var(--r-well);
   }
   .lane-label.failed {
     color: var(--err);
@@ -836,9 +898,9 @@
       left: 50%;
     }
     & :is(.range, .overflow) {
-      top: calc(50% - var(--hairline) / 2);
-      height: var(--hairline);
-      background: color-mix(in oklab, var(--tone) 45%, transparent);
+      top: calc(50% - 1px);
+      height: 2px;
+      background: color-mix(in oklab, var(--tone) 60%, transparent);
     }
     /* A whisker past the axis runs on to the track's end, ends in an arrowhead and names its value inside the axis. */
     & .overflow {
@@ -858,22 +920,22 @@
       }
       &::after {
         content: "";
-        top: calc(var(--hairline) / 2 - 3.5px);
+        top: -2.5px;
         border-left: 5px solid var(--tone);
         border-block: 3.5px solid transparent;
       }
     }
     & .band {
-      top: calc(50% - 5.5px);
-      height: 11px;
-      border-radius: 1.5px;
-      background: color-mix(in oklab, var(--tone) 22%, var(--canvas));
-      box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tone) 34%, transparent);
+      top: calc(50% - 7px);
+      height: 14px;
+      border-radius: 2px;
+      background: color-mix(in oklab, var(--tone) 32%, var(--canvas));
+      box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tone) 60%, transparent);
     }
     /* What the load added: a bracket under the box from the idle median to the median tick, clear of the whisker's line. */
     & .added-span {
-      top: calc(50% + 5px);
-      height: 7px;
+      top: calc(50% + 6px);
+      height: 6px;
       margin-left: -0.75px;
       border: 0 solid color-mix(in oklab, var(--tone) 60%, transparent);
       border-width: 0 0 1.5px 1.5px;
@@ -883,10 +945,10 @@
       }
     }
     & .center-marker {
-      top: calc(50% - 10px);
-      width: 2px;
-      height: 20px;
-      margin-left: -1px;
+      top: calc(50% - 11px);
+      width: 3px;
+      height: 22px;
+      margin-left: -1.5px;
       border-radius: 1px;
       background: var(--tone);
     }
@@ -1349,6 +1411,15 @@
     gap: var(--space-3);
   }
   .card {
+    &:is(.complete, .partial, .active, .recovering) {
+      background:
+        radial-gradient(
+          ellipse 280px 115px at 72px 43px,
+          var(--bloom, var(--tone-wash)),
+          transparent
+        ),
+        var(--plate);
+    }
     position: relative;
     display: grid;
     gap: var(--space-1);
@@ -1751,21 +1822,16 @@
   }
   .record .card {
     &:is(.active, .recovering) {
-      background:
-        radial-gradient(
-          ellipse 85% 65% at 90% 0,
-          color-mix(in oklab, var(--tone) 17%, transparent),
-          transparent
-        ),
-        linear-gradient(var(--surface-1), var(--workspace));
-      box-shadow: 0 14px 36px -20px color-mix(in oklab, var(--tone) 62%, transparent);
+      --bloom: color-mix(in oklab, var(--tone) 21%, transparent);
+      box-shadow: 0 12px 30px -20px var(--tone-line);
     }
     &::before {
       content: "";
       position: absolute;
       inset: 0 0 auto;
-      height: 2px;
+      height: 3px;
       background: var(--tone);
+      box-shadow: 0 0 14px var(--tone-line);
       transform-origin: left;
       transform: scaleX(0);
       @media (prefers-reduced-motion: no-preference) {
@@ -2233,7 +2299,7 @@
     --sweep: 0;
   }
 }
-@keyframes bead-out {
+@keyframes pin-out {
   to {
     opacity: 0;
     scale: 0.3;

@@ -289,24 +289,17 @@ export function Dial(props: {
     art.append(piece);
     return art;
   });
-  const cap = svg("svg");
-  cap.append(svg("circle"));
   const head = (
     <div class="live-head">
-      <svg>
-        <circle class="head" />
-      </svg>
+      <span class="dial-pin" />
     </div>
   ) as HTMLElement;
   const needleLayer = (
     <div class="live" aria-hidden="true">
       {sectors}
-      {cap}
       {head}
     </div>
   ) as HTMLElement;
-  const headArt = head.querySelector("svg")!;
-  cap.style.visibility = "hidden";
   effect(() => needleLayer.classList.toggle("muted", muted()));
   // Between runs the needle keeps the hue it last showed; a finished run's latency takes its own.
   effect(() => {
@@ -332,7 +325,6 @@ export function Dial(props: {
   let lit = false;
   let written = Number.NaN;
   let figured = false;
-  let capHidden = true;
   const ends = SECTORS.map(() => Number.NaN);
   function draw(now: number): boolean {
     const kind = pointing.peek();
@@ -345,7 +337,7 @@ export function Dial(props: {
     const degrees = needle.angle(now, visible.peek() ? target : null);
     if (!(Math.abs(degrees - drawn) < 0.01)) {
       drawn = degrees;
-      const { center, radius, arcWidth, headRadius } = layout.peek();
+      const { center, radius } = layout.peek();
       SECTORS.forEach((from, index) => {
         const end = degrees <= from ? 0 : Math.min(degrees, from + SECTOR_DEG);
         if (end === ends[index]) return;
@@ -353,11 +345,7 @@ export function Dial(props: {
         if (end) pieces[index]!.setAttribute("d", sectorPath(center, radius, from, end));
         else pieces[index]!.removeAttribute("d");
       });
-      const at = pointAt({ x: 0, y: 0 }, radius, degrees);
-      head.style.transform = `translate(${at.x}px, ${at.y}px)`;
-      // The start cap rounds the arc's start once the head no longer covers it.
-      const capped = (degrees * Math.PI * radius) / 180 < headRadius + arcWidth / 2;
-      if (capped !== capHidden) cap.style.visibility = (capHidden = capped) ? "hidden" : "";
+      head.style.transform = pinAt((degrees * Math.PI) / 180, radius);
     }
     const on = needle.lit(visible.peek(), motion.peek());
     if (on !== lit) needleLayer.classList.toggle("visible", (lit = on));
@@ -404,7 +392,7 @@ export function Dial(props: {
     wake();
   });
   effect(() => {
-    const { center, radius, arcWidth, headRadius } = layout();
+    const { center, radius, arcWidth, pinLength } = layout();
     // Two pixels past the stroke for its antialiasing.
     const reach = arcWidth / 2 + 2;
     SECTORS.forEach((from, index) => {
@@ -412,18 +400,9 @@ export function Dial(props: {
       pieces[index]!.setAttribute("stroke-width", String(arcWidth));
     });
     ends.fill(Number.NaN);
-    const start = pointAt(center, radius, 0);
-    boxArt(cap, [start.x - reach, start.y - reach, 2 * reach, 2 * reach]);
-    const dot = cap.firstElementChild!;
-    dot.setAttribute("cx", String(start.x));
-    dot.setAttribute("cy", String(start.y));
-    dot.setAttribute("r", String(arcWidth / 2));
-    Object.assign(head.style, { left: `${center.x}px`, top: `${center.y}px` });
-    head.style.setProperty("--head-r", `${headRadius}px`);
-    // The head's box leaves room for a fifth more; a reply's ring widens past it, bounded by the dial's clip.
-    const space = Math.ceil(headRadius * 1.2) + 1;
-    boxArt(headArt, [-space, -space, 2 * space, 2 * space]);
-    for (const circle of headArt.children) circle.setAttribute("r", String(headRadius));
+    dial.style.setProperty("--center-x", `${center.x}px`);
+    dial.style.setProperty("--center-y", `${center.y}px`);
+    dial.style.setProperty("--pin-length", `${pinLength}px`);
     drawn = Number.NaN;
     wake(true);
   });
@@ -441,7 +420,6 @@ export function Dial(props: {
   effect(() => {
     if (reply() === null || beating || !motion.peek()) return;
     beating = true;
-    // A box, not a circle in the head's SVG, so its ring widens and fades on the compositor.
     const ripple = document.createElement("span");
     ripple.className = "ripple";
     const done = () => {
@@ -474,26 +452,49 @@ export function Dial(props: {
       return { offset, length: span - gap };
     });
   });
-  const light = (<div class="plan-light" aria-hidden="true" />) as HTMLElement;
+  const terminal = computed(() => hero.shown().terminal);
+  const resultLabel = (arc: ResultArc) =>
+    `${arcLabel(arc)}, ${withUnit(rate(arc.bytesPerSec), unit())}`;
+  const plotted = computed(() => {
+    const result = terminal();
+    if (!result) return [];
+    return result.arcs
+      .map((arc) => ({
+        ...arc,
+        selected: arc.stage === result.arc.stage,
+        fraction: gaugeFraction(arc.bytesPerSec, gaugeScale()),
+      }))
+      .sort((a, b) => b.fraction - a.fraction);
+  });
+  const light = (<div class="dial-light" aria-hidden="true" />) as HTMLElement;
   effect(() => {
-    if (!live.ready()) return;
     const lamps: string[] = [];
-    spans().forEach(({ offset, length }, i) => {
-      if (!length) return;
-      const tone = `var(--phase-${STAGES[i]})`;
-      const center = { x: 50, y: 50 };
-      const wash = pointAt(center, 19, offset + 0.41 * length);
-      const glint = pointAt(center, 25, offset + 0.68 * length);
+    const center = { x: 50, y: 50 };
+    const illuminate = (stage: Stage, angle: number, strength: "glint" | "wash") => {
+      const spot = pointAt(center, strength === "glint" ? 25 : 21, angle);
+      const size = strength === "glint" ? "14% 12%" : "30% 26%";
       lamps.push(
-        `radial-gradient(ellipse 14% 12% at ${glint.x}% ${glint.y}%, color-mix(in srgb, ${tone} var(--glint), transparent), transparent)`,
-        `radial-gradient(ellipse 29% 26% at ${wash.x}% ${wash.y}%, color-mix(in srgb, ${tone} var(--wash), transparent), transparent)`,
+        `radial-gradient(ellipse ${size} at ${spot.x}% ${spot.y}%, color-mix(in srgb, var(--phase-${stage}) var(--${strength}), transparent), transparent)`,
       );
-    });
+    };
+    if (live.ready()) {
+      spans().forEach(({ offset, length }, i) => {
+        if (!length) return;
+        illuminate(STAGES[i]!, offset + 0.68 * length, "glint");
+        illuminate(STAGES[i]!, offset + 0.41 * length, "wash");
+      });
+    } else {
+      for (const { stage, fraction, selected } of plotted()) {
+        illuminate(stage, SWEEP_DEG * fraction, "glint");
+        if (selected) illuminate(stage, SWEEP_DEG * fraction, "wash");
+      }
+    }
+    light.hidden = lamps.length === 0;
     light.style.backgroundImage = lamps.join(",");
   });
   const art = (
     <svg class="dial-art" aria-hidden="true">
-      <g fill="none" stroke-linecap="round">
+      <g fill="none">
         <path class="track" />
         <path class="ticks" />
         <path class="major-ticks" />
@@ -526,21 +527,19 @@ export function Dial(props: {
   });
 
   const mask = `dial-${++dials}`;
-  const terminal = computed(() => hero.shown().terminal);
   const result = (
     <Show when={terminal}>
-      {(shown) => {
+      {() => {
         const from = needle.takeover(motion.peek(), pageMs());
         dial.style.setProperty("--from", String(from));
         dial.style.setProperty("--sweep-ms", `${resultSweepMs(from)}ms`);
         wake();
         return (
           <ResultLayer
-            selected={() => shown().arc.stage}
-            arcs={() => shown().arcs}
+            arcs={plotted}
+            label={resultLabel}
             out={hero.out}
             layout={layout}
-            gaugeScale={gaugeScale}
             mask={mask}
             from={from}
           />
@@ -643,10 +642,10 @@ export function Dial(props: {
   // Lift the key between the arc ends only while the opening is wide enough.
   effect(() => {
     const { center, height, faceMin, radius } = layout();
+    light.style.backgroundSize = `${4 * radius}px ${4 * radius}px`;
+    light.style.backgroundPosition = `50% calc(50% + ${center.y - height / 2}px)`;
     if (live.ready()) {
       const end = center.y + Math.SQRT1_2 * radius;
-      light.style.backgroundSize = `${4 * radius}px ${4 * radius}px`;
-      light.style.backgroundPosition = `50% calc(50% + ${center.y - height / 2}px)`;
       props.action.style.setProperty(
         "--dock",
         `${end - height + Math.max(-24, Math.min(16, 104 - radius))}px`,
@@ -664,7 +663,6 @@ export function Dial(props: {
       live={live}
       stage={stage}
       result={headline}
-      dial={dial}
       size={sizes.face}
       visible={() => seen() && !props.away()}
     />,
@@ -689,8 +687,9 @@ export function Dial(props: {
               const suffix = () => (value() === MISSING ? "" : stage === "latency" ? "ms" : unit());
               const label = () => {
                 const shown = arc();
-                const name = shown ? arcLabel(shown) : STAGE[stage].label;
-                return `${name}, ${withUnit(value(), suffix())}`;
+                return shown
+                  ? resultLabel(shown)
+                  : `${STAGE[stage].label}, ${withUnit(value(), suffix())}`;
               };
               return (
                 <button
@@ -775,6 +774,9 @@ const SECTOR_DEG = 30;
 /** Sectors round the whole circle, as a rescale can carry the needle past the ring's end. */
 const SECTORS = Array.from({ length: 360 / SECTOR_DEG }, (_, index) => index * SECTOR_DEG);
 
+const pinAt = (angle: number, radius: number) =>
+  `rotate(${ARC_START + angle}rad) translateX(${radius}px)`;
+
 const pointAt = (center: { x: number; y: number }, radius: number, degrees: number) => {
   const at = ARC_START + (degrees * Math.PI) / 180;
   return { x: center.x + Math.cos(at) * radius, y: center.y + Math.sin(at) * radius };
@@ -823,64 +825,43 @@ function boxArt(art: SVGSVGElement, [left, top, across, down]: number[]): void {
 }
 
 function ResultLayer(props: {
-  selected: () => ResultArc["stage"];
-  arcs: () => readonly ResultArc[];
+  arcs: Read<(ResultArc & { selected: boolean; fraction: number })[]>;
+  label: (arc: ResultArc) => string;
   out: Read<boolean>;
   layout: Read<DialLayout>;
-  gaugeScale: Read<number>;
   mask: string;
   from: number;
 }): Node {
-  const { arcs, layout } = props;
+  const { layout, arcs } = props;
+  // Pins closer than their painted thickness share the width of the track.
+  const gap = (i: number) => {
+    const a = arcs()[i];
+    const b = arcs()[i + 1];
+    return a && b ? (a.fraction - b.fraction) * ARC_SWEEP * layout().radius : Infinity;
+  };
+  const path = () => layout().track;
+  const width = () => layout().arcWidth;
   const art = (
     <svg class="dial-art" aria-hidden="true">
-      <For each={arcs} by={(arc) => arc.stage}>
-        {(arc, index) => {
-          const mask = `${props.mask}-${arc().stage}`;
-          const transform = () => {
-            const { center, radius, arcWidth } = layout();
-            const scale = 1 - (index() * (arcWidth + 3)) / radius;
-            return `translate(${center.x * (1 - scale)} ${center.y * (1 - scale)}) scale(${scale})`;
-          };
-          const fraction = () => gaugeFraction(arc().bytesPerSec, props.gaugeScale());
-          const width = () => layout().arcWidth;
-          const path = () => layout().track;
-          const stroke = (
-            <path
-              class="result-arc"
-              d={path}
-              stroke-width={width}
-              mask={() => (arc().dashed ? `url(#${mask})` : undefined)}
-            />
-          ) as SVGPathElement;
-          const bead = (
-            <circle
-              class={() => (arc().dashed ? "bead hollow" : "bead")}
-              cx={() => layout().radius}
-              r={() => layout().headRadius}
-            />
-          ) as SVGCircleElement;
-          const group = (<g class="head result">{bead}</g>) as SVGGElement;
-          bead.style.setProperty(
-            "--at",
-            `${reachMs(fraction(), props.from, resultSweepMs(props.from))}ms`,
-          );
-          effect(() => {
-            stroke.style.setProperty("--arc", `${layout().radius * ARC_SWEEP}px`);
-          });
-          effect(() => {
-            const part = fraction();
-            stroke.style.setProperty("--fraction", String(part));
-            group.style.transform = `rotate(${ARC_START + part * ARC_SWEEP}rad)`;
-          });
-          return (
-            <g
-              fill="none"
-              stroke-linecap="round"
-              data-tone={arc().stage}
-              transform={transform}
-              opacity={() => (props.selected() === arc().stage ? 1 : 0.68)}
-            >
+      <g fill="none">
+        <For each={arcs} by={(arc) => arc.stage}>
+          {(arc) => {
+            const mask = `${props.mask}-${arc().stage}`;
+            const stroke = (
+              <path
+                class="result-arc"
+                data-selected={() => String(arc().selected)}
+                data-tone={arc().stage}
+                d={path}
+                stroke-width={width}
+                mask={() => (arc().dashed ? `url(#${mask})` : undefined)}
+              />
+            ) as SVGPathElement;
+            effect(() => {
+              stroke.style.setProperty("--arc", `${layout().radius * ARC_SWEEP}px`);
+              stroke.style.setProperty("--fraction", String(arc().fraction));
+            });
+            return [
               <Show when={() => arc().dashed}>
                 {() => (
                   <mask
@@ -899,21 +880,56 @@ function ResultLayer(props: {
                     />
                   </mask>
                 )}
-              </Show>
-              {stroke}
-              <g transform={() => `translate(${layout().center.x} ${layout().center.y})`}>
-                {group}
-              </g>
-            </g>
-          );
-        }}
-      </For>
+              </Show>,
+              stroke,
+            ];
+          }}
+        </For>
+      </g>
     </svg>
   ) as SVGSVGElement;
   effect(() => sizeArt(art, layout().width, layout().height));
   return (
     <div class={() => (props.out() ? "result-layer handoff handoff-out" : "result-layer handoff")}>
       {art}
+      <For each={arcs} by={(arc) => arc.stage}>
+        {(arc, index) => {
+          const pin = (
+            <span
+              class={() => (arc().dashed ? "dial-pin hollow" : "dial-pin")}
+              tabindex="-1"
+              aria-hidden="true"
+              ref={tip(() => (props.out() ? "" : props.label(arc())))}
+            />
+          ) as HTMLElement;
+          const head = (
+            <div
+              class="result-head"
+              data-tone={arc().stage}
+              data-selected={() => String(arc().selected)}
+            >
+              {pin}
+            </div>
+          ) as HTMLElement;
+          pin.style.setProperty(
+            "--at",
+            `${reachMs(arc().fraction, props.from, resultSweepMs(props.from))}ms`,
+          );
+          effect(() => {
+            head.style.transform = pinAt(arc().fraction * ARC_SWEEP, layout().radius);
+            const i = index();
+            let first = i;
+            let last = i;
+            while (gap(first - 1) < 8) first--;
+            while (gap(last) < 8) last++;
+            const length = layout().pinLength / (last - first + 1);
+            pin.style.setProperty("--pin-hit", `${Math.min(26, gap(first - 1), gap(last))}px`);
+            pin.style.width = `${length}px`;
+            pin.style.left = `${((first + last) / 2 - i) * length}px`;
+          });
+          return head;
+        }}
+      </For>
     </div>
   );
 }

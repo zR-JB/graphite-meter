@@ -326,14 +326,32 @@ async function arcsDrawn(page: Page) {
     .poll(() => page.locator(".result-arc").all((paths) => paths.length))
     .toBeGreaterThan(0);
   await page.evaluate(settled);
-  const arcs = await page.locator(".result-arc").all((paths: SVGPathElement[]) =>
-    paths.map((path) => ({
-      drawn: parseFloat(getComputedStyle(path).strokeDasharray),
-      wanted: path.getTotalLength() * Number(getComputedStyle(path).getPropertyValue("--fraction")),
-    })),
-  );
-  // A browser that drops the dash array draws the whole ring.
-  for (const arc of arcs) expect(Math.abs(arc.drawn - arc.wanted)).toBeLessThan(1);
+  const arcs = await page.locator(".result-arc").all((paths: SVGPathElement[]) => {
+    const track = document.querySelector(".dial-art .track")!.getBoundingClientRect();
+    return paths.map((path) => {
+      const box = path.getBoundingClientRect();
+      const style = getComputedStyle(path);
+      const wanted = path.getTotalLength() * Number(style.getPropertyValue("--fraction"));
+      const tip = path.getPointAtLength(wanted).matrixTransform(path.getScreenCTM()!);
+      const head = document
+        .querySelector(`.result-head[data-tone="${path.dataset.tone}"]`)!
+        .getBoundingClientRect();
+      return {
+        drawn: parseFloat(style.strokeDasharray),
+        wanted,
+        error: Math.hypot(tip.x - head.x, tip.y - head.y),
+        offset: Math.max(Math.abs(box.left - track.left), Math.abs(box.right - track.right)),
+      };
+    });
+  });
+  let previous = Infinity;
+  for (const arc of arcs) {
+    expect(arc.offset).toBeLessThan(1);
+    expect(arc.error).toBeLessThan(1);
+    expect(arc.wanted).toBeLessThanOrEqual(previous);
+    expect(Math.abs(arc.drawn - arc.wanted)).toBeLessThan(1);
+    previous = arc.wanted;
+  }
 }
 
 for (const [width, height, route] of [
@@ -428,6 +446,27 @@ test("a completed run logs nothing, draws its arcs and fits every layout and the
   expect(logged).toEqual([]);
   await arcsDrawn(page);
   const choice = page.locator('.dial-choices [data-tone="upload"]');
+  const uploadInk = () =>
+    page
+      .locator('.result-arc[data-tone="upload"]')
+      .evaluate((path: Element) => getComputedStyle(path).stroke);
+  const inactive = await uploadInk();
+  const tip = page.getByRole("tooltip");
+  for (const stage of ["download", "upload"]) {
+    const label = await page
+      .locator(`.dial-choices [data-tone="${stage}"]`)
+      .evaluate((button: Element) => button.ariaLabel!);
+    await page.locator(`.result-head[data-tone="${stage}"] .dial-pin`).hover();
+    await expect(tip).toHaveText(label);
+  }
+  const wave = page.locator(".horizon span:first-of-type");
+  const point = await wave.hover();
+  await expect(tip).toContainText(/ms averages/);
+  const distance = await tip.evaluate((bubble: Element, { x, y }) => {
+    const box = bubble.getBoundingClientRect();
+    return Math.max(box.left - x, x - box.right, box.top - y, y - box.bottom);
+  }, point);
+  expect(distance).toBeLessThan(90);
   await choice.click();
   await expect(page.locator(".terminal-direction")).toHaveText("Upload");
   await expect(page.locator(".result-arc")).toHaveCount(2);
@@ -439,6 +478,7 @@ test("a completed run logs nothing, draws its arcs and fits every layout and the
   await expect(page.locator(".terminal-direction")).toHaveText("Upload");
   await choice.evaluate((button: HTMLElement) => button.focus());
   await arcsDrawn(page);
+  expect(await uploadInk()).not.toBe(inactive);
   await page.press("ArrowLeft");
   await expect(page.locator(".terminal-direction")).toHaveText("Download");
   await expect(page.locator('.dial-choices [aria-pressed="true"]')).toHaveCount(1);

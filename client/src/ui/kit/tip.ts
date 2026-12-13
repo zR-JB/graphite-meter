@@ -207,6 +207,10 @@ function show(node: HTMLElement, entry: Entry, pinned = false, keyboard = false)
 
 function hide(): void {
   cancelRest();
+  dismiss();
+}
+
+function dismiss(): void {
   clearTimeout(closing);
   const current = open;
   if (!current) return;
@@ -286,7 +290,7 @@ function pointerout(event: PointerEvent): void {
   if (rest?.node === node) cancelRest();
   if (clicked === node) clicked = null;
   // Not motion: a slip off a small word keeps its tip a moment.
-  if (open?.node === node && !open.pinned) closing = window.setTimeout(hide, CLOSE_MS);
+  if (open?.node === node && !open.pinned) closing = window.setTimeout(dismiss, CLOSE_MS);
 }
 
 function pointerdown(event: PointerEvent): void {
@@ -369,7 +373,12 @@ function findInside(host: HTMLElement): [HTMLElement, Entry] | null {
 }
 
 function focusout(event: FocusEvent): void {
-  if (open && (event.target as Node).contains(open.node)) hide();
+  if (
+    open &&
+    (event.target as Node).contains(open.node) &&
+    !open.node.contains(event.relatedTarget as Node | null)
+  )
+    hide();
 }
 
 const closeOnEscape = (event: KeyboardEvent) => {

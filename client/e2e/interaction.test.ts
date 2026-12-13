@@ -249,7 +249,16 @@ test.chrome(
     await expect(chips).toHaveCount(3);
     await page.press("Escape");
     await expect(chips).toHaveCount(0);
-    await page.locator('.dial-choices [data-tone="download"]').click();
+    const download = page.locator('.dial-choices [data-tone="download"]');
+    await download.click();
+    await page.evaluate(settled);
+    const stage = page.locator(".measurement-stage");
+    await stage.evaluate((el: HTMLElement) => el.focus());
+    await tap(page, page.locator('.result-head[data-tone="download"] .dial-pin'));
+    await expect(page.locator('[role="tooltip"]:popover-open')).toHaveText(
+      await download.evaluate((el: HTMLElement) => el.ariaLabel!),
+    );
+    await page.press("Escape");
     const term = page.locator('.results .card[data-tone="download"] [data-tip][tabindex="0"]');
     await expect(term).toBeVisible();
     await term.evaluate((node: HTMLElement) => node.focus());
@@ -259,7 +268,6 @@ test.chrome(
       page.locator('.results .card[data-tone="download"] [data-tip]:focus'),
     ).toBeVisible();
     const readout = page.locator(".graph .readout.shown");
-    const stage = page.locator(".measurement-stage");
     await expect
       .poll(() => stage.evaluate((el: Element) => el.scrollHeight - el.clientHeight))
       .toBeGreaterThan(0);
