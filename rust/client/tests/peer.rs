@@ -481,6 +481,7 @@ fn downloads(url: &Origin, stage: Stage) -> Config {
     Config {
         url: Some(url.clone()),
         stages: vec![stage],
+        loaded_latency: false,
         ..Config::default()
     }
 }

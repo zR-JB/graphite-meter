@@ -78,8 +78,10 @@ impl App {
     pub fn draw(&mut self, buffer: &mut Buffer, now: Instant) -> Chrome {
         (self.now, self.area) = (now, buffer.area);
         let mut canvas = Canvas::new(buffer, self.profile);
+        canvas.hits = std::mem::take(&mut self.hits);
+        canvas.hits.clear();
         let links = self.paint(&mut canvas);
-        self.hits = std::mem::take(&mut canvas.hits);
+        self.hits = canvas.hits;
         let title = format!("Graphite Meter · {}", self.status().0);
         Chrome {
             title,
@@ -137,23 +139,25 @@ impl App {
             .and(" Graphite Meter", palette.heading)
             .and("   ", Style::default())
             .and(host.unwrap_or_default(), palette.muted);
-        canvas.line(area.x + 1, area.y, area.width.saturating_sub(2), &brand);
+
         let (dot, text, style) = self.readiness_line();
         let hovered = self.hover == Some(Target::Server);
         let readiness = dot
             .and(" ", Style::default())
             .and(text, if hovered { palette.text } else { style });
+        let readiness = readiness.fit(usize::from(area.width / 2));
         let width = readiness.width() as u16;
-        let x = area.right().saturating_sub(width + 1);
-        if x > area.x + brand.width() as u16 + 2 {
-            canvas.line(x, area.y, width, &readiness);
-            canvas.hit(Rect::new(x, area.y, width, 1), Target::Server);
-        }
+        let x = area.right() - width - 1;
+        let room = x - area.x - 3;
+        let brand = brand.fit(usize::from(room));
+        canvas.line(area.x + 1, area.y, room, &brand);
+        canvas.line(x, area.y, width, &readiness);
+        canvas.hit(Rect::new(x, area.y, width, 1), Target::Server);
     }
 
     fn readiness_line(&self) -> (Line, String, Style) {
         let palette = &self.palette;
-        let names = self.labels().join(", ");
+        let names = || self.labels().join(", ");
         let dot = |style: Style| Line::styled("●", style);
         match () {
             _ if self.config.url.is_none() => (
@@ -176,7 +180,7 @@ impl App {
                 let unreached = if self.view.servers.is_empty() {
                     "Failed".into()
                 } else {
-                    names
+                    names()
                 };
                 (
                     dot(Style {
@@ -194,7 +198,7 @@ impl App {
                 } else {
                     palette.warn
                 };
-                (dot(tone), names, palette.text)
+                (dot(tone), names(), palette.text)
             }
         }
     }
@@ -250,6 +254,10 @@ impl App {
         let caps_width = |caps: &[(Line, Action)]| -> u16 {
             caps.iter().map(|(cap, _)| cap.width() as u16 + 2).sum()
         };
+        if matches!(self.overlay, Overlay::None) && self.toast.is_none() && caps_width(&caps) > room
+        {
+            caps.remove(0);
+        }
         while caps.len() > 1 && caps_width(&caps) > room {
             caps.remove(caps.len() - 2);
         }
@@ -321,11 +329,9 @@ impl App {
             Overlay::SignIn(_) => &[Action::Browse, Action::Cancel],
             Overlay::Details | Overlay::Help => &[Action::Scroll, Action::Close],
         };
-        let listed = keys::listed(self.table(), |action| self.offers(action));
-        let mut shown: Vec<_> = listed
-            .into_iter()
-            .filter(|binding| wanted.contains(&binding.action))
-            .collect();
+        let mut shown = keys::listed(self.table(), |action| {
+            wanted.contains(&action) && self.offers(action)
+        });
         shown.dedup_by_key(|binding| binding.action);
         shown
     }
@@ -688,7 +694,10 @@ impl App {
             }
         }
         sheet.lines.push(SheetLine::Content(Line::default(), None));
-        sheet.text("Click the run key, a stage's chip or a key below to press it. Hold Shift to select text with the mouse.",self.palette.muted);
+        sheet.text(
+            "Click a transfer result to show it on the gauge, or scroll over the gauge to cycle results. Hold Shift to select text.",
+            self.palette.muted,
+        );
     }
 
     fn details_entries(&self, sheet: &mut Sheet) {
@@ -772,23 +781,33 @@ impl App {
                 sheet.detail(&label, format!("{name}: {}", issue.failure.reason.label()));
             }
         }
-        let latency = Stage::ALL
+        let mut latency = Stage::ALL
             .iter()
-            .filter_map(|&stage| Some((stage, self.population(stage)?)));
-        let latency: Vec<_> = latency.filter(|(_, summary)| summary.replies > 0).collect();
-        if !latency.is_empty() {
+            .filter_map(|&stage| Some((stage, self.population(stage)?)))
+            .filter(|(_, s)| s.replies > 0 || s.timeouts > 0)
+            .peekable();
+        if latency.peek().is_some() {
             sheet.heading(format!(
                 "Latency to {}",
                 self.view.name(self.latency_server())
             ));
             for (stage, summary) in latency {
-                let median = summary.p50.map_or(MISSING.into(), round_trip);
-                let p95 = summary.p95.map_or(MISSING.into(), round_trip);
-                let value = format!(
-                    "Median {median} · P95 {p95} · {} replies",
-                    format::count(summary.replies)
+                let median = summary.p50.map_or_else(|| MISSING.into(), round_trip);
+                let p95 = summary.p95.map_or_else(|| MISSING.into(), round_trip);
+                let times = format!("Median {median} · P95 {p95}");
+                let counts = format!(
+                    "Replies {} · Timeouts {}",
+                    format::count(summary.replies),
+                    format::count(summary.timeouts)
                 );
-                sheet.detail(format::compact_population(stage), value);
+                let label = format::compact_population(stage);
+                if text::width(&times) + text::width(&counts) + text::width(label) + 5 > sheet.width
+                {
+                    sheet.detail(label, times);
+                    sheet.detail("", counts);
+                } else {
+                    sheet.detail(label, format!("{times} · {counts}"));
+                }
             }
         }
         if let Some(run) = &self.view.run {

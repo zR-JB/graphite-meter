@@ -142,9 +142,9 @@ complete result. Early finish replaces that coverage requirement with the steady
 
 ## Latency probing
 
-**Latency** under **Test stages** measures idle RTT. **Latency during transfers** in browser Settings
-independently enables loaded probes. When disabled, idle probes drain and their channel closes before transfers.
-The terminal probes during transfers when its Latency stage is on or `--skip-loaded-latency=false`.
+**Latency** under **Test stages** measures idle RTT. **Latency during transfers** in Settings independently
+enables loaded probes. When disabled, idle probes drain and their channel closes before transfers.
+The terminal starts with loaded probes enabled if Latency is selected or `--skip-loaded-latency=false`.
 
 Each enabled stage keeps separate populations for every server. The run uses the latency server selected at
 Start (first by default), switching to a survivor with measurements if needed. Changing the displayed server

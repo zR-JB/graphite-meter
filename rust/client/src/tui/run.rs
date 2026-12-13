@@ -1,9 +1,5 @@
 //! Reads a run for the console, from stage states and shown rates to the needle and the latency server's populations.
-use super::{
-    App,
-    chrome::Progress,
-    console::{LADDER, ceil_step},
-};
+use super::{App, chrome::Progress};
 use crate::{
     events::{Event, Probes, Run, Running},
     measure::latency::Summary,
@@ -31,8 +27,6 @@ struct Needle {
 pub struct Live {
     since: Option<Instant>,
     pub shown: Dir<Glide>,
-    /// Scales the dial while idle latency is measured, in milliseconds. It only grows during a run.
-    pub rtt_scale: f64,
     pub pick: Option<ServerId>,
     pub reading: usize,
     needle: Cell<Option<Needle>>,
@@ -80,7 +74,7 @@ impl Glide {
 }
 
 impl Live {
-    pub(super) fn event(&mut self, event: &Event, run: Option<&Run>, shown: bool, now: Instant) {
+    pub(super) fn event(&mut self, event: &Event, run: Option<&Run>, now: Instant) {
         match event {
             Event::RunStarted { .. } => *self = Self::default(),
             Event::StageStarted(_) => {
@@ -101,16 +95,6 @@ impl Live {
                         };
                 }
             }
-            Event::Probes { probes, .. } => {
-                let idle = run
-                    .and_then(|run| run.stage.as_ref())
-                    .is_some_and(|running| running.plan().stage == Stage::Latency);
-                let slowest = probes.iter().filter_map(|probe| probe.rtt).max();
-                if let Some(rtt) = slowest.filter(|_| idle && shown) {
-                    let ceiling = ceil_step(rtt.as_secs_f64() * 1e3 * 1.25, &LADDER);
-                    self.rtt_scale = self.rtt_scale.max(ceiling);
-                }
-            }
             Event::RunFinished {
                 outcome: Outcome::Complete | Outcome::Partial,
                 ..
@@ -121,6 +105,7 @@ impl Live {
             | Event::CheckFailed(_)
             | Event::SignIn(_)
             | Event::SignInEnded(_)
+            | Event::Probes { .. }
             | Event::ServerFailed(_)
             | Event::StageFinished(_) => {}
         }
