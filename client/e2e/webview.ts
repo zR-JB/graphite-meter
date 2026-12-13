@@ -667,10 +667,10 @@ export const test = Object.assign(pageTest, {
 });
 
 const axeSource = resolve("node_modules/axe-core/axe.min.js");
-// Contrast and pointer targets are judged on settled layout, not mid-way through a transition.
-export function settled() {
-  const finite = document
-    .getAnimations()
+// Scope interaction waits to their surface. Live charts keep advancing during a test.
+export function settled(root: Document | Element = document) {
+  const finite = root
+    .getAnimations({ subtree: true })
     .filter(
       (a) =>
         a.timeline === document.timeline && a.effect?.getComputedTiming().iterations !== Infinity,
