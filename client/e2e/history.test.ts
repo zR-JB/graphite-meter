@@ -350,9 +350,31 @@ test("a page shown again after a night away dates its results at once", async (p
 
 test("the keyboard moves the list's split within both panes' limits, and it survives a reload", async (page) => {
   await fixturePage(page);
-  await seed(page, { records: [record(1)] });
+  const saved = record(1);
+  Object.assign(saved.result.download!, {
+    reportedBytesPerSec: 4_912_500_000,
+    quietTotalMs: 2_800,
+    wire: { totalMultiplier: 1.062, mtuBytes: 1500, factors: [] },
+  });
+  await seed(page, { records: [saved] });
   await page.setViewportSize({ width: 1280, height: 800 });
   await history(page, id(1));
+  const cards = page.locator(".result-detail .card");
+  await expect(cards).toHaveCount(3);
+  await expect(page.locator('.result-detail [data-tone="download"] .wire .delta')).toBeVisible();
+  await expect
+    .poll(() =>
+      cards.all((items: HTMLElement[]) =>
+        items.every(
+          (card) =>
+            card.offsetTop === items[0]!.offsetTop &&
+            [...card.querySelectorAll<HTMLElement>(".line, .wire, .facts > div")].every(
+              (item) => item.scrollWidth <= item.clientWidth + 1,
+            ),
+        ),
+      ),
+    )
+    .toBe(true);
   const handle = page.getByRole("separator", { name: /^Resize results list/ });
   const list = () => page.locator(".history-list").evaluate((el: HTMLElement) => el.offsetWidth);
   await expect(handle).toHaveAttribute("aria-valuenow", "538");
@@ -381,6 +403,22 @@ test("the keyboard moves the list's split within both panes' limits, and it surv
   await expect.poll(list).toBe(367);
   await page.setViewportSize({ width: 800, height: 800 });
   await expect(handle).toHaveCount(0);
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 780 });
+    await expect
+      .poll(() =>
+        cards.all((items: HTMLElement[]) =>
+          items.every((card) => {
+            const edge = card.querySelector(".face")!.getBoundingClientRect().right;
+            const values = card.querySelectorAll(".unit, .delta, .facts dd");
+            return [...values].every(
+              (value) => Math.abs(value.getBoundingClientRect().right - edge) <= 1,
+            );
+          }),
+        ),
+      )
+      .toBe(true);
+  }
 });
 
 test("version 2's readable rows are upgraded; unsupported and malformed rows are skipped, kept and clearable", async (page) => {

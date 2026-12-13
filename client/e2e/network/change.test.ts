@@ -56,7 +56,7 @@ test(
       }
       for (const stage of ["download", "upload"])
         await expect(page.locator(`.card[data-tone="${stage}"] .line .change`)).toHaveText(
-          /Dropped from \d+\.\d+ to \d+\.\d+ Mbit\/s at \d\.\d s/,
+          /Speed -\d+% at \d\.\d s/,
         );
     } finally {
       await fleet.close();

@@ -14,7 +14,9 @@ export const DIAL_LABELS = [0, 0.25, 0.5, 0.75, 1] as const;
 const LABEL_CLEARANCE = 8;
 /** The share of the labeled ring's height its centering moves it down. */
 const DROP = (1 - Math.SQRT1_2) / 2;
-const TICK_REACH = 1.1;
+const ARC_WIDTH = 0.08;
+const TICK_LENGTH = 0.08;
+const TICK_REACH = 1 + ARC_WIDTH / 2 + TICK_LENGTH;
 const EPSILON = 1e-6;
 
 type Anchor = "start" | "center" | "end";
@@ -55,9 +57,9 @@ export function dialLayout(faceWidth: number, faceHeight: number): DialLayout {
       ((height - 42) / (1 + Math.SQRT1_2) - 11) / TICK_REACH,
     ),
   );
-  const arcWidth = Math.max(3, radius * 0.04);
+  const arcWidth = Math.max(4, radius * ARC_WIDTH);
   const tickInner = radius + arcWidth / 2 + 3;
-  const tickOuter = tickInner + radius * 0.08;
+  const tickOuter = tickInner + radius * TICK_LENGTH;
   // The ring with its labels, centered in the face.
   const center = { x: width / 2, y: height / 2 + DROP * (tickOuter + LABEL_CLEARANCE) };
   const at = (angle: number, distance: number) => ({

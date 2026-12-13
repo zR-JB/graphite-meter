@@ -46,7 +46,7 @@ export interface StageResults {
 }
 
 /** A server's own throughput, with the speed changes its live rate confirmed in the measured window, timed from it. */
-export type ServerThroughput = Omit<ThroughputResult, "quietMs"> & { changes?: SpeedChange[] };
+export type ServerThroughput = Omit<ThroughputResult, "quietTotalMs"> & { changes?: SpeedChange[] };
 
 /** A server's share of the run; its throughput results come from its own full windows. */
 export interface ServerMeasurementSummary {

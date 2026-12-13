@@ -7,7 +7,7 @@ import { activities } from "../../engine/run/schedule";
 import { Show } from "../../lib/dom";
 import { handoff } from "../../lib/motion";
 import { computed, effect, onCleanup, signal, untrack } from "../../lib/signal";
-import { fmtBytes, fmtCounted, fmtDuration, fmtMs } from "../../view/format";
+import { fmtBytes, fmtCounted, fmtDuration, fmtMs, sustainedPause } from "../../view/format";
 import {
   CONNECTIVITY,
   reasonLabel,
@@ -111,7 +111,15 @@ const LEAVE_MS = 150;
 export function PhaseToast(props: { app: App; shell: Shell }): Node {
   const { app } = props;
   const { run } = app;
-  const stalled = computed(() => run.running() && run.stall() !== null);
+  const stalled = computed(() => {
+    const cause = run.stall();
+    if (!run.running() || !cause) return false;
+    return (
+      cause.reason !== "timeout" ||
+      cause.direction !== undefined ||
+      sustainedPause(run.live()?.quietMs)
+    );
+  });
   const stall = computed(() => ({
     kicker: CONNECTIVITY.recovering.label,
     message: reasonLabel(run.stall()?.reason ?? "connection-lost"),

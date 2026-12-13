@@ -28,7 +28,7 @@ const assets = resolve("../docs/assets");
 // History reads its relative times against this moment; every page starts its clock there.
 const NOW = Date.UTC(2026, 9, 17, 9, 13, 30);
 const DESKTOP = { width: 1440, height: 900 };
-const PHONE = { width: 393, height: 852 };
+const PHONE = { width: 393, height: 812 };
 const PHONE_AGENT =
   "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36";
 

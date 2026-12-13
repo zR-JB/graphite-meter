@@ -371,7 +371,7 @@ export const TIP = {
   timeouts:
     "Timeouts\nIdle probes with no reply before their deadline\nA timeout is a missing reply, not packet loss",
   jitter: "Jitter\nMean change between consecutive replies\nTimeouts are left out",
-  noData: "No data\nNo bytes arrived; it counts in the average",
+  noData: "Quiet time\nResults add up intervals with no bytes. These count in the average.",
   noReplies: "No replies\nThese probes timed out; not packet loss",
   addedLatency: "Added latency\nLoaded minus idle median, same server",
   latencyMedian: "Median\nHalf the replies were faster, half slower",
@@ -381,7 +381,7 @@ export const TIP = {
   lastStage: "Keep at least one stage enabled",
   bidirectionalStage: "Bidirectional stage\nDownload and upload at once, after the others",
   earlyFinish:
-    "Early finish\nEnds a transfer once its mean's standard error is below 0.25 %, latency after about half its time\nNever after a stall, gap or lost server",
+    "Early finish\nWaits for at least 52% of each stage. A steady transfer can then finish when the mean’s standard error falls below 0.25%.\nNever after a stall, gap or lost server",
   units:
     "Units\nBits: Mbit/s, as internet plans\nBytes: MB/s, 8× lower, as downloads\n" +
     "Decimal: steps of 1,000 (k, M, G)\nBinary: steps of 1,024 (Ki, Mi, Gi)",

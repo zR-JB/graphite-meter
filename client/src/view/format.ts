@@ -144,6 +144,12 @@ export function fmtDuration(ms: Value, digits = 1): string {
   return pair(Math.floor(minutes / 60), "h", minutes % 60, "min");
 }
 
+export const sustainedPause = (ms: number | null | undefined): ms is number =>
+  ms != null && ms >= 2_000;
+
+export const quietDuration = (ms: number | null | undefined, digits = 1) =>
+  sustainedPause(ms) ? fmtDuration(ms, digits) : null;
+
 export const compactTime = (text: string) =>
   text.length <= 6
     ? text

@@ -12,6 +12,7 @@ import {
   fmtSpeed,
   fmtTick,
   MISSING,
+  quietDuration,
   rateUnit,
   toRateUnit,
   withUnit,
@@ -133,7 +134,12 @@ export function Dial(props: {
     () => {
       const arc = headline();
       return {
-        terminal: arc && { arc, value: rate(arc.bytesPerSec), unit: unit() },
+        terminal: arc && {
+          arc,
+          arcs: arcs(),
+          value: rate(arc.bytesPerSec),
+          unit: unit(),
+        },
         key: arc
           ? `result:${run.result()?.startedAt ?? ""}:${live.lens()}`
           : live.ready()
@@ -229,8 +235,8 @@ export function Dial(props: {
       if (refused) return { status: refused.status, tone: "error", hint: refused.detail };
       if (ended) return { status: ended.status, tone: ended.tone, hint: ended.hint };
       if (live.ready()) return {};
-      const quiet = run.live()?.quietMs;
-      if (quiet != null) return { hint: DIAL.noData(fmtDuration(quiet, 0)), tip: TIP.noData };
+      const quiet = quietDuration(run.live()?.quietMs, 0);
+      if (quiet) return { hint: DIAL.noData(quiet), tip: TIP.noData };
       const silent = unanswered();
       if (silent !== null)
         return { hint: DIAL.noReplies(fmtDuration(silent, 0)), tip: TIP.noReplies };
@@ -530,7 +536,8 @@ export function Dial(props: {
         wake();
         return (
           <ResultLayer
-            arc={() => shown().arc}
+            selected={() => shown().arc.stage}
+            arcs={() => shown().arcs}
             out={hero.out}
             layout={layout}
             gaugeScale={gaugeScale}
@@ -816,71 +823,94 @@ function boxArt(art: SVGSVGElement, [left, top, across, down]: number[]): void {
 }
 
 function ResultLayer(props: {
-  arc: () => ResultArc;
+  selected: () => ResultArc["stage"];
+  arcs: () => readonly ResultArc[];
   out: Read<boolean>;
   layout: Read<DialLayout>;
   gaugeScale: Read<number>;
   mask: string;
   from: number;
 }): Node {
-  const { arc, layout, mask } = props;
-  const fraction = () => gaugeFraction(arc().bytesPerSec, props.gaugeScale());
-  const width = () => layout().arcWidth;
-  const path = () => layout().track;
-  const stroke = (
-    <path
-      class="result-arc"
-      d={path}
-      stroke-width={width}
-      mask={() => (arc().dashed ? `url(#${mask})` : undefined)}
-    />
-  ) as SVGPathElement;
-  const bead = (
-    <circle
-      class={() => (arc().dashed ? "bead hollow" : "bead")}
-      cx={() => layout().radius}
-      r={() => layout().headRadius}
-    />
-  ) as SVGCircleElement;
-  const group = (<g class="head result">{bead}</g>) as SVGGElement;
-  bead.style.setProperty("--at", `${reachMs(fraction(), props.from, resultSweepMs(props.from))}ms`);
+  const { arcs, layout } = props;
   const art = (
-    <svg class="dial-art" aria-hidden="true" data-tone={() => arc().stage}>
-      <g fill="none" stroke-linecap="round">
-        <Show when={() => arc().dashed}>
-          {() => (
-            <mask
-              id={mask}
-              maskUnits="userSpaceOnUse"
-              x="0"
-              y="0"
-              width={() => layout().width}
-              height={() => layout().height}
+    <svg class="dial-art" aria-hidden="true">
+      <For each={arcs} by={(arc) => arc.stage}>
+        {(arc, index) => {
+          const mask = `${props.mask}-${arc().stage}`;
+          const transform = () => {
+            const { center, radius, arcWidth } = layout();
+            const scale = 1 - (index() * (arcWidth + 3)) / radius;
+            return `translate(${center.x * (1 - scale)} ${center.y * (1 - scale)}) scale(${scale})`;
+          };
+          const fraction = () => gaugeFraction(arc().bytesPerSec, props.gaugeScale());
+          const width = () => layout().arcWidth;
+          const path = () => layout().track;
+          const stroke = (
+            <path
+              class="result-arc"
+              d={path}
+              stroke-width={width}
+              mask={() => (arc().dashed ? `url(#${mask})` : undefined)}
+            />
+          ) as SVGPathElement;
+          const bead = (
+            <circle
+              class={() => (arc().dashed ? "bead hollow" : "bead")}
+              cx={() => layout().radius}
+              r={() => layout().headRadius}
+            />
+          ) as SVGCircleElement;
+          const group = (<g class="head result">{bead}</g>) as SVGGElement;
+          bead.style.setProperty(
+            "--at",
+            `${reachMs(fraction(), props.from, resultSweepMs(props.from))}ms`,
+          );
+          effect(() => {
+            stroke.style.setProperty("--arc", `${layout().radius * ARC_SWEEP}px`);
+          });
+          effect(() => {
+            const part = fraction();
+            stroke.style.setProperty("--fraction", String(part));
+            group.style.transform = `rotate(${ARC_START + part * ARC_SWEEP}rad)`;
+          });
+          return (
+            <g
+              fill="none"
+              stroke-linecap="round"
+              data-tone={arc().stage}
+              transform={transform}
+              opacity={() => (props.selected() === arc().stage ? 1 : 0.68)}
             >
-              <path
-                d={path}
-                stroke="white"
-                stroke-width={width}
-                stroke-dasharray={() => `${width() * 0.5} ${width() * 2}`}
-              />
-            </mask>
-          )}
-        </Show>
-        {stroke}
-        <g transform={() => `translate(${layout().center.x} ${layout().center.y})`}>{group}</g>
-      </g>
+              <Show when={() => arc().dashed}>
+                {() => (
+                  <mask
+                    id={mask}
+                    maskUnits="userSpaceOnUse"
+                    x="0"
+                    y="0"
+                    width={() => layout().width}
+                    height={() => layout().height}
+                  >
+                    <path
+                      d={path}
+                      stroke="white"
+                      stroke-width={width}
+                      stroke-dasharray={() => `${width() * 0.5} ${width() * 2}`}
+                    />
+                  </mask>
+                )}
+              </Show>
+              {stroke}
+              <g transform={() => `translate(${layout().center.x} ${layout().center.y})`}>
+                {group}
+              </g>
+            </g>
+          );
+        }}
+      </For>
     </svg>
   ) as SVGSVGElement;
-  effect(() => {
-    const { width, height, radius } = layout();
-    sizeArt(art, width, height);
-    stroke.style.setProperty("--arc", `${radius * ARC_SWEEP}px`);
-  });
-  effect(() => {
-    const part = fraction();
-    stroke.style.setProperty("--fraction", String(part));
-    group.style.transform = `rotate(${ARC_START + part * ARC_SWEEP}rad)`;
-  });
+  effect(() => sizeArt(art, layout().width, layout().height));
   return (
     <div class={() => (props.out() ? "result-layer handoff handoff-out" : "result-layer handoff")}>
       {art}

@@ -248,6 +248,7 @@ test("the page requires Trusted Types and refuses script it did not make", async
 });
 
 test("stopping during download freezes elapsed time, and a rerun starts afresh and completes", async (page) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await open(page, home.url, {
     config: {
       stages: { ...downloadOnly.stages, latency: true },
@@ -261,7 +262,8 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await expect(page.locator('.results .card[data-tone="download"] .headline .num')).toHaveText(
     /\d/,
   );
-  await runButton(page, "Stop test").click();
+  const { x, y } = await runButton(page, "Stop test").hover();
+  await page.click(x, y);
   await expect(phase(page, "aborted")).toHaveCount(1);
   // The dial keeps the rate the download reached, under Stopped.
   await expect(page.locator(".gauge-value")).toHaveText(/\d/);
@@ -428,7 +430,15 @@ test("a completed run logs nothing, draws its arcs and fits every layout and the
   const choice = page.locator('.dial-choices [data-tone="upload"]');
   await choice.click();
   await expect(page.locator(".terminal-direction")).toHaveText("Upload");
-  await expect(page.locator(".result-arc")).toHaveCount(1);
+  await expect(page.locator(".result-arc")).toHaveCount(2);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator(".result-arc")).toHaveCount(2);
+  await expect(page.locator('.record .card[data-current][data-tone="upload"]')).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.locator(".result-arc")).toHaveCount(2);
+  await expect(page.locator(".terminal-direction")).toHaveText("Upload");
+  await choice.evaluate((button: HTMLElement) => button.focus());
+  await arcsDrawn(page);
   await page.press("ArrowLeft");
   await expect(page.locator(".terminal-direction")).toHaveText("Download");
   await expect(page.locator('.dial-choices [aria-pressed="true"]')).toHaveCount(1);

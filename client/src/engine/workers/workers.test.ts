@@ -360,10 +360,15 @@ test("an upload drains each answer and breaks on one past 64 KiB rather than kee
   expect(lane.posted.at(-1)).toEqual({ type: "broken", detail: "the upload answer was too large" });
 });
 
-test("an upload lane rebuilds its file-backed part when its largest POST grows past eight parts", async () => {
+test("a reused upload lane fills its new budget even when its part size stays the same", async () => {
   const parts: number[] = [];
+  const sent: number[] = [];
   const lane = await boot<LaneCommand>("./lane.ts", {
-    fetch: async () => new Response(null, { status: 500 }),
+    fetch: async (_: string, init: RequestInit) => {
+      sent.push((init.body as Blob).size);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return new Response(null, { status: sent.length < 6 ? 200 : 500 });
+    },
     Response: class extends Response {
       constructor(body?: BodyInit | null, init?: ResponseInit) {
         if (body instanceof Blob) parts.push(body.size);
@@ -371,7 +376,8 @@ test("an upload lane rebuilds its file-backed part when its largest POST grows p
       }
     },
   });
-  for (const sharing of [4, 4, 1]) {
+  for (const sharing of [7, 6, 6, 1]) {
+    sent.length = 0;
     lane.send({
       type: "upload",
       url: "https://peer.example/upload",
@@ -380,10 +386,10 @@ test("an upload lane rebuilds its file-backed part when its largest POST grows p
       sharing,
       rttMs: null,
     });
-    await elapse(0);
+    await elapse(30);
+    expect(sent.at(-1)).toBe(Math.floor((192 * 1024 ** 2) / sharing));
   }
-  // Firefox's 128 MiB budget: 32 MiB POSTs take 4 MiB parts, a lone lane's 128 MiB POSTs 16 MiB ones.
-  expect(parts).toEqual([4 * 1024 * 1024, 16 * 1024 * 1024]);
+  expect(parts).toEqual([4, 4, 24].map((size) => size * 1024 ** 2));
 });
 
 test("upload POSTs grow past their turnaround, so one lane stays about 90 % busy on a long path", async () => {

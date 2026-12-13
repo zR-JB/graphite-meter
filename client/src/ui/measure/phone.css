@@ -4,8 +4,7 @@
   }
   .compact .instrument {
     --spacing: clamp(8px, 4svh - 18px, 20px);
-    height: 100%;
-    min-height: min-content;
+    min-height: 100%;
     gap: var(--spacing);
     --plot-h: clamp(96px, 32svh - 128px, 204px);
     grid-template-areas: "dial" "plan" "record" "latency" "key";
@@ -53,21 +52,24 @@
       grid-row: auto;
       margin-top: var(--space-2);
     }
-    & .latency-comparison {
-      display: flex;
-      align-items: center;
-      gap: var(--space-2);
-      font: var(--role-title);
-      min-height: var(--hit);
-      border-block: var(--hairline) solid var(--border-subtle);
-      padding-inline: var(--space-3);
-      &[aria-expanded="true"] svg {
-        rotate: 90deg;
-      }
+    & .run-button.running,
+    & .station:has(.plan-trigger) {
+      position: sticky;
+      z-index: 3;
+    }
+    & .run-button.running {
+      --key: var(--text-muted);
+      bottom: var(--space-2);
+      box-shadow: 0 0 0 var(--space-2) var(--workspace);
     }
     & .station:has(.plan-trigger) {
       display: grid;
+      bottom: 0;
       grid-area: key;
+      padding-block: var(--space-2);
+      background: color-mix(in srgb, var(--workspace) 96%, transparent);
+      box-shadow: 0 16px var(--workspace);
+      border-top: var(--hairline) solid var(--border-subtle);
       grid-template-areas: "key options";
       grid-template-columns: minmax(0, 1fr) max-content;
       gap: var(--space-2);
@@ -87,7 +89,7 @@
     }
   }
   .compact[data-phase="aborted"] .instrument:has(.plan-trigger) {
-    grid-template-areas: "dial" "key" "record" "latency";
+    grid-template-areas: "dial" "record" "latency" "key";
     & .record .card {
       display: grid;
       &.not-run,
@@ -101,6 +103,7 @@
   }
   :is(.compact, .short .ready) .stage-track {
     &.popover {
+      transition-behavior: normal;
       width: min(520px, calc(100vw - var(--space-4)));
       padding: var(--space-2);
       position-anchor: --plan-trigger;
@@ -200,10 +203,11 @@
   }
   :is(.compact, .wide.tablet) .instrument.ready {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "dial" "key" "note" "plan" "latency";
-    grid-template-rows: clamp(180px, 82svh - 292px, min(80vw, 378px)) repeat(4, auto);
+    grid-template-areas: "dial" "key" "note" "duration" "plan" "latency";
+    grid-template-rows: clamp(204px, 82svh - 336px, min(80vw, 378px)) repeat(5, auto);
     max-width: 624px;
     gap: 0;
+    & .quick-duration,
     & .stage-track,
     & .connection {
       margin-top: clamp(var(--space-4), 5svh - 18px, 28px);
@@ -245,16 +249,20 @@
       font-variant-numeric: tabular-nums;
     }
   }
+  .measurement-stage:has(.compact :is(.plan-trigger, .run-button.running)) {
+    scroll-padding-bottom: 80px;
+    padding-bottom: 0;
+  }
   .compact .dial {
     overflow-x: clip;
     min-height: min-content;
     justify-content: center;
     margin-inline: calc(-1 * var(--space-2));
   }
-  .compact .gauge-face {
+  .compact .instrument:not(.ready) .gauge-face {
     width: 100%;
     flex: 1 1 0;
-    min-height: 164px;
+    min-height: clamp(204px, 72vw, 308px);
     max-height: min(80vw, 344px);
   }
   .compact .gauge-footer:empty {
@@ -327,14 +335,6 @@
       bottom: var(--space-1);
     }
   }
-  @media (max-height: 720px) {
-    .compact .instrument:not(.ready) {
-      grid-template-areas: "dial" "plan" "key" "record" "latency";
-      &:has(.plan-trigger) {
-        grid-template-areas: "dial" "key" "record" "latency";
-      }
-    }
-  }
   .wide.short .record .card:is(.active, .recovering) {
     order: -1;
   }
@@ -343,12 +343,13 @@
     grid-template-areas: "dial station" "record record" "latency latency";
     grid-template-rows: max(186px, 100svh - var(--topbar-h) - 72px) auto auto;
     &.ready {
-      grid-template-areas: "dial plan" "dial latency" "key latency" "note latency";
-      grid-template-rows: 1fr 1.5fr 32px auto;
+      grid-template-areas: "dial duration" "dial plan" "dial latency" "key latency" "note latency";
+      grid-template-rows: auto auto 1fr auto auto;
       height: 100%;
       min-height: 256px;
       row-gap: 0;
       & .stage-track {
+        margin-top: var(--space-2);
         align-self: end;
       }
       & .connection {
@@ -364,9 +365,9 @@
       align-self: center;
     }
   }
-  .wide.tablet .instrument {
+  .wide.tablet .instrument:not(.ready) {
     grid-template-columns: minmax(222px, 39%) minmax(0, 1fr);
-    grid-template-areas: "dial latency" "key latency" "plan plan" "record record";
+    grid-template-areas: "dial latency" "key key" "plan plan" "record record";
     grid-template-rows: minmax(min-content, max(206px, 34svh - 104px)) 48px auto auto;
     gap: var(--space-3);
     & .station {
@@ -452,7 +453,7 @@
       }
     }
   }
-  @container results (max-width: 923px) {
+  @container results (width < 728px) {
     .record .result-cards {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: var(--space-3);

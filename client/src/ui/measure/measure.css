@@ -50,81 +50,77 @@
   }
   .wide:not(.short) .instrument {
     --gap: var(--space-4);
-    --keys: 176px;
-    grid-template-areas: "station dial latency" "record record record";
-    grid-template-columns: var(--keys) minmax(274px, 29%) minmax(0, 1fr);
-    grid-template-rows: minmax(min-content, clamp(266px, 49svh - 92px, 340px)) auto;
+    grid-template-areas: "dial latency" "dial station" "record record";
+    grid-template-columns: minmax(270px, 34%) minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+    min-height: 100%;
+    align-content: space-evenly;
+    gap: var(--gap);
     @media (max-height: 840px) {
       --gap: var(--space-3);
     }
-    min-height: 100%;
-    gap: var(--gap);
     & .run-button {
       width: 100%;
+      height: 48px;
     }
     &:not(.ready, :has(.latency-panel)) {
-      grid-template-areas: "station dial dial" "record record record";
-      & .dial {
-        justify-self: center;
-        width: min(100%, 780px);
-      }
+      grid-template-areas: "dial station" "record record";
+      grid-template-rows: clamp(256px, 40svh, 344px) auto;
     }
   }
-  .wide:not(.short, .tablet) .station {
-    align-self: center;
-    gap: var(--space-2);
-    & .run-button {
-      height: 48px;
-      padding-inline: var(--space-2);
+  .wide:not(.short, .tablet) {
+    & .station {
+      width: min(100%, 680px);
+      place-self: center;
       gap: var(--space-2);
     }
-    & .chips {
-      grid-template-columns: 1fr;
-      gap: 0;
-    }
     & .chip {
-      height: var(--hit);
       padding-inline: var(--space-2);
+    }
+    & .chip-bar {
+      inset: 5px var(--space-2) auto;
+    }
+    & .chip--complete .chip-bar {
+      display: block;
       background: none;
-      box-shadow: none;
-      &:not(:last-child) {
-        border-bottom: var(--hairline) solid var(--border-subtle);
-        border-radius: 0;
+      & > span {
+        display: block;
       }
-      @media (hover: hover) {
-        &:hover:not([aria-disabled="true"]) {
-          background: var(--tone-wash);
-        }
+    }
+    & .chips {
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(0, 1fr);
+      gap: var(--space-2);
+    }
+    & .instrument.ready {
+      max-width: 1080px;
+      grid-template-columns: minmax(272px, 42%) minmax(0, 1fr);
+      grid-template-areas: "dial latency" "dial duration" "dial key" "dial plan" "note .";
+      grid-template-rows: auto auto auto auto auto;
+      gap: var(--space-3) clamp(var(--space-4), 4vw, 64px);
+      align-content: center;
+      & .connection {
+        min-height: calc(4 * var(--hit));
+        align-self: start;
+      }
+      &:has(.connection dl > :nth-child(4)) .connection {
+        min-height: calc(5 * var(--hit));
+      }
+      & .run-button {
+        margin-top: 0;
+        width: 100%;
       }
     }
   }
-  .wide:not(.short, .tablet) .instrument.ready {
-    max-width: 1120px;
-    grid-template-columns: minmax(0, 1fr) min(39%, 450px) minmax(0, 1fr);
-    grid-template-areas: "plan dial latency" "plan key latency" ". note .";
-    grid-template-rows: clamp(300px, 52svh, 432px) auto auto;
-    gap: 0 clamp(var(--space-3), 2.5vw, 32px);
-    & :is(.stage-track, .connection) {
-      align-self: center;
-      width: min(100%, 304px);
-      min-height: calc(4 * var(--hit));
-    }
-    &:has(.chips > :nth-child(4), .connection dl > :nth-child(4)) :is(.stage-track, .connection) {
-      min-height: calc(5 * var(--hit));
-    }
-    & .stage-track {
-      justify-self: end;
-    }
-    & .stage-track h3 {
-      display: flex;
-      align-items: center;
-      height: var(--hit);
-      border-bottom: var(--hairline) solid var(--border-subtle);
-    }
-    & .stage-track h3,
-    & .connection header,
-    & .connection dl > div {
-      padding-inline: var(--space-2);
+  .quick-duration {
+    grid-area: duration;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    font: var(--role-title);
+    & .segmented {
+      flex: 0 1 300px;
     }
   }
   .instrument.ready {
@@ -1296,7 +1292,7 @@
       }
     }
   }
-  .gauge-panel .instrument.ready .run-button {
+  :is(.compact, .tablet, .short) .instrument.ready .run-button {
     z-index: 1;
     place-self: start center;
     width: clamp(132px, 1.12 * var(--radius, 140px), 184px);
@@ -1435,19 +1431,21 @@
     align-items: baseline;
     gap: var(--space-2);
     min-width: 0;
-    height: 16px;
+    min-height: 16px;
     overflow: hidden;
     /* The line clips, so a focused term draws its ring inside itself. */
     --ring-offset: -2px;
     color: var(--text-soft);
     font: var(--w-normal) var(--type-sm) / 16px var(--font-sans);
     white-space: nowrap;
-    & :is(.reason, .change, .wire) {
+    & :is(.reason, .change) {
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    & :is(.wire, .no-data) {
+    & .wire {
+      min-width: 0;
+      white-space: normal;
       color: var(--text-muted);
       font: var(--role-figure-sm);
       line-height: 16px;
@@ -1456,9 +1454,8 @@
       color: var(--text-soft);
       font: var(--w-normal) var(--type-sm) / 16px var(--font-sans);
     }
-    & .no-data {
-      flex: none;
-      margin-left: auto;
+    & :is(.rate, .delta) {
+      white-space: nowrap;
     }
     & .delta {
       color: var(--text);
@@ -1675,15 +1672,7 @@
   .card:is(.active, .pending, .complete) .status {
     display: none;
   }
-  .result-detail .card > .line {
-    height: auto;
-    flex-wrap: wrap;
-    row-gap: 0;
-    & .wire {
-      white-space: normal;
-    }
-  }
-  @container results (456px <= width < 960px) {
+  @container results (456px <= width < 528px) {
     .result-detail .card {
       grid-template-columns: minmax(200px, 34%) minmax(0, 1fr);
       grid-template-rows: auto auto;
@@ -1716,9 +1705,9 @@
       }
     }
   }
-  @container results (min-width: 960px) {
+  @container results (min-width: 528px) {
     .result-detail .result-cards {
-      grid-template-columns: repeat(auto-fit, minmax(228px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
       & .card {
         grid-row: span 3;
         grid-template-rows: subgrid;
@@ -1743,6 +1732,11 @@
       }
     }
   }
+  @container results (528px <= width < 740px) {
+    .result-detail .result-cards:has(> :nth-child(4)) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
   @media (max-height: 740px) {
     .wide:not(.short) .record .card .facts {
       gap: 2px;
@@ -1752,10 +1746,20 @@
     }
   }
   .record .result-cards {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 216px), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
     gap: var(--space-4);
   }
   .record .card {
+    &:is(.active, .recovering) {
+      background:
+        radial-gradient(
+          ellipse 85% 65% at 90% 0,
+          color-mix(in oklab, var(--tone) 17%, transparent),
+          transparent
+        ),
+        linear-gradient(var(--surface-1), var(--workspace));
+      box-shadow: 0 14px 36px -20px color-mix(in oklab, var(--tone) 62%, transparent);
+    }
     &::before {
       content: "";
       position: absolute;
@@ -1789,7 +1793,7 @@
       font-size: var(--type-md);
     }
     & .strip {
-      height: clamp(78px, min(70svh - 392px, 42svh - 175px), 232px);
+      height: clamp(86px, 30svh - 116px, 154px);
       margin-top: var(--space-1);
     }
     & .facts {
@@ -1804,6 +1808,32 @@
       }
       & dt {
         font-size: var(--type-sm);
+      }
+    }
+  }
+  @container results (min-width: 528px) {
+    :is(.wide:not(.tablet, .short) .record, .result-detail) .card {
+      padding-inline: clamp(var(--space-2), 5cqi - 34px, var(--space-4));
+      & .headline {
+        font-size: clamp(22px, 2.85cqi, 26px);
+      }
+      & .headline:has(.pair) {
+        flex-wrap: wrap;
+        gap: 0 var(--space-1);
+        & .num {
+          font-size: clamp(14px, 1.9cqi, 18px);
+        }
+      }
+      & .facts > div {
+        flex-wrap: wrap;
+      }
+    }
+  }
+  @container results (728px <= width < 900px) {
+    .record .result-cards:has(> :nth-child(4)) .wire {
+      &,
+      & .label {
+        font-size: var(--type-xs);
       }
     }
   }

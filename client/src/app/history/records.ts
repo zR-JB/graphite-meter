@@ -102,6 +102,7 @@ function recordShape(upgraded: boolean): Check {
       reportedBytesPerSec: finite,
       ...(upgraded ? { peakBytesPerSec: finite } : {}),
       totalBytes: finite,
+      quietTotalMs: nullable(finite),
       stabilityPct: finite,
       changes: nullable(
         list(shape({ atMs: finite, fromBytesPerSec: finite, toBytesPerSec: finite })),
@@ -206,7 +207,7 @@ const NAMED: Record<string, HttpProtocol> = {
 };
 
 // Older builds saved no peak without a 500 ms window; this build's peak never falls below the headline.
-const lane = <T extends Omit<ThroughputResult, "quietMs"> | null>(saved: T): T =>
+const lane = <T extends Omit<ThroughputResult, "quietTotalMs"> | null>(saved: T): T =>
   saved && {
     ...saved,
     peakBytesPerSec: Number.isFinite(saved.peakBytesPerSec)

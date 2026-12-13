@@ -72,6 +72,7 @@ import {
   type TransferStage,
 } from "./schedule";
 
+const CHROMIUM = typeof navigator !== "undefined" && /Chrom(?:e|ium)\//i.test(navigator.userAgent);
 const TICK_MS = 60;
 const STABILITY_CADENCE_MS = 100;
 const PROGRESS_CADENCE_MS = 250;
@@ -1410,7 +1411,11 @@ export class Run {
             durationMs,
             confidence,
           })
-        : transferMayFinish(this.#aggregate.steadyError));
+        : transferMayFinish(
+            this.#aggregate.steadyError,
+            this.#elapsed - segment.start,
+            durationMs,
+          ));
     if (!eligible) return false;
     const total = this.#segments.at(-1)!.end;
     this.#segments = truncate(this.#segments, segment, this.#elapsed);
@@ -1698,6 +1703,8 @@ export class Run {
       paths.push({
         bytesPerSec: component.bytesPerSec,
         path: {
+          direction: component.clock === "receiver" ? "up" : "down",
+          chromium: CHROMIUM,
           protocol: protocolFromNextHop(browserProtocol) ?? undefined,
           secure: target.tls,
           ipVersion: probe.clientIpVersion,

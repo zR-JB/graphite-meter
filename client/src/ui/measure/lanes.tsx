@@ -484,12 +484,7 @@ function Reading(props: {
 }
 
 /** The live console's lanes, whose server to show when several run, and the idle stage's failure, heard once. */
-export function LatencyProfile(props: {
-  app: App;
-  live: Live;
-  wide: Read<boolean>;
-  away?: Read<boolean>;
-}): Node {
+export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolean> }): Node {
   const { app, live } = props;
   const { run } = app;
   const servers = live.indicated;
@@ -574,37 +569,16 @@ export function LatencyProfile(props: {
     return reason ? { kind: "failure", text: reason } : null;
   });
   const head = computed<LanesHead>(() => failed() ?? (several() ? picker : NONE));
-  const expanded = signal(false);
-  effect(() => {
-    if (live.ready()) expanded.set(false);
-  });
   return (
     <div class="live-profile">
-      <Show when={() => !props.wide()}>
-        {() => (
-          <button
-            type="button"
-            class="link-row latency-comparison"
-            aria-expanded={() => String(expanded())}
-            onclick={() => expanded.set(!expanded())}
-          >
-            <Icon name="chevron" />
-            Compare latency
-          </button>
-        )}
-      </Show>
-      <Show when={() => props.wide() || expanded()}>
-        {() => (
-          <LatencyProfileView
-            lanes={lanes}
-            variant="bare"
-            added={live.added}
-            head={head}
-            away={props.away}
-            beat={live.beat}
-          />
-        )}
-      </Show>
+      <LatencyProfileView
+        lanes={lanes}
+        variant="bare"
+        added={live.added}
+        head={head}
+        away={props.away}
+        beat={live.beat}
+      />
     </div>
   );
 }

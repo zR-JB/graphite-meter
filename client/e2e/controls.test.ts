@@ -114,6 +114,24 @@ test("selected radio paths keep a visible center", async (page) => {
   expect(mark.fill).not.toBe("rgba(0, 0, 0, 0)");
 });
 
+test("finding a setting keeps its controls live and Escape clears the filter first", async (page) => {
+  await open(page);
+  const settings = await openSettings(page);
+  const search = settings.locator('input[type="search"]');
+  const bytes = settings.getByRole("button", { name: "Bytes", exact: true });
+  const reset = settings.getByRole("button", { name: "Reset settings" });
+  await expect(search).toBeEnabled();
+  await search.fill("units");
+  await expect(reset).toHaveCount(0);
+  await bytes.click();
+  await search.fill("nothing matches this");
+  await expect(settings.locator('[role="status"]')).toBeVisible();
+  await page.press("Escape");
+  await expect(search).toHaveValue("");
+  await expect(reset).toBeVisible();
+  await expect(bytes).toHaveAttribute("aria-pressed", "true");
+});
+
 test("reset settings confirms, preserves on cancel and restores defaults", async (page) => {
   await open(page);
   const settings = await openSettings(page);
@@ -493,6 +511,24 @@ test("a docked sheet reopened while it leaves comes back from where it was", asy
   });
   expect(travel.leaving).toBe(true);
   expect(Math.min(...travel.back)).toBeGreaterThan(travel.width / 2);
+});
+
+test("closed sheets never slide over the page when the window narrows", async (page) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page);
+  await ready(page);
+  await page.setViewportSize({ width: 1024, height: 800 });
+  const overlaps = await page.evaluate(async () => {
+    for (let frame = 0; frame < 12; frame++) {
+      await new Promise(requestAnimationFrame);
+      for (const sheet of document.querySelectorAll("dialog.side-sheet:not([open])")) {
+        const box = sheet.getBoundingClientRect();
+        if (box.width > 0 && box.right > 0 && box.left < innerWidth) return [box.left, box.right];
+      }
+    }
+    return [];
+  });
+  expect(overlaps).toEqual([]);
 });
 
 test("two docked sheets open and close beside the stage in every frame", async (page) => {

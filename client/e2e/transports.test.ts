@@ -1,5 +1,6 @@
+import { json } from "../src/protocol/pins.testutil";
 import { baseConfig, home, open, ready, run } from "./fleet";
-import { expect, test } from "./webview";
+import { browser, expect, test } from "./webview";
 
 const PROTOCOL = { "http/1.1": "http1", h2: "http2", h3: "http3" } as const;
 const paths = [
@@ -74,5 +75,22 @@ for (const [name, at, throughputTarget, origin, transport, protocol] of paths)
       expect(server.latencyByStage.latency?.probeCount).toBeGreaterThan(0);
       expect(server.bidirectional?.down?.reportedBytesPerSec).toBeGreaterThan(0);
       expect(server.bidirectional?.up?.reportedBytesPerSec).toBeGreaterThan(0);
+      const { download, upload, bidirectional } = saved.result;
+      const down = download!.wire!.totalMultiplier;
+      const up = upload!.wire!.totalMultiplier;
+      const { cases } = await json("wirerate.testvectors.json");
+      const row = cases.find(
+        (c: { protocol: string; ipVersion: number; transport: string }) =>
+          c.protocol === "http3" && c.ipVersion === 4 && c.transport === transport,
+      );
+      const expected = browser === "chrome" ? row.chromium : row;
+      expect(down).toBeCloseTo(expected.down, 9);
+      expect(up).toBeCloseTo(expected.up, 9);
+      const rx = bidirectional!.down!.reportedBytesPerSec;
+      const tx = bidirectional!.up!.reportedBytesPerSec;
+      expect(bidirectional!.wire!.totalMultiplier).toBeCloseTo(
+        (rx * down + tx * up) / (rx + tx),
+        9,
+      );
     }
   });

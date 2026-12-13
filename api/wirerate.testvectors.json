@@ -1,17 +1,17 @@
 {
-  "comment": "Wire bytes per payload byte at a 1,500 B MTU, the central estimate of client/src/engine/measure/overhead.ts for a fetch stream or WebTransport path over IPv4 or IPv6. Generated from the TypeScript; the terminal client must match within 1e-6.",
+  "comment": "Wire bytes per payload byte by direction at a 1,500 B MTU. Chromium uses no download connection ID and a 1,250 B upload packet. Download datagrams carry 1,000 B of payload.",
   "cases": [
-    {"scheme": "http", "transport": "fetch-stream", "protocol": "http1", "ipVersion": 4, "multiplier": 1.062154696},
-    {"scheme": "https", "transport": "fetch-stream", "protocol": "http1", "ipVersion": 4, "multiplier": 1.063580929},
-    {"scheme": "https", "transport": "fetch-stream", "protocol": "http2", "ipVersion": 4, "multiplier": 1.064165172},
-    {"scheme": "https", "transport": "fetch-stream", "protocol": "http3", "ipVersion": 4, "multiplier": 1.064684678},
-    {"scheme": "https", "transport": "webtransport", "protocol": "http3", "ipVersion": 4, "multiplier": 1.064684678},
-    {"scheme": "https", "transport": "webtransport-datagram", "protocol": "http3", "ipVersion": 4, "multiplier": 1.064684678},
-    {"scheme": "http", "transport": "fetch-stream", "protocol": "http1", "ipVersion": 6, "multiplier": 1.077030812},
-    {"scheme": "https", "transport": "fetch-stream", "protocol": "http1", "ipVersion": 6, "multiplier": 1.078477021},
-    {"scheme": "https", "transport": "fetch-stream", "protocol": "http2", "ipVersion": 6, "multiplier": 1.079069446},
-    {"scheme": "https", "transport": "fetch-stream", "protocol": "http3", "ipVersion": 6, "multiplier": 1.079627621},
-    {"scheme": "https", "transport": "webtransport", "protocol": "http3", "ipVersion": 6, "multiplier": 1.079627621},
-    {"scheme": "https", "transport": "webtransport-datagram", "protocol": "http3", "ipVersion": 6, "multiplier": 1.079627621}
+    {"scheme": "http", "transport": "fetch-stream", "protocol": "http1", "ipVersion": 4, "down": 1.062154696, "up": 1.062154696},
+    {"scheme": "https", "transport": "fetch-stream", "protocol": "http1", "ipVersion": 4, "down": 1.063580929, "up": 1.063580929},
+    {"scheme": "https", "transport": "fetch-stream", "protocol": "http2", "ipVersion": 4, "down": 1.064165172, "up": 1.064165172},
+    {"scheme": "https", "transport": "fetch-stream", "protocol": "http3", "ipVersion": 4, "down": 1.070093909, "up": 1.070848559, "chromium": {"down": 1.064094784, "up": 1.082567115}},
+    {"scheme": "https", "transport": "webtransport", "protocol": "http3", "ipVersion": 4, "down": 1.069767442, "up": 1.070521862, "chromium": {"down": 1.063770147, "up": 1.082236842}},
+    {"scheme": "https", "transport": "webtransport-datagram", "protocol": "http3", "ipVersion": 4, "down": 1.097, "up": 1.069014085, "chromium": {"down": 1.089000000, "up": 1.080459770}},
+    {"scheme": "http", "transport": "fetch-stream", "protocol": "http1", "ipVersion": 6, "down": 1.077030812, "up": 1.077030812},
+    {"scheme": "https", "transport": "fetch-stream", "protocol": "http1", "ipVersion": 6, "down": 1.078477021, "up": 1.078477021},
+    {"scheme": "https", "transport": "fetch-stream", "protocol": "http2", "ipVersion": 6, "down": 1.079069446, "up": 1.079069446},
+    {"scheme": "https", "transport": "fetch-stream", "protocol": "http3", "ipVersion": 6, "down": 1.084192643, "up": 1.084957236, "chromium": {"down": 1.078114478, "up": 1.099019502}},
+    {"scheme": "https", "transport": "webtransport", "protocol": "http3", "ipVersion": 6, "down": 1.083861875, "up": 1.084626234, "chromium": {"down": 1.077785564, "up": 1.098684211}},
+    {"scheme": "https", "transport": "webtransport-datagram", "protocol": "http3", "ipVersion": 6, "down": 1.117, "up": 1.083098592, "chromium": {"down": 1.109000000, "up": 1.096880131}}
   ]
 }

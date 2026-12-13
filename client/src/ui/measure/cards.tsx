@@ -29,7 +29,6 @@ import { CARDS, GRID } from "./copy";
 import type { Live } from "./live";
 import { Figure, painter, setText } from "./paint";
 import { StageGraph, type Head } from "./strip";
-import { sharedSpan } from "./strip-model";
 
 interface Figures {
   num: Figure;
@@ -43,7 +42,7 @@ function Card(props: {
   card: Read<CardModel>;
   reason: Read<string>;
   /** The speed changes the stage's servers confirmed, said after any reason. */
-  change: Read<string>;
+  change: Read<ReturnType<typeof changeLine>>;
   lens: Read<string>;
   strip?: () => Node | null;
 }): {
@@ -170,8 +169,8 @@ function Card(props: {
         {() => {
           const kind = line();
           const changed = () => (
-            <span class="change" ref={clip()}>
-              {change}
+            <span class="change" ref={term(() => change()?.tip ?? "")}>
+              {() => change()?.label}
             </span>
           );
           if (kind === "reason")
@@ -188,7 +187,7 @@ function Card(props: {
                 <span class="label" ref={term(wireTip)}>
                   {CARDS.wire}
                 </span>{" "}
-                {wire} <span class="delta">{overhead}</span>
+                <span class="rate">{wire}</span> <span class="delta">{overhead}</span>
               </span>
             );
           if (kind === "jitter")
@@ -202,19 +201,19 @@ function Card(props: {
             );
           return null;
         }}
-        <Show when={noData}>
-          {() => (
-            <span class="no-data">
-              <span class="label" ref={term(() => TIP.noData)}>
-                {CARDS.noData}
-              </span>{" "}
-              {noData}
-            </span>
-          )}
-        </Show>
       </span>
       {() => strip() && <div class="strip">{strip()}</div>}
-      <dl class={() => (unknown() ? "facts unknown" : "facts")}>{facts}</dl>
+      <dl class={() => (unknown() ? "facts unknown" : "facts")}>
+        {facts}
+        <Show when={noData}>
+          {() => (
+            <div>
+              <dt ref={tip(() => TIP.noData)}>{CARDS.noData}</dt>
+              <dd>{noData}</dd>
+            </div>
+          )}
+        </Show>
+      </dl>
       <span class="sr-only">
         <span class="spoken">{spoken}</span>
       </span>
@@ -512,11 +511,6 @@ export function ResultCards(props: {
     upload: stageTiming("upload"),
     bidirectional: stageTiming("bidirectional"),
   };
-  const common = computed(() =>
-    lens()
-      ? null
-      : sharedSpan([timings.download.span(), timings.upload.span(), timings.bidirectional.span()]),
-  );
   const strip = (stage: Stage): (() => Node | null) => {
     const timing = timings[stage];
     if (stage === "latency") {
@@ -525,7 +519,6 @@ export function ResultCards(props: {
         dirs: [],
         samples: () => run.throughput,
         ...timing,
-        common: () => null,
         ceiling,
         latencyTop: computed(() =>
           latencyCeilingMs(
@@ -566,7 +559,6 @@ export function ResultCards(props: {
       dirs,
       samples: () => run.throughput,
       ...timing,
-      common,
       ceiling,
       latencyTop,
       baseline,
@@ -592,7 +584,7 @@ export function ResultCards(props: {
       card: view,
       reason: computed(() => live.reason(stage)),
       change: computed(() =>
-        settled(evidence().status[stage]) ? changeLine(details(), stage, lens(), units()) : "",
+        settled(evidence().status[stage]) ? changeLine(details(), stage, lens(), units()) : null,
       ),
       lens,
       strip: strip(stage),

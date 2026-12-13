@@ -23,6 +23,40 @@ const WARMUP_STEP_MS = 100;
 const CUSTOM_STAGES = ["latency", "download", "upload"] as const;
 const NAME = { short: "Short", medium: "Medium", long: "Long", custom: "Custom" } as const;
 
+export function DurationPresets(props: { app: App; custom?: Signal<boolean>; edits?: Edits }) {
+  const { app, custom, edits } = props;
+  const config = app.run.upcoming;
+  const presetTip = (preset: Preset | "custom") => {
+    if (preset === "custom") return `${NAME.custom}\nSet each stage's time`;
+    const times = DURATION_PRESETS[preset];
+    const stages = stageControls(config().stages.bidirectional);
+    const parts = [`${PHASE.warmup} ${fmtStageTime(times.warmupMs)}`];
+    for (const stage of stages)
+      parts.push(`${STAGE[stage].label} ${fmtStageTime(times[`${stage}Ms`])}`);
+    return `${NAME[preset]}\n${parts.join(" · ")}`;
+  };
+
+  const choices = custom ? [...PRESETS, "custom" as const] : PRESETS;
+  return (
+    <Segments
+      label={custom ? "Duration preset" : "Test duration"}
+      options={choices.map((preset) => ({
+        value: preset,
+        label: NAME[preset],
+        tip: () => presetTip(preset),
+      }))}
+      value={() => (custom?.() ? "custom" : (presetOf(config().duration) ?? "custom"))}
+      choose={(preset) => {
+        custom?.set(preset === "custom");
+        if (preset === "custom") return;
+        const apply = () => app.run.configure({ duration: { ...DURATION_PRESETS[preset] } });
+        if (edits) edits.edit("duration", apply);
+        else apply();
+      }}
+    />
+  );
+}
+
 export function DurationGroup(props: { app: App; edits: Edits; custom: Signal<boolean> }) {
   const { app, edits, custom } = props;
   const config = app.run.upcoming;
@@ -36,23 +70,6 @@ export function DurationGroup(props: { app: App; edits: Edits; custom: Signal<bo
     edits.edit("duration", () =>
       app.run.configure({ duration: { ...config.peek().duration, [key]: value } }),
     );
-  const choose = (preset: Preset | "custom") => {
-    custom.set(preset === "custom");
-    if (preset !== "custom")
-      edits.edit("duration", () =>
-        app.run.configure({ duration: { ...DURATION_PRESETS[preset] } }),
-      );
-  };
-  const presetTip = (preset: Preset | "custom") => {
-    if (preset === "custom") return `${NAME.custom}\nSet each stage's time`;
-    const times = DURATION_PRESETS[preset];
-    const stages = stageControls(config().stages.bidirectional);
-    const parts = [`${PHASE.warmup} ${fmtStageTime(times.warmupMs)}`];
-    for (const stage of stages)
-      parts.push(`${STAGE[stage].label} ${fmtStageTime(times[`${stage}Ms`])}`);
-    return `${NAME[preset]}\n${parts.join(" · ")}`;
-  };
-
   const stepper = (key: DurationKey, label: string) => {
     const [min, max] = DURATION_LIMITS[key];
     return (
@@ -95,16 +112,7 @@ export function DurationGroup(props: { app: App; edits: Edits; custom: Signal<bo
       </div>
       <div class="kv">
         <div class="presets">
-          <Segments
-            label="Duration preset"
-            options={[...PRESETS, "custom" as const].map((preset) => ({
-              value: preset,
-              label: NAME[preset],
-              tip: () => presetTip(preset),
-            }))}
-            value={mode}
-            choose={choose}
-          />
+          <DurationPresets app={app} custom={custom} edits={edits} />
         </div>
         <div class="strip-row">
           <div class="duration-strip" role="list" aria-label="Stage times">

@@ -1,14 +1,7 @@
 // One HTTP fetch lane (api/upload.md): a counted download loop or an upload loop of sized POSTs.
 import { release } from "../../protocol/documents";
 import type { LaneCommand, LaneReport } from "../../protocol/messages";
-import {
-  ByteReports,
-  countBytes,
-  largestPost,
-  MAX_POST_BYTES,
-  partBytes,
-  randomBlock,
-} from "../lanes/bytes";
+import { ByteReports, countBytes, largestPost, partBytes, randomBlock } from "../lanes/bytes";
 import { downloadRefused, lost, refused } from "../lanes/endings";
 
 /** A POST sends for at least this long: each answer idles its lane for a turnaround the other lanes cannot fully cover. */
@@ -45,7 +38,6 @@ const counter = () =>
   );
 let reports = counter();
 let body = new Blob();
-let partSize = 0;
 /** Epoch ms by which the server ends each body, or null while the stage prepares. */
 let until: number | null = null;
 /** Page ms the current body ends at on the server's clock, or null while no download runs. */
@@ -90,7 +82,6 @@ async function stop(): Promise<void> {
   lane = new AbortController();
   reports = counter();
   body = new Blob();
-  partSize = 0;
   until = null;
   stopping = false;
   parking = false;
@@ -170,8 +161,12 @@ async function drained(response: Response): Promise<boolean> {
   return true;
 }
 
-const repeated = (part: Blob) =>
-  new Blob(Array.from({ length: Math.ceil(MAX_POST_BYTES / part.size) }, () => part));
+function repeated(part: Blob, bytes: number): Blob {
+  const chunks = Array<Blob>(Math.floor(bytes / part.size)).fill(part);
+  const tail = bytes % part.size;
+  if (tail) chunks.push(part.slice(0, tail));
+  return new Blob(chunks);
+}
 
 /** Deterministic per-lane POST duration multiplier spanning [0.94, 1.10] so parallel lanes do not synchronize turnarounds. */
 const laneSpread = (lane: number | undefined, streams: number) =>
@@ -181,23 +176,19 @@ async function upload(
   { url, request, streams, sharing, rttMs, lane }: Extract<LaneCommand, { type: "upload" }>,
   signal: AbortSignal,
 ): Promise<LaneReport> {
-  const chromium =
-    typeof navigator !== "undefined" && /Chrom(?:e|ium)\//i.test(navigator.userAgent);
   const largest = largestPost(
     streams,
     sharing,
     (navigator as { deviceMemory?: number }).deviceMemory,
-    chromium,
   );
-  const size = partBytes(largest);
-  if (size !== partSize) {
-    partSize = size;
+  if (body.size !== largest) {
     const block = new Blob([randomBlock()]);
-    body = repeated(block);
-    const part = new Blob(Array.from({ length: size / block.size }, () => block));
+    const initial = repeated(block, largest);
+    body = initial;
+    const part = repeated(block, partBytes(largest));
     void new Response(part)
       .blob()
-      .then((file) => size === partSize && (body = repeated(file)), ignore);
+      .then((file) => body === initial && (body = repeated(file, largest)), ignore);
   }
   const spread = laneSpread(lane, streams);
   let bytes =
@@ -213,7 +204,7 @@ async function upload(
       const response = await fetch(url, {
         ...request,
         method: "POST",
-        body: body.slice(0, bytes),
+        body: bytes === body.size ? body : body.slice(0, bytes),
         priority: "low",
         signal,
       } as RequestInit);

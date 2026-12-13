@@ -17,7 +17,7 @@ import {
   type LiveEvidence,
 } from "./cards-model";
 import { lanesAxisMs, nearestMetric, present, stepMetric, values } from "./lanes-model";
-import { Lane, monotoneTangents, replyBars, sharedSpan, stripScale } from "./strip-model";
+import { Lane, monotoneTangents, replyBars, stripScale } from "./strip-model";
 import type { ThroughputSample } from "../../app/series";
 
 const bucket = (startT: number, lo: number, hi: number, median = (lo + hi) / 2): LatencyBucket => ({
@@ -33,23 +33,12 @@ const bucket = (startT: number, lo: number, hi: number, median = (lo + hi) / 2):
   timeoutCount: 0,
 });
 
-test("aligned strips read elapsed time from each window and stop at its own last evidence", () => {
-  const common = sharedSpan([4_000, 10_000, 0]);
-  const idle = stripScale(800, 4_000, common, 400);
-  const down = stripScale(5_600, 10_000, common, 400);
-  const [reply] = replyBars([bucket(1_200, 8, 11)], "latency", 800, 4_000, idle.covered);
-  expect(idle.x(reply!.t)).toBe(20);
-  expect(down.x(6_100)).toBe(idle.x(reply!.t));
-  expect(idle.time(0.05)).toBe(reply!.t);
-  expect(down.time(0.05)).toBe(6_100);
-  expect(idle.covered).toBe(160);
-  expect(idle.time(0.8)).toBe(4_800);
-  expect(down.time(0.8)).toBe(13_600);
-
-  const separate = sharedSpan([4_000, 3_600_000]);
-  const narrow = stripScale(800, 4_000, separate, 200);
-  expect(narrow.time(0.5)).toBe(2_800);
-  expect(narrow.x(4_800)).toBe(200);
+test("a short stage uses its own axis and clamps the rounded tail to its last reading", () => {
+  const short = stripScale(800, 3_470, 350);
+  const longer = stripScale(5_600, 10_000, 350);
+  expect(short.x(4_270)).toBeCloseTo(347);
+  expect(short.time(1)).toBe(4_270);
+  expect(short.time(0.5) - 800).toBe(longer.time(0.175) - 5_600);
 });
 
 test("reply bars join whole buckets to a bar's pitch, and a live bar only grows as its buckets close", () => {
@@ -235,6 +224,22 @@ test("a card keeps the same facts from Start to its result, and a one-direction 
     "replies 38",
     "timeouts 5.0%",
   ]);
+});
+
+test("quiet intervals leave the measured rate intact and only sustained totals get a note", () => {
+  const result = (quietTotalMs: number) =>
+    settledCard(
+      "download",
+      "complete",
+      { ...NOTHING, download: { ...transfer(5e6), quietTotalMs } },
+      BITS,
+      true,
+    );
+  const brief = result(700);
+  const longer = result(2_400);
+  expect(brief.noData).toBeNull();
+  expect(longer.noData).not.toBeNull();
+  expect(brief.figure).toBe(longer.figure);
 });
 
 test("a running card follows its own stage only, says when replies stop, and a stopped one keeps its last value", () => {
@@ -454,16 +459,16 @@ test("a card says each confirmed speed change, naming its server when several ra
     ],
   } as unknown as MultiServerResult;
   const units = { base: "base10", kind: "bits" } as const;
-  expect(changeLine(details, "download", "f", units)).toBe(
-    "Dropped from 900.0 to 500.0 Mbit/s at 2 min 10 s; rose from 100.0 to 200.0 Mbit/s at 2.3 s",
-  );
-  expect(changeLine(details, "download", "", units)).toBe(
-    "Frankfurt: dropped from 900.0 to 500.0 Mbit/s at 2 min 10 s; Frankfurt: rose from 100.0 to 200.0 Mbit/s at 2.3 s; Oslo: dropped from 900.0 to 500.0 Mbit/s at 2 min 10 s",
-  );
-  expect(changeLine(details, "bidirectional", "f", units)).toBe(
+  const ownChanges = changeLine(details, "download", "f", units)!;
+  expect(ownChanges.label).toBe("2 speed changes");
+  expect(ownChanges.tip).toContain("Dropped from 900.0 to 500.0 Mbit/s at 2 min 10 s");
+  const combined = changeLine(details, "download", "", units)!;
+  expect(combined.tip).toContain("Frankfurt: rose from 100.0 to 200.0 Mbit/s at 2.3 s");
+  expect(combined.tip).toContain("Oslo: dropped from 900.0 to 500.0 Mbit/s");
+  expect(changeLine(details, "bidirectional", "f", units)?.tip).toContain(
     "Upload rose from 100.0 to 200.0 Mbit/s at 2.3 s",
   );
-  expect(changeLine(details, "upload", "", units)).toBe("");
+  expect(changeLine(details, "upload", "", units)).toBeNull();
 });
 
 test("the server grid reads each server's value or word per planned stage, then each cause and what it cost", () => {
