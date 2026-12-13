@@ -336,9 +336,9 @@ export const START_OVER = {
     confirm: "Stop test",
   },
   unsaved: {
-    title: "Clear this result?",
-    description: "It is not saved; starting over removes it.",
-    cancel: "Keep result",
+    title: "Return to Start?",
+    description: "This result isn’t in History. Clearing it removes it from this screen.",
+    cancel: "Cancel",
     confirm: "Clear result",
   },
   rerun: {

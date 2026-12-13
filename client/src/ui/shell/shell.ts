@@ -104,6 +104,21 @@ export function createShell(app: App, layout: Layout) {
     ]),
   ) as Record<Panel, Signal<boolean>>;
 
+  effect(() => {
+    if (visited.settings() || app.run.running() || app.run.preparing()) return;
+    let idle: number | undefined;
+    const timer = setTimeout(() => {
+      const build = () => {
+        if (!document.hidden) visited.settings.set(true);
+      };
+      if (window.requestIdleCallback) idle = window.requestIdleCallback(build);
+      else build();
+    }, 500);
+    onCleanup(() => {
+      clearTimeout(timer);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+    });
+  });
   const workspace = computed(() => workspaceOf(route()));
   /** The visible panels, the last opened last: one where only one fits. */
   const visible = (current: Route, mode: Mode): readonly Panel[] =>

@@ -74,7 +74,7 @@ export function StageTrack(props: {
       <Show when={folded}>
         {() => (
           <button type="button" class="btn plan-trigger" popovertarget="next-stages">
-            Stages <Icon name="chevron" />
+            {NEXT_RUN.label} <Icon name="chevron" />
           </button>
         )}
       </Show>
@@ -85,7 +85,7 @@ export function StageTrack(props: {
         popover={() => (folded() ? "auto" : undefined)}
         aria-label={title}
       >
-        <Show when={() => folded() || live.ready()}>{() => <h3>{title}</h3>}</Show>
+        <Show when={next}>{() => <h3>{title}</h3>}</Show>
         <div class="chips">
           <For each={stages} by={(stage) => stage}>
             {(stage) => <Chip app={app} live={live} away={props.away} stage={stage()} />}

@@ -90,6 +90,7 @@ export function mountConsole(
       if (away()) land(measurement);
     });
 
+    const offerHistory = () => ctl.reset.reason() === "unsaved" && app.saver.canEnable();
     insert(frame, [
       <TopBar app={app} shell={shell} ctl={ctl} connectivity={views.connectivity(shell)} />,
       sheet(app, ctl, "settings", "Settings", () => views.settings(shell)),
@@ -140,8 +141,28 @@ export function mountConsole(
       <ConfirmDialog
         open={ctl.reset.open}
         id="reset-confirm"
-        title={() => START_OVER[ctl.reset.reason()].title}
-        description={() => START_OVER[ctl.reset.reason()].description}
+        title={() => (offerHistory() ? "Save this result?" : START_OVER[ctl.reset.reason()].title)}
+        description={() =>
+          offerHistory()
+            ? "History is off. Enable it to save this result and future tests in this browser, or clear this result to start over."
+            : START_OVER[ctl.reset.reason()].description
+        }
+        alternative={
+          <Show when={offerHistory}>
+            {() => (
+              <button
+                type="button"
+                class="btn btn-accent"
+                onclick={() => {
+                  ctl.reset.open.set(false);
+                  app.preferences.set({ resultHistoryPreference: "enabled" });
+                }}
+              >
+                Enable history
+              </button>
+            )}
+          </Show>
+        }
         cancel={() => START_OVER[ctl.reset.reason()].cancel}
         confirm={() => START_OVER[ctl.reset.reason()].confirm}
         onCancel={() => ctl.reset.open.set(false)}

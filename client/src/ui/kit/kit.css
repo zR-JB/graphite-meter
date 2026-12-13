@@ -34,6 +34,14 @@
     margin-top: var(--space-4);
   }
 
+  .confirm-actions:has(> :nth-child(3)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    & > :last-child {
+      grid-column: 1 / -1;
+    }
+  }
+
   .more-control.danger .more-menu {
     & button {
       color: var(--err);

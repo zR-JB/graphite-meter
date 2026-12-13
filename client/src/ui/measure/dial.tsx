@@ -19,6 +19,7 @@ import {
 } from "../../view/format";
 import { latencyCeilingMs } from "../../view/scales";
 import { compactStage, PHASE, runWord, STAGE, statusLabel, TIP } from "../../view/words";
+import { flipSize } from "../flip";
 import { announceChanges } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { tip } from "../kit/tip";
@@ -42,7 +43,7 @@ import {
 } from "./dial-model";
 import { Horizon } from "./horizon";
 import type { Live } from "./live";
-import { beatFrame, Figure, inView, measure, painter, svg } from "./paint";
+import { beatFrame, Figure, inView, measure, painter, resized, svg } from "./paint";
 
 /** A result leaves as its arcs drain back to zero, so the next run starts empty. */
 const RESULT_DRAIN_MS = 160;
@@ -261,12 +262,16 @@ export function Dial(props: {
     return now === "warmup" ? PHASE.warmup : STAGE[now as Stage].label;
   });
 
-  const face = (<div class="gauge-face" data-flip="dial" data-flip-scale="" />) as HTMLElement;
+  const face = (<div class="gauge-face" data-flip="dial" />) as HTMLElement;
   const footer = (<div class="gauge-footer handoff" />) as HTMLElement;
   const sizes = measure({ face });
   const layout = computed(() => {
     const { width, height } = sizes.face();
     return dialLayout(width, height);
+  });
+  flipSize(face, () => {
+    resized(face);
+    return layout.peek().radius;
   });
   effect(() => footer.classList.toggle("handoff-out", note.out()));
 
@@ -682,7 +687,7 @@ export function Dial(props: {
   footer.append(
     <Show when={() => phase() === "complete" && choices().length > 1}>
       {() => (
-        <div class="dial-choices segmented" role="group" aria-label="Gauge result">
+        <div class="dial-choices" data-flip="choices" role="group" aria-label="Gauge result">
           <For each={choices} by={(stage) => stage}>
             {(item) => {
               const stage = item();

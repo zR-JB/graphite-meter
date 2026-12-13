@@ -332,6 +332,12 @@
     &[data-rest] {
       content-visibility: hidden;
     }
+    &.left[data-rest] {
+      content-visibility: visible;
+      & > * {
+        visibility: hidden;
+      }
+    }
     /* Skipped content advances no transition, so a style read forced at rest applies at once. */
     &[data-rest] *,
     &[data-rest] *::before,

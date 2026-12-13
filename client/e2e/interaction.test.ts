@@ -242,7 +242,7 @@ test.chrome(
     });
     await open(page, home.http);
     await run(page);
-    const plan = page.getByRole("button", { name: "Stages", exact: true });
+    const plan = page.getByRole("button", { name: "Next test", exact: true });
     const chips = page.locator(".stage-track:popover-open .chip");
     await expect(chips).toHaveCount(0);
     await plan.click();

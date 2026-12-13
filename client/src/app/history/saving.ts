@@ -18,6 +18,7 @@ interface HistorySaving {
   readonly pending: Read<boolean>;
   /** The offered result is not in History: saving is off, its write is queued or failed, or it is gone since. */
   readonly unsaved: Read<boolean>;
+  canEnable(): boolean;
   /** The offered result's write was refused or given up: not saved, though saving is on and nothing removed it. */
   readonly failed: Read<boolean>;
   readonly warning: Read<string>;
@@ -185,6 +186,7 @@ export function createHistorySaving(
     },
     pending,
     unsaved,
+    canEnable: () => !saving() && unsaved() && !pending() && !!offered && !settled.has(offered.id),
     failed,
     warning,
     dispose() {

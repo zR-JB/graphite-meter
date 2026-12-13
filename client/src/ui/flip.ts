@@ -7,10 +7,17 @@ type Axes = { x: Axis; y: Axis; w: Axis };
 /** Neighbors have moved most of the way by then, so an arriving element appears into room already made. */
 const ROOM_MS = 140;
 const STEPS = 30;
+const progress = Array.from({ length: STEPS + 1 }, (_, i) =>
+  i === STEPS ? 0 : spring([1, 0], (i / STEPS) * SPRING_MS)[0],
+);
 
 const arrivals = new WeakMap<Element, Animation>();
-type Move = { axes: Axes; run: Animation; counter?: Animation };
+type Move = { axes: Axes; run: Animation; children?: Animation[] };
 const moving = new WeakMap<Element, Move>();
+const measures = new WeakMap<HTMLElement, () => number>();
+export function flipSize(node: HTMLElement, size: () => number) {
+  measures.set(node, size);
+}
 let flipping = false;
 
 /** The speed of `el`'s move at its animation's own time, so moves started together read the same instant. */
@@ -37,14 +44,23 @@ function settle(
   return move;
 }
 
-function boxes(only?: readonly string[]): Map<string, { el: HTMLElement; box: DOMRect }> {
-  const found = new Map<string, { el: HTMLElement; box: DOMRect }>();
+function boxes(only?: readonly string[]) {
+  const found = new Map<string, { el: HTMLElement; box: DOMRect; size?: number }>();
   for (const el of document.querySelectorAll<HTMLElement>("[data-flip]")) {
     const key = el.dataset.flip!;
-    if ((only && !only.includes(key)) || !el.checkVisibility({ visibilityProperty: true }))
-      continue;
+    if (only && !only.includes(key)) {
+      if (
+        !only.includes("stage") ||
+        !el.parentElement?.closest("[data-flip]")?.matches('[data-flip-resize="viewport"]')
+      )
+        continue;
+    }
+    if (!el.checkVisibility({ visibilityProperty: true })) continue;
     const box = el.getBoundingClientRect();
-    if (box.width > 0 || box.height > 0) found.set(key, { el, box });
+    if (!box.width && !box.height) continue;
+    const measure = measures.get(el);
+    const size = measure && (measure() * box.height) / el.offsetHeight;
+    found.set(key, { el, box, size });
   }
   return found;
 }
@@ -69,7 +85,7 @@ export function prepareFlip(only?: readonly string[]): (() => void) | undefined 
   for (const { el } of before.values()) {
     const move = moving.get(el);
     move?.run.cancel();
-    move?.counter?.cancel();
+    for (const child of move?.children ?? []) child.cancel();
     arrivals.get(el)?.cancel();
   }
   return () => {
@@ -77,7 +93,8 @@ export function prepareFlip(only?: readonly string[]): (() => void) | undefined 
     const after = boxes(only);
     const arriving: HTMLElement[] = [];
     let moved = false;
-    for (const [key, { el, box }] of after) {
+    for (const [key, { el, box, size }] of after) {
+      if (only && !only.includes(key)) continue;
       const old = before.get(key);
       if (!old) {
         arriving.push(el);
@@ -89,20 +106,14 @@ export function prepareFlip(only?: readonly string[]): (() => void) | undefined 
       const next = parent && after.get(parent)?.box;
       const dx = base && next ? base.left - next.left : 0;
       const dy = base && next ? base.top - next.top : 0;
-      const scale = el.dataset.flipScale !== undefined;
+      const zoom = size && old.size ? old.size / size - 1 : undefined;
+      const scale = zoom !== undefined;
       const dw = old.box.width - box.width;
       const dh = old.box.height - box.height;
       const axes: Axes = {
         x: [old.box.left - box.left - dx + (scale ? dw / 2 : 0), v.x[1]],
         y: [old.box.top - box.top - dy + (scale ? dh / 2 : 0), v.y[1]],
-        w: [
-          scale
-            ? Math.min(old.box.width, old.box.height) /
-                Math.max(1, Math.min(box.width, box.height)) -
-              1
-            : dw,
-          v.w[1],
-        ],
+        w: [zoom ?? dw, v.w[1]],
       };
       const shifted = Math.abs(axes.x[0]) >= 0.5 || Math.abs(axes.y[0]) >= 0.5;
       if (scale) {
@@ -117,14 +128,45 @@ export function prepareFlip(only?: readonly string[]): (() => void) | undefined 
       if (!shifted && !resized && !opened) continue;
       moved = true;
       if (el.dataset.flipResize === "viewport") {
-        const fixed = el.querySelector("[data-flip-scale]");
-        const inverse: string[] = [];
+        const ratios: number[] = [];
         const move = settle(el, axes, (x, y, w) => {
           const ratio = 1 + w / box.width;
-          if (fixed) inverse.push(`${1 / ratio} 1`);
+          ratios.push(ratio);
           return { translate: `${x + w / 2}px ${y}px`, scale: `${ratio} 1` };
         });
-        if (fixed) move.counter = fixed.animate({ scale: inverse }, SPRING_MS);
+        const children: Animation[] = [];
+        for (const [id, child] of after) {
+          const prior = before.get(id)?.box;
+          const target = child.box;
+          if (
+            !prior ||
+            !target.width ||
+            !target.height ||
+            child.el.parentElement?.closest("[data-flip]") !== el
+          )
+            continue;
+          const sx =
+            (prior.left + prior.width / 2 - old.box.left) / ratios[0]! -
+            (target.left + target.width / 2 - box.left);
+          const sy =
+            prior.top - old.box.top - (target.top - box.top) + (prior.height - target.height) / 2;
+          const startSize = before.get(id)?.size;
+          const zoom = child.size && startSize ? startSize / child.size - 1 : null;
+          const dw = prior.width / ratios[0]! / target.width - 1;
+          const dh = prior.height / target.height - 1;
+          const frames = ratios.map((ratio, i) => {
+            const remaining = progress[i]!;
+            return {
+              translate: `${sx * remaining}px ${sy * remaining}px`,
+              scale:
+                zoom === null
+                  ? `${1 + dw * remaining} ${1 + dh * remaining}`
+                  : `${(1 + zoom * remaining) / ratio} ${1 + zoom * remaining}`,
+            };
+          });
+          children.push(child.el.animate(frames, SPRING_MS));
+        }
+        move.children = children;
         continue;
       }
       const layout = el.dataset.flipResize !== undefined;

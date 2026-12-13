@@ -179,9 +179,10 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
 
   const groups = signal(0);
   effect(() => {
-    if (!answered()) return;
+    if (!answered() || groups.peek() >= 3) return;
     onCleanup(
       animate(() => {
+        if (groups.peek() >= 3) return false;
         groups.set(groups.peek() + 1);
         return groups.peek() < 3;
       }),

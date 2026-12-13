@@ -117,7 +117,7 @@ const measured = new Map<HTMLElement, { size: Size; follow: Set<(size: Size) => 
 const fresh = new Set<HTMLElement>();
 let sizer: ResizeObserver | null = null;
 
-function resized(element: HTMLElement): boolean {
+export function resized(element: HTMLElement): boolean {
   const entry = measured.get(element);
   const [width, height] = [element.offsetWidth, element.offsetHeight];
   if (!entry || (entry.size.width === width && entry.size.height === height)) return false;

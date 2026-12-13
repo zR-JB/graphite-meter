@@ -202,6 +202,10 @@ RTT stays primary for latency, jitter, deadlines and added latency.
 | Reply after the stage end | Resolves the probe, stays out of RTT and jitter                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Counts in RTT and jitter if before its deadline                                                                                                               |
 | Browser only              | Rate and latency stability, no-data time, saved history                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |                                                                                                                                                               |
 
+Before the rolling display has enough evidence, the browser can show a starting average after 100 ms of measured
+traffic. Upload needs two receiver records from the same upload. Charts begin with the first estimate and leave
+earlier intervals blank. This display does not affect the final result.
+
 ## Run outcomes
 
 | Outcome    | Meaning                                                                              |

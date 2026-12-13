@@ -79,7 +79,7 @@ const PROGRESS_CADENCE_MS = 250;
 const SUMMARY_CADENCE_MS = 1_000;
 /** A direction that moved nothing for this long is quiet; a server that moved within it is moving. */
 const QUIET_MS = 500;
-/** A warmup's ramp shows once it spans this long. */
+/** The starting rate needs at least this much receiver time. */
 const RAMP_MS = 100;
 /** A direction silent this long leaves, if another server moves it meanwhile. */
 const SILENCE_MS = 1_500;
@@ -200,7 +200,7 @@ interface Seat {
   recovery: { abort: AbortController; stall: Stall } | null;
   latencyStall: { at: number; detail: string } | null;
   summaryAt: number;
-  /** The warmup's first and latest receiver records of one upload id: its upload ramp. */
+  /** First and latest receiver records of the same upload. */
   ramp: { first: Checkpoint; last: Checkpoint } | null;
 }
 
@@ -219,7 +219,7 @@ interface StageRun {
   disturbed: boolean;
   evaluatedAt: number;
   finishedEarly: boolean;
-  /** Where the warmup began, in page ms and the download bytes shown then: its ramp's origin. */
+  /** The current ramp's origin in page ms and download bytes. */
   ramp: { at: number; down: number } | null;
   /** Page ms the measured window opened and closed at, however long its final evidence takes; Infinity until then. */
   opensAt: number;
@@ -273,6 +273,11 @@ function classify(cause: unknown, fallback: FailureReason): FailureReason {
   if (known) return known.reason;
   if (navigator.onLine === false || isNetworkFailure(cause)) return "connection-lost";
   return fallback;
+}
+
+function rampReceiver(seat: Seat, checkpoint: Checkpoint) {
+  if (seat.ramp?.first.id === checkpoint.id) seat.ramp.last = checkpoint;
+  else seat.ramp = { first: checkpoint, last: checkpoint };
 }
 
 export class Run {
@@ -784,14 +789,14 @@ export class Run {
       seat.resources.replanned();
     }
     if (activity.stage === "latency") return;
-    // The first upload window starts at the window, not in the warmup.
+    stage.ramp = { at: opensAt, down: seats.reduce((sum, seat) => sum + seat.shown, 0) };
     this.#aggregate.begin(
       activity.stage,
       seats.map(({ server }) => server.id),
       opensAt - this.#clock.start,
     );
     if (activity.transfer.includes("up")) {
-      for (const seat of seats) seat.up = null;
+      for (const seat of seats) seat.ramp = seat.up = null;
       const answers = seats.map(async (seat) => {
         const checkpoint = await seat.resources.checkpoint(stage.abort.signal).catch(() => null);
         // A feed record heard while the answer was in flight is newer; the answer would take the count back.
@@ -834,8 +839,7 @@ export class Run {
       warmupReceiver: (checkpoint) => {
         if (stage.phase !== "warmup" || !live() || this.#stalled) return;
         this.#live.receiver(server.id, checkpoint, this.#clock.read());
-        if (seat.ramp?.first.id === checkpoint.id) seat.ramp.last = checkpoint;
-        else seat.ramp = { first: checkpoint, last: checkpoint };
+        rampReceiver(seat, checkpoint);
       },
       download: (bytes) => {
         const flushed = seat.flushing && live();
@@ -991,6 +995,7 @@ export class Run {
       seat.progressAt.up = at;
       seat.grewNanos = checkpoint.nanos;
     }
+    rampReceiver(seat, checkpoint);
     seat.up = checkpoint;
   }
 
@@ -1085,9 +1090,7 @@ export class Run {
     const rate = (dir: Direction) => {
       if (!transfer.includes(dir)) return null;
       if (this.#stalled) return 0;
-      return (
-        this.#live.rate(dir) ?? (stage.phase === "warmup" ? this.#ramp(stage, dir, now) : null)
-      );
+      return this.#live.rate(dir) ?? (stage.disturbed ? null : this.#ramp(stage, dir, now));
     };
     const uploadLanes = (id: string) =>
       this.#servers.find((server) => server.id === id)?.prepared.throughput.target.transport ===
@@ -1117,7 +1120,7 @@ export class Run {
     });
   }
 
-  /** A warmup's rate before the live rate has evidence: the average since the warmup began; null until it spans enough and moved bytes. */
+  /** A short initial average until the rolling estimator has enough evidence. */
   #ramp(stage: StageRun, dir: Direction, now: number): number | null {
     const seats = active(stage);
     if (dir === "down") {

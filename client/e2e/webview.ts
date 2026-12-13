@@ -38,7 +38,8 @@ function resolveSteps(steps: Step[]): Element[] {
         ? norm(actual) === wanted
         : norm(actual).includes(wanted)
       : new RegExp(wanted.source, wanted.flags).test(norm(actual));
-  const hidden = (el: Element) => !el.checkVisibility() || !!el.closest('[aria-hidden="true"]');
+  const hidden = (el: Element) =>
+    !el.checkVisibility({ visibilityProperty: true }) || !!el.closest('[aria-hidden="true"]');
   const text = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) return (node as Text).data;
     if (!(node instanceof Element) || /^(SCRIPT|STYLE)$/.test(node.tagName)) return "";
@@ -274,7 +275,7 @@ export class Locator {
         value: el.value,
         disabled: el.disabled || el.ariaDisabled === "true",
         focused: document.activeElement === el,
-        visible: el.checkVisibility() && el.getClientRects().length > 0,
+        visible: el.checkVisibility({ visibilityProperty: true }) && el.getClientRects().length > 0,
         attrs: Object.fromEntries([...el.attributes].map((attr) => [attr.name, attr.value])),
       })),
     );
@@ -522,7 +523,7 @@ export class Page {
           };
         })(),
         notices: [...document.querySelectorAll('[role="alert"], [role="status"]')]
-          .filter((el) => el.checkVisibility())
+          .filter((el) => el.checkVisibility({ visibilityProperty: true }))
           .map(text)
           .filter(Boolean)
           .slice(0, 8),

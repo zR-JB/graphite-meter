@@ -588,7 +588,18 @@ test("two docked sheets open and close beside the stage in every frame", async (
       ["s", 120],
       ["d", 600],
     ] as const) {
+      const button = document.querySelector(".run-button")!;
+      const before = button.getBoundingClientRect();
       key(name);
+      const after = button.getBoundingClientRect();
+      if (
+        Math.max(
+          Math.abs(before.x - after.x),
+          Math.abs(before.width - after.width),
+          Math.abs(before.y - after.y),
+        ) > 2
+      )
+        found.push(`run key jumped from ${before.x} to ${after.x}`);
       await wait(ms);
     }
     sampling = false;

@@ -268,6 +268,17 @@ test("a warmup moves the live rate, which no result counts, and the window opens
   near(result.download?.reportedBytesPerSec, 1_000);
 });
 
+test("a cold transfer plots measured rates before the rolling window fills", async () => {
+  const h = setup([{ id: "self", rate: 3 }], { bidirectional: true }, { bidirectionalMs: 1000 });
+  h.start();
+  await h.result();
+  const early = h.events.flatMap((event) =>
+    event.type === "live" && event.sample.t < 500 ? [event.sample] : [],
+  );
+  expect(early.some((sample) => sample.down !== null && sample.down > 0)).toBe(true);
+  expect(early.some((sample) => sample.up !== null && sample.up > 0)).toBe(true);
+});
+
 test("a drop the live rate confirms stays on its server's result, timed in the window, and leaves the headline alone", async () => {
   // 3 bytes per ms for the window's first 3 s, then 1.
   const h = setup(

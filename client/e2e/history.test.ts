@@ -801,6 +801,40 @@ test("History never waits on a version 2 connection, and upgrades once that conn
   await expect(page.locator(".result-row")).toHaveCount(1);
 });
 
+test("starting over can enable History for the result on screen and the next test", async (page) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await fixturePage(page);
+  await page.evaluate(() => {
+    const key = "graphite-meter:v1";
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...JSON.parse(localStorage.getItem(key)!),
+        resultHistoryPreference: "disabled",
+      }),
+    );
+  });
+  await page.goto(home.url);
+  await ready(page);
+  const saves = await countSaves(page);
+  await runButton(page, "Start test").click();
+  await expect(phase(page, "complete")).toHaveCount(1, { timeout: 20000 });
+  const reset = page.getByRole("button", { name: /start over$/ });
+  const ask = page.getByRole("alertdialog");
+  await reset.click();
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  await expect(phase(page, "complete")).toHaveCount(1);
+  expect(await saves()).toBe(0);
+  await reset.click();
+  await ask.getByRole("button", { name: "Enable history" }).click();
+  await expect.poll(saves).toBe(1);
+  await expect(phase(page, "complete")).toHaveCount(1);
+  await reset.click();
+  await expect(runButton(page, "Start test")).toBeVisible();
+  await run(page);
+  expect((await stored(page)).records).toHaveLength(2);
+});
+
 test("a result History refused to save says so, and starting over, a new run or leaving asks first", async (page) => {
   await fixturePage(page);
   await seed(page, { records: [], version: HISTORY_DB.version + 1 });
@@ -811,10 +845,11 @@ test("a result History refused to save says so, and starting over, a new run or 
   // The warning stays beside the result, past any toast's reading time.
   const notice = page.locator(".phase-toast.visible");
   await expect(notice).toContainText("Not saved", { timeout: 8_000 });
-  const ask = page.getByRole("alertdialog", { name: "Clear this result?" });
+  const ask = page.getByRole("alertdialog", { name: "Return to Start?" });
   await page.getByRole("button", { name: /start over$/ }).click();
   await expect(ask).toBeVisible();
-  await ask.getByRole("button", { name: "Keep result" }).click();
+  await expect(ask.getByRole("button", { name: "Enable history" })).toHaveCount(0);
+  await ask.getByRole("button", { name: "Cancel" }).click();
   const replace = page.getByRole("alertdialog", { name: "Replace this result?" });
   await runButton(page, "Run again").click();
   await expect(replace).toBeVisible();

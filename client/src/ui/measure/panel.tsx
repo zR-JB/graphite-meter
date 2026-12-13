@@ -21,6 +21,7 @@ import {
 } from "../../view/words";
 import { ServerScope } from "../kit/scope";
 import type { Shell } from "../shell/api";
+import { media, SHORT_SCREEN } from "../shell/layout";
 import { ResultCards, ServerResults } from "./cards";
 import { causeAt } from "./cards-model";
 import { DurationGroup } from "../settings/duration";
@@ -50,7 +51,8 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
   const width = computed(() => sizes.section().width);
   // A phone on its side sets the dial beside the lanes and controls too; stacked, the ring alone would fill its height.
   const { short } = props.shell.layout;
-  const wide = computed(() => width() >= 560 && !short());
+  const phone = media(`(width < 560px), ${SHORT_SCREEN}`);
+  const wide = computed(() => width() >= 560 && !phone());
   const desktop = computed(() => wide() && width() >= 728);
   const { ready } = live;
   effect(() => {

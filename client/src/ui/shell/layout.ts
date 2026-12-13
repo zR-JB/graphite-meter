@@ -59,6 +59,8 @@ export interface Layout {
   width: Read<number>;
 }
 
+export const SHORT_SCREEN = "(max-height: 520px) and (orientation: landscape)";
+
 export function media(query: string): Read<boolean> {
   const list = matchMedia(query);
   const matches = signal(list.matches);
@@ -91,6 +93,6 @@ export function createLayout(console: HTMLElement, root = document.documentEleme
     root.dataset.layout = mode();
     root.toggleAttribute("data-bottom-sheet", bottomSheet());
   });
-  const short = media("(max-height: 520px) and (orientation: landscape)");
+  const short = media(SHORT_SCREEN);
   return { mode, bottomSheet, width, short };
 }

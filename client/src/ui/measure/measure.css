@@ -217,13 +217,9 @@
       color: var(--text-soft);
       font-weight: var(--w-normal);
     }
-    & .stage-track h3,
     & .connection h3 {
       font: var(--role-title);
       font-size: var(--type-md);
-    }
-    & .stage-track h3 {
-      display: none;
     }
     & > :is(.record, .latency-panel) {
       grid-area: auto;
@@ -521,17 +517,57 @@
       0 0 10px var(--tone);
   }
   .dial-choices {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     justify-self: center;
     width: min(100%, 300px);
+    border-bottom: var(--hairline) solid var(--border-subtle);
     & button {
+      position: relative;
       display: flex;
       align-items: center;
       justify-content: center;
       gap: var(--space-1);
-      padding-inline: var(--space-1);
+      padding: var(--space-1);
+      min-height: var(--hit);
+      color: var(--text-muted);
+      font: var(--role-control);
+      &::after {
+        content: "";
+        position: absolute;
+        inset: auto var(--space-1) 0;
+        height: 3px;
+        border-radius: var(--r-row);
+        background: var(--tone-ink);
+        scale: 0 1;
+        transition: scale var(--dur-graph) var(--ease-settle);
+      }
+      &[aria-pressed="true"] {
+        color: var(--tone-ink);
+        &::after {
+          scale: 1;
+        }
+      }
+      @media (hover: hover) {
+        &:hover {
+          background: var(--hover-wash);
+        }
+      }
     }
-    & button[aria-pressed="true"] {
-      color: var(--tone-ink);
+  }
+  .wide .stage-track > h3 {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-block-end: var(--space-2);
+    font: var(--role-caption);
+    color: var(--text-muted);
+    &::after {
+      content: "";
+      flex: 1;
+      height: var(--hairline);
+      background: var(--border-subtle);
     }
   }
   @container station (max-width: 290px) {
