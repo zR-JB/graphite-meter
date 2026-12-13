@@ -359,15 +359,18 @@ fn retired_routes_are_logged_once_per_minute_even_before_sign_in() {
         ("GM_ADVERTISED_NATIVE_ENDPOINTS", "none"),
         ("GM_PUBLIC_ORIGINS", "self"),
     ];
-    for (env, status) in [(&[][..], "405"), (auth.as_slice(), "403")] {
+    for (env, expected) in [
+        (&[][..], b"HTTP/1.1 405 "),
+        (auth.as_slice(), b"HTTP/1.1 403 "),
+    ] {
         let mut running = Running::start(env);
         for _ in 0..2 {
             let mut old = running.connect();
             old.write_all(b"POST /upload/session HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .unwrap();
-            let mut reply = String::new();
-            old.read_to_string(&mut reply).unwrap();
-            assert!(reply.starts_with(&format!("HTTP/1.1 {status} ")), "{reply}");
+            let mut prefix = [0; b"HTTP/1.1 000 ".len()];
+            old.read_exact(&mut prefix).unwrap();
+            assert_eq!(&prefix, expected);
         }
         assert_eq!(
             running.next(),
