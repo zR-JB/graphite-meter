@@ -300,7 +300,10 @@ async fn a_quiet_idle_connection_times_out_without_a_close() {
     let mut quiet = transport(None);
     quiet.keep_alive_interval(None);
     let connection = h3.connect(quiet).await;
-    assert_eq!(connection.send("GET", "/probe", b"").await.0.status(), 200);
+    connection.quic.handshake_confirmed().await.unwrap();
+    let (response, mut body) = connection.send("GET", "/probe", b"").await;
+    assert_eq!(response.status(), 200);
+    read(&mut body).await.unwrap();
     pass(Duration::from_secs(65)).await;
     let ended = tokio::time::timeout(Duration::from_secs(1), connection.quic.closed()).await;
     assert!(
