@@ -1,6 +1,6 @@
 // Section 2.1 with faults: a UDP outage in one run and another client behind the browser's address.
 import {
-  budgetTest,
+  checkBudget,
   link,
   measured,
   openApp,
@@ -11,8 +11,6 @@ import {
 } from "./harness";
 import { expect, test } from "../webview";
 
-const pages: Attempt[][] = [];
-
 test(
   "T1: after 2 s of lost UDP and beside a same-address neighbour, later WebTransport runs complete unrefused",
   async (page) => {
@@ -21,7 +19,6 @@ test(
       await openApp(page, fleet, runConfig("transport:webtransport"));
       fleet.neighbour(`${fleet.servers[0]!.h3}/probe`);
       const runs: Attempt[] = [];
-      pages.push(runs);
       for (const gap of [5, 14, 20]) {
         await Bun.sleep(gap * 1000);
         const run = await start(page, fleet);
@@ -46,11 +43,10 @@ test(
       expect(runs.map(({ servers: [server] }) => server!.refused)).toEqual(runs.map(() => 0));
       const failures = runs.flatMap((run) => measured(run).failures);
       expect(failures.filter((failure) => / server-(busy|capacity):/.test(failure))).toEqual([]);
+      checkBudget(runs);
     } finally {
       await fleet.close();
     }
   },
   { timeout: 300_000 },
 );
-
-budgetTest("T1's runs", pages);

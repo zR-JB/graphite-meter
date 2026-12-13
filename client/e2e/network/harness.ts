@@ -1,7 +1,6 @@
 // The network group's tools: a shaped link per server and direction, UDP outages, a same-address neighbour, and each
 // server's connection log, from which a run's budget is counted. `mise run e2e <server> network` runs the group in a
 // private network namespace, or on a CI runner's own loopback, whose queues its tests own one at a time.
-import { test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { HistoryRecord } from "../../src/app/history/records";
 import type { TestConfig } from "../../src/engine/types";
@@ -431,42 +430,19 @@ export function measured(run: Attempt) {
   };
 }
 
-/**
- * The connection budget runs must keep (T7), for the runs of each page: after a page's first run no worker is created;
- * per server at most one latency bus, QUIC connections within the paths' plan, and no preflight per upload POST: a
- * lane posts several times to one URL, whose preflight the browser caches.
- */
-function overBudget(pages: Attempt[][]) {
-  return pages.flatMap((runs, p) =>
-    runs.flatMap((run, i) => {
-      const at = `page ${p + 1} run ${i + 1}`;
-      return [
-        ...(i > 0 && run.workers ? [`${at} created ${run.workers} workers`] : []),
-        ...run.servers.flatMap((server) =>
-          [
-            server.buses > 1 && `${server.buses} latency buses`,
-            server.quic > server.quicPlan &&
-              `${server.quic} QUIC connections held, ${server.quicPlan} planned`,
-            // Upload + bidirectional run up to 12 distinct lane URLs (each cached once); fail only when reuse breaks.
-            server.uploads > 12 &&
-              server.uploadPreflights >= server.uploads &&
-              `${server.uploadPreflights} preflights for ${server.uploads} upload POSTs`,
-          ]
-            .filter(Boolean)
-            .map((problem) => `${at} ${server.id}: ${problem}`),
-        ),
-      ];
-    }),
-  );
-}
-
-/** T7 over a file's runs, one list per page; workers count from a page's second run, and a log nothing parsed fails. */
-export function budgetTest(runs: string, pages: Attempt[][]) {
-  test(`T7: ${runs} keep one bus, their workers and the QUIC plan`, () => {
-    const servers = pages.flat().flatMap((run) => run.servers);
-    expect(servers.some((server) => server.requests > 0)).toBe(true);
-    if (servers.some((server) => server.quicPlan > 0 && server.quicPlan < Infinity))
-      expect(servers.some((server) => server.quic > 0)).toBe(true);
-    expect(overBudget(pages)).toEqual([]);
-  });
+export function checkBudget(runs: Attempt[]) {
+  const servers = runs.flatMap((run) => run.servers);
+  expect(servers.some((server) => server.requests > 0)).toBe(true);
+  if (servers.some((server) => server.quicPlan > 0 && server.quicPlan < Infinity))
+    expect(servers.some((server) => server.quic > 0)).toBe(true);
+  for (const [index, run] of runs.entries()) {
+    if (index) expect(run.workers, `run ${index + 1}`).toBe(0);
+    for (const server of run.servers) {
+      const where = `run ${index + 1} on ${server.id}`;
+      expect(server.buses, where).toBeLessThanOrEqual(1);
+      expect(server.quic, where).toBeLessThanOrEqual(server.quicPlan);
+      // Upload and bidirectional together use at most twelve distinct preflight URLs.
+      if (server.uploads > 12) expect(server.uploadPreflights, where).toBeLessThan(server.uploads);
+    }
+  }
 }

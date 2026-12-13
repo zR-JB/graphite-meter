@@ -1,7 +1,7 @@
 // Section 2.4: HTTP/3 after an idle gap, and an HTTP/3 upload after a download, signed in, so lanes are preflighted.
 import {
   attempt,
-  budgetTest,
+  checkBudget,
   link,
   measured,
   openApp,
@@ -10,8 +10,6 @@ import {
   type Attempt,
 } from "./harness";
 import { expect, test } from "../webview";
-
-const pages: Attempt[][] = [];
 
 // Chrome reaches these servers' HTTP/3 only by its forced-QUIC flag; its Alt-Svc racing and broken-alternative
 // marking are not covered, since no public test instance is available.
@@ -22,7 +20,6 @@ test(
     try {
       await openApp(page, fleet, runConfig("protocol:http3"));
       const runs: Attempt[] = [];
-      pages.push(runs);
       for (let i = 0; i < 2; i++) {
         await Bun.sleep(20_000);
         runs.push(await attempt(page, fleet));
@@ -35,6 +32,7 @@ test(
         expect(uploads).toBeGreaterThan(0);
         expect(quicTransfers).toBe(downloads + uploads);
       }
+      checkBudget(runs);
     } finally {
       await fleet.close();
     }
@@ -63,7 +61,7 @@ test.chrome(
         }),
       );
       const run = await attempt(page, fleet);
-      pages.push([run]);
+      checkBudget([run]);
       expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
       const { download, upload } = run.record!.result.multiServer.servers[0]!;
       expect(upload!.reportedBytesPerSec).toBeGreaterThanOrEqual(
@@ -75,5 +73,3 @@ test.chrome(
   },
   { timeout: 120_000 },
 );
-
-budgetTest("the HTTP/3 runs", pages);

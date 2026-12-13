@@ -16,7 +16,10 @@ mise run pipeline-test     # ty type check, control-plane, API schema and legal 
 
 `Gate` is the only required status check. A pull request that changes only documentation (`.github/ci-paths.yml`)
 runs the checks job alone. A draft also runs Rust checks if it changes code, and no more; its Gate fails until it is
-marked ready for review, which runs the rest. Every other pull request and every push to main run every job:
+marked ready for review, which runs the rest. Every push to main runs every job.
+Ready client-only changes still run Linux Rust checks, the production server build and both browsers. They skip
+cross-platform builds, native link checks and release staging. Changes confined to browser styles, views and UI
+also skip shaped links. Other code changes run the full suite.
 
 | Job | Runs |
 |---|---|
@@ -30,7 +33,7 @@ marked ready for review, which runs the rest. Every other pull request and every
 | Build client | one runner per TUI platform builds its archive in the pinned builder with the ci profile, as a release request does; the amd64 client runs out of its archive |
 | Run client on Windows arm64 | the Windows arm64 client out of its archive, on GitHub's arm64 Windows runner |
 | Release staging | `assets.py stage`, which joins the two OCI archives into the image, and `assets.py check` on the image, the server archives and the client archives, as a release does |
-| Browser E2E | Chrome in seven jobs and Firefox in six against the E2E server: the suite in four Chrome and three Firefox shards, and the network group, which shapes the runner's loopback, in three shards each, its files dealt longest first by `client/e2e/timings.json`; on the Chrome heavy shard, Chromium's HTTP/3, WebTransport and session close-code check (`rust/interop/browser.py`) |
+| Browser E2E | One job per browser for application tests followed by isolated performance tests. Chrome also checks HTTP/3, WebTransport and session close codes. When selected, a separate runner for each browser shapes loopback for network tests. |
 
 `mise run ci` runs CI's check, secret-scan, target, delayed-download and browser gates locally, but not the image,
 archive, Windows or release-staging jobs; the policy fails if one of its steps has no CI job. A new push to a pull
