@@ -43,11 +43,10 @@ export const runConfig = (
   ...patch,
   transports: { throughputTarget, latencyTarget: "auto", ...patch.transports },
   duration: {
-    warmupMs: 800,
-    latencyMs: 2000,
-    downloadMs: 3000,
-    uploadMs: 3000,
-    bidirectionalMs: 3000,
+    warmupMs: 500,
+    latencyMs: 1000,
+    downloadMs: 1500,
+    uploadMs: 2000,
     ...patch.duration,
   },
 });
@@ -166,8 +165,7 @@ export async function shapedFleet(
       tc(`qdisc change ${netem(4 + 2 * index, to.down)}`);
       tc(`qdisc change ${netem(5 + 2 * index, to.up)}`);
     },
-    /** Drops UDP to and from `server`, or all UDP when null, for `ms`. */
-    async udpOutage(server: Server | null, ms: number) {
+    async withoutUdp<T>(server: Server | null, action: () => Promise<T>) {
       const match = `protocol ip prio 2 u32 match ip protocol 17 0xff match ip`;
       if (server) {
         tc(`filter add dev lo parent ffff: ${match} dst ${address(server)}/32 action drop`);
@@ -177,7 +175,7 @@ export async function shapedFleet(
           "filter add dev lo parent ffff: protocol ip prio 2 u32 match ip protocol 17 0xff action drop",
         );
       try {
-        await Bun.sleep(ms);
+        return await action();
       } finally {
         tc("filter del dev lo parent ffff: prio 2");
       }

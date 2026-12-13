@@ -37,8 +37,11 @@ Install the pinned Chrome for Testing (`BUN_CHROME_PATH`), or Firefox (`GM_E2E_B
 `mise run e2e [server] [group]`. Groups are `all` (default), `browser` and `network`.
 
 - `browser` uses a local catalog, three public peers and one protected peer. Application tests run in
-  parallel, then timing tests in isolation.
-- `network` shapes loopback serially in a private namespace. Install `unshare`, `ip`, `ethtool` and `tc`.
+  parallel. Isolated checks cover visible stage progress and layout shifts. Use `mise run bench-ui`
+  for frame budgets on a quiet machine.
+- `network` shapes loopback serially in a private namespace. It repeats Automatic across four RTTs,
+  checks forced HTTP/1.1, HTTP/2, HTTP/3 and WebTransport, and tests signed-in runs after idle gaps.
+  Install `unshare`, `ip`, `ethtool` and `tc`.
 - Inspect failures under `client/test-results/webview` and `client/test-results/servers`.
   `GM_WEBVIEW_DEBUG=1` forwards Chrome stderr.
 

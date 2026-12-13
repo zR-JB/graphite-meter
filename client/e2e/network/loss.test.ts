@@ -7,13 +7,12 @@ for (const stage of ["download", "upload"] as const)
     `T5: losing a server mid-${stage} leaves the remaining servers measuring`,
     async (page) => {
       await using fleet = await shapedFleet(Array(4).fill(link(20, 100)));
-      const duration = { warmupMs: 500, latencyMs: 1000 };
       const plan =
         stage === "download"
-          ? runConfig("auto", { duration: { ...duration, downloadMs: 4000, uploadMs: 2000 } })
+          ? runConfig("auto", { duration: { downloadMs: 4000 } })
           : runConfig("protocol:http1", {
               transports: { latencyTarget: "transport:webtransport" },
-              duration: { ...duration, uploadMs: 8000 },
+              duration: { uploadMs: 8000 },
             });
       await openApp(page, fleet, plan);
       const running = await start(page, fleet);

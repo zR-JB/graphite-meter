@@ -95,9 +95,10 @@ test(
     const fleet = await shapedFleet(links);
     let startupOutage: Promise<void> | undefined;
     try {
-      const outage = async () => {
-        await fleet.udpOutage(outageServer ? fleet.servers[outageServer - 1]! : null, outageMs);
-      };
+      const outage = () =>
+        fleet.withoutUdp(outageServer ? fleet.servers[outageServer - 1]! : null, () =>
+          Bun.sleep(outageMs),
+        );
       if (shared) {
         const tc = (...args: string[]) => {
           const result = Bun.spawnSync(["tc", ...args], { stderr: "pipe" });
