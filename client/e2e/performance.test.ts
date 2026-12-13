@@ -245,15 +245,18 @@ test("the measurement workspace's painters rest while History covers it mid-run 
 test("panels build as the pointer reaches their key and retain their state after closing", async (page) => {
   await open(page, home.http);
   await expect(page.locator("#console")).toHaveCount(1);
-  const duration = page.locator('input[aria-label="Download stage time"]');
-  await expect(duration).toHaveCount(0);
+  const presets = page.locator('[aria-label="Duration preset"]');
+  await expect(presets).toHaveCount(0);
   await expect(page.locator(".infra")).toHaveCount(0);
   await page.getByRole("button", { name: "Settings", exact: true }).hover();
-  await expect(duration).toHaveCount(1);
-  expect(await duration.all((els) => els.some((el) => el.checkVisibility()))).toBe(false);
+  await expect(presets).toHaveCount(1);
+  expect(await presets.all((els) => els.some((el) => el.checkVisibility()))).toBe(false);
   await page.getByRole("button", { name: "Details", exact: true }).hover();
   await expect(page.locator(".infra")).toHaveCount(1);
-  await openSettings(page);
+  const settings = await openSettings(page);
+  const duration = page.locator('.settings input[aria-label="Download stage time"]');
+  await expect(duration).toHaveCount(0);
+  await settings.getByRole("button", { name: "Custom", exact: true }).click();
   await duration.fill("2");
   await closeSettings(page);
   await expect(duration).toHaveCount(1);
