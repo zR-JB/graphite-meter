@@ -285,7 +285,7 @@ export class Locator {
         await document.fonts.ready;
         el.scrollIntoView({ block: "center", inline: "center" });
         const before = el.getBoundingClientRect();
-        await new Promise((done) => requestAnimationFrame(done));
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
         const box = el.getBoundingClientRect();
         const x = box.x + box.width / 2;
         const y = box.y + box.height / 2;
@@ -304,11 +304,13 @@ export class Locator {
     await this.page.click(point.x, point.y);
   }
   async hover() {
-    const box = await this.evaluate(async (el) => {
+    const point = await this.evaluate(async (el: Element) => {
       await document.fonts.ready;
-      return el.getBoundingClientRect().toJSON();
+      const box = el.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     });
-    await this.page.hover(box.x + box.width / 2, box.y + box.height / 2);
+    await this.page.hover(point.x, point.y);
+    return point;
   }
   fill(value: string) {
     return this.evaluate((el, text) => {
@@ -414,6 +416,10 @@ export class Page {
   async addInitScript(fn: (arg: any) => unknown, arg?: unknown) {
     const driver = await this.init();
     await driver.addInitScript(`(${fn})(${encode(arg)})`);
+  }
+  async activate() {
+    const driver = await this.init();
+    await within("activating the tab", driver.activate(), 10_000);
   }
   async goto(url: string) {
     const driver = await this.init();

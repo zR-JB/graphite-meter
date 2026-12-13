@@ -32,6 +32,7 @@ test(
     try {
       await openApp(page, fleet, wt);
       other = await secondTab(fleet);
+      await page.activate();
       for (const gap of [5, 16]) {
         await Bun.sleep(gap * 1000);
         expect(measured(await attempt(page, fleet))).toEqual({ outcome: "complete", failures: [] });
@@ -52,6 +53,7 @@ test.chrome(
     try {
       await openApp(page, fleet, wt);
       other = await secondTab(fleet);
+      await page.activate();
       const run = await start(page, fleet);
       await reached(page, "download");
       await runButton(other, /^(Start test|Run again)$/).click();

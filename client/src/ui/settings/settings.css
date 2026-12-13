@@ -67,35 +67,22 @@
         font: var(--w-normal) var(--type-sm) / 1 var(--font-sans);
       }
     }
-    /* A narrow sheet stacks every stepper row and the units rows alike, so no row wraps where its neighbor does not. */
-    @container settings (max-width: 320px) {
-      & .stage-row:has(.stepper) {
-        flex-flow: column nowrap;
-        align-items: flex-start;
-        gap: var(--space-2);
-        padding-block: var(--space-3);
-      }
-      & .units {
-        row-gap: var(--space-2);
-        padding-block: var(--space-3);
-        & > :first-child {
-          flex-basis: 100%;
-        }
-      }
-    }
     & .reset {
       justify-self: start;
     }
 
-    & .servers {
+    & :is(.servers, .picker) {
       display: grid;
-      gap: 6px;
+      gap: var(--space-1);
+      min-width: 0;
     }
     & .list-label {
       display: flex;
-      align-items: baseline;
+      align-items: center;
       justify-content: space-between;
       gap: var(--space-3);
+      min-height: var(--control-h);
+      font: var(--role-control);
     }
     & :is(.list-label, .server-feedback) small,
     & .server-status {
@@ -103,8 +90,8 @@
       font: var(--role-caption);
     }
     & .servers .choices > label {
-      grid-template-columns: var(--check) minmax(0, 1fr) auto 7ch;
-      &:not(.checked):has(input:disabled) {
+      grid-template-columns: var(--check) minmax(0, 1fr) auto minmax(7ch, max-content);
+      &:has(> :disabled:not(:checked)) {
         opacity: 0.5;
       }
     }
@@ -125,8 +112,7 @@
       grid-column: 4;
       justify-self: end;
       color: var(--text-muted);
-      font: var(--w-normal) var(--type-sm) / 1.3 var(--font-sans);
-      font-variant-numeric: tabular-nums;
+      font: var(--role-figure-sm);
       white-space: nowrap;
       & .unit {
         margin-inline-start: 2px;
@@ -137,26 +123,28 @@
       display: grid;
       justify-items: start;
       gap: var(--space-1);
-      padding-inline: var(--row-inset);
-      font: var(--role-caption);
+      padding: var(--space-2) var(--row-inset);
+      font: var(--role-label);
+      overflow-wrap: anywhere;
       text-wrap: pretty;
       & p {
         color: var(--text-muted);
-        overflow-wrap: anywhere;
       }
     }
     & .server-feedback {
       grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
       column-gap: var(--space-3);
       & > * {
         grid-column: 1 / -1;
       }
       & > div {
         display: flex;
+        grid-column: 1;
         flex-wrap: wrap;
         align-items: baseline;
-        gap: 6px;
-        grid-column: 1;
+        gap: 2px var(--space-2);
+        font: var(--role-title);
       }
     }
     & .feedback-message {
@@ -168,7 +156,6 @@
       & + .btn {
         grid-column: 2;
         grid-row: 1 / span 2;
-        align-self: center;
       }
     }
     & .approval-code strong {
@@ -178,23 +165,27 @@
       letter-spacing: var(--track-wide);
     }
 
-    & .picker {
-      display: grid;
-      gap: 6px;
-      min-width: 0;
-      margin-top: var(--space-3);
+    & .picker .choices {
+      border-bottom: 0;
+    }
+    & .fold {
+      margin-inline-end: calc(-1 * (var(--space-3) + var(--hit-pad)));
+      & svg {
+        rotate: 90deg;
+      }
+      &[aria-expanded="true"] svg {
+        rotate: -90deg;
+      }
     }
     /* A narrow sheet wraps a choice's name and note rather than cutting them. */
     & .choice-label {
       min-width: 0;
       overflow-wrap: anywhere;
-      & small {
-        overflow-wrap: anywhere;
-      }
     }
-    & .unavailable {
+    & .picker label:has(> :disabled) {
+      color: var(--text-soft);
       cursor: not-allowed;
-      & > * {
+      & .check {
         opacity: 0.5;
       }
     }
@@ -202,21 +193,30 @@
     & .validation {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: var(--space-2);
       min-height: var(--control-h);
       padding-inline: var(--row-inset);
       font: var(--role-caption);
       & p {
-        flex: 1;
-        min-width: 0;
+        display: grid;
+        grid-template-columns: var(--check) minmax(0, 1fr);
+        gap: var(--space-3);
+        flex: 1 1 10rem;
         color: var(--text-soft);
+        overflow-wrap: anywhere;
+      }
+      &:has(.btn + .btn) p {
+        flex-basis: 100%;
       }
       & strong {
+        margin-inline-end: var(--space-1);
         color: var(--text);
         font-weight: var(--w-strong);
       }
       & .status-dot {
-        margin-inline-end: 4px;
+        justify-self: center;
+        margin-top: 0.5em;
       }
     }
 
@@ -225,23 +225,22 @@
       --control-h: 28px;
       --field-min: 5.5rem;
       display: inline-grid;
-      grid-template-columns: auto minmax(var(--field-min), max-content) auto;
+      grid-template-columns: var(--control-h) minmax(var(--field-min), 1fr) var(--control-h);
       align-items: center;
       padding: 2px;
       border-radius: var(--r-chrome);
-      background: var(--track);
+      background: var(--surface-inset);
       box-shadow: var(--elev-recess);
       @media (pointer: coarse) {
-        --control-h: 40px;
+        --control-h: var(--hit);
       }
       &.count {
-        --field-min: 3ch;
+        --field-min: max(var(--control-h), 3ch + var(--space-3));
       }
       /* The stepper grows as a whole for touch, so its keys add no hit border. */
       & .btn {
         --hit-pad: 0px;
-        width: var(--control-h);
-        border-radius: calc(var(--r-chrome) - 2px);
+        border-radius: var(--r-row);
         font: var(--w-normal) var(--type-lg) / 1 var(--font-sans);
         touch-action: manipulation;
         user-select: none;
@@ -265,7 +264,7 @@
         min-width: 100%;
         height: var(--control-h);
         padding: 0 var(--space-1);
-        border-radius: calc(var(--r-chrome) - 2px);
+        border-radius: var(--r-row);
         caret-color: var(--text);
         text-align: center;
         &:not(:focus-visible) {
@@ -279,6 +278,9 @@
       }
       &:has(input:focus-visible) .stepper-shown {
         visibility: hidden;
+      }
+      &:has(input[aria-invalid="true"]) .stepper-shown {
+        color: var(--warn);
       }
       &:has(input:disabled) .stepper-shown {
         opacity: 0.5;
@@ -303,35 +305,58 @@
     }
     /* The hues are data, so forced colors keep them. */
     & .strip-bar {
-      height: 6px;
+      height: var(--space-1);
       margin-bottom: 6px;
-      border-radius: var(--r-full);
+      border-radius: 1px;
       background: linear-gradient(
         90deg,
         var(--phase-warmup) var(--lead),
         transparent var(--lead) calc(var(--lead) + var(--gap)),
-        var(--tone) calc(var(--lead) + var(--gap)),
-        color-mix(in oklab, var(--tone) 65%, var(--surface-1)) 100%
+        var(--tone) calc(var(--lead) + var(--gap))
       );
       forced-color-adjust: none;
     }
-    & :is(.strip-time, .strip-name) {
-      padding-inline-end: var(--space-2);
-      white-space: nowrap;
-    }
     & .strip-time {
+      padding-inline-end: var(--space-2);
       font: 500 var(--type-md) / 16px var(--font-mono);
       font-variant-numeric: tabular-nums;
+      & .roll-unit {
+        font-family: var(--font-sans);
+      }
     }
     & .strip-name {
+      padding-inline-end: var(--space-2);
       color: var(--text-soft);
-      font: var(--w-normal) var(--type-sm) / 16px var(--font-sans);
+      font: var(--role-label);
+      white-space: nowrap;
     }
-  }
-  /* A stage that joins grows from its words' width instead of popping in at its share. */
-  @starting-style {
-    .settings .strip-segment {
-      flex-grow: 0;
+
+    /* A narrow sheet stacks every stepper row and the units rows alike, so no row wraps where its neighbor does not. */
+    @container settings (max-width: 336px) {
+      & .stage-row:has(.stepper) {
+        flex-flow: column nowrap;
+        align-items: stretch;
+        gap: var(--space-2);
+        padding-block: var(--space-3);
+      }
+      & .units {
+        row-gap: var(--space-2);
+        padding-block: var(--space-3);
+        & > :first-child {
+          flex-basis: 100%;
+        }
+        & > :is(.stepper, .segmented) {
+          flex: 1;
+        }
+      }
+      & .strip-time {
+        font: var(--role-figure-sm);
+      }
+      & .server-feedback {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+      }
     }
   }
 }

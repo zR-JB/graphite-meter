@@ -204,7 +204,7 @@ test("a sign-out that would leave a result unsaved asks first, and signs out aft
   }
 });
 
-test("a session read that failed at boot is tried again when the network returns", async (page) => {
+test("the session recovers online without moving Settings under the pointer", async (page) => {
   await page.addInitScript(() => {
     const state = { unreachable: true, refused: 0 };
     Object.assign(window, { state });
@@ -231,11 +231,15 @@ test("a session read that failed at boot is tried again when the network returns
     await expect.poll(() => page.evaluate(() => (window as any).state.refused)).toBeGreaterThan(0);
     const signOut = page.getByRole("button", { name: "Sign out Local operator", exact: true });
     await expect(signOut).toHaveCount(0);
+    const settings = page.getByRole("button", { name: "Settings", exact: true });
+    const { x, y } = await settings.hover();
     await page.evaluate(() => {
       (window as any).state.unreachable = false;
       window.dispatchEvent(new Event("online"));
     });
     await expect(signOut).toBeVisible();
+    await page.click(x, y);
+    await expect(settings).toHaveAttribute("aria-expanded", "true");
   } finally {
     vault.kill("SIGKILL");
   }

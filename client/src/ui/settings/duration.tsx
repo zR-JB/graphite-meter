@@ -5,9 +5,10 @@ import type { Stage } from "../../engine/run/schedule";
 import type { TestConfig } from "../../engine/types";
 import { For, Show } from "../../lib/dom";
 import { computed, effect, type Signal } from "../../lib/signal";
-import { fmtDuration, fmtStageTime, parseDuration } from "../../view/format";
-import { PHASE, STAGE, TIP } from "../../view/words";
+import { compactTime, fmtDuration, fmtStageTime, parseDuration } from "../../view/format";
+import { PHASE, STAGE, stageControls, TIP } from "../../view/words";
 import { announceChanges } from "../kit/announce";
+import { Icon } from "../kit/icon";
 import { Roll } from "../kit/roll";
 import { Switch } from "../kit/switch";
 import { tip } from "../kit/tip";
@@ -20,9 +21,6 @@ import { Unfold } from "./unfold";
 type DurationKey = keyof TestConfig["duration"];
 const WARMUP_STEP_MS = 100;
 const CUSTOM_STAGES = ["latency", "download", "upload"] as const;
-// Latency, Download and Upload always show; Bidirectional with its switch.
-const STRIP: readonly Stage[] = CUSTOM_STAGES;
-const STRIP_BIDIRECTIONAL: readonly Stage[] = [...CUSTOM_STAGES, "bidirectional"];
 const NAME = { short: "Short", medium: "Medium", long: "Long", custom: "Custom" } as const;
 
 export function DurationGroup(props: { app: App; edits: Edits; custom: Signal<boolean> }) {
@@ -48,7 +46,7 @@ export function DurationGroup(props: { app: App; edits: Edits; custom: Signal<bo
   const presetTip = (preset: Preset | "custom") => {
     if (preset === "custom") return `${NAME.custom}\nSet each stage's time`;
     const times = DURATION_PRESETS[preset];
-    const stages = config().stages.bidirectional ? STRIP_BIDIRECTIONAL : STRIP;
+    const stages = stageControls(config().stages.bidirectional);
     const parts = [`${PHASE.warmup} ${fmtStageTime(times.warmupMs)}`];
     for (const stage of stages)
       parts.push(`${STAGE[stage].label} ${fmtStageTime(times[`${stage}Ms`])}`);
@@ -75,6 +73,7 @@ export function DurationGroup(props: { app: App; edits: Edits; custom: Signal<bo
   const stageRow = (stage: Stage) => (
     <div class="stage-row">
       <span class="stage-name" data-tone={stage}>
+        <Icon tone name={STAGE[stage].icon} />
         {STAGE[stage].label}
       </span>
       {stepper(`${stage}Ms`, `${STAGE[stage].label} stage time`)}
@@ -82,7 +81,7 @@ export function DurationGroup(props: { app: App; edits: Edits; custom: Signal<bo
   );
   const warmup = ms("warmupMs");
   announceChanges(props.app.limitError);
-  const strip = computed(() => (config().stages.bidirectional ? STRIP_BIDIRECTIONAL : STRIP));
+  const strip = computed(() => stageControls(config().stages.bidirectional));
 
   return (
     <section class="group">
@@ -124,7 +123,7 @@ export function DurationGroup(props: { app: App; edits: Edits; custom: Signal<bo
                   <div class="strip-segment" role="listitem" data-tone={stage.peek()} ref={lead}>
                     <span class="strip-bar" aria-hidden="true" />
                     <span class="strip-time">
-                      <Roll text={() => fmtStageTime(time())} rank={time} />
+                      <Roll text={() => compactTime(fmtStageTime(time()))} rank={time} />
                     </span>
                     <span class="strip-name">{STAGE[stage.peek()].short}</span>
                   </div>
@@ -143,6 +142,7 @@ export function DurationGroup(props: { app: App; edits: Edits; custom: Signal<bo
         </Unfold>
         <div class="stage-row">
           <span class="stage-name" data-tone="warmup" ref={tip(() => TIP.warmup)}>
+            <Icon tone name="warmup" />
             {PHASE.warmup}
           </span>
           <Show
@@ -154,7 +154,7 @@ export function DurationGroup(props: { app: App; edits: Edits; custom: Signal<bo
         </div>
         <Switch
           label="Bidirectional stage"
-          tip={() => TIP.bidirectionalStage}
+          tip={() => (app.run.onlyStage("bidirectional") ? TIP.lastStage : TIP.bidirectionalStage)}
           checked={() => config().stages.bidirectional}
           disabled={() => !app.run.canToggle("bidirectional")}
           onToggle={(on) =>

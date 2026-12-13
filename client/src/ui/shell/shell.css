@@ -18,7 +18,6 @@
     color: var(--text);
   }
 
-  /* The last icon's own padding completes the right inset, so the bar's ink sits on the gutter at both ends. */
   .topbar {
     grid-area: topbar;
     display: flex;
@@ -32,34 +31,42 @@
       flex-shrink: 0;
     }
   }
-  .topbar-spacer {
-    flex: 1;
-    min-width: 0;
+  @container topbar (min-width: 860px) {
+    .named-key {
+      width: auto;
+      padding-inline: var(--space-3);
+      &::after {
+        content: attr(aria-label);
+        position: relative;
+        top: 0.06em;
+      }
+    }
+  }
+  .settings-key {
+    margin-inline-end: auto;
+  }
+  .account-slot {
+    display: contents;
+  }
+  :root[data-bottom-sheet] .settings-key {
+    margin-inline: auto 0;
+  }
+  :root[data-bottom-sheet] .account-slot {
+    display: flex;
+    width: var(--hit);
   }
   .brand-btn {
-    gap: 7px;
-    margin-inline: -6px 2px;
-    padding: 0 6px;
+    gap: var(--space-2);
+    margin-inline-start: -2px;
+    padding: 0;
+    & .brand-glyph {
+      flex: none;
+      width: 20px;
+      height: 20px;
+    }
     color: var(--text);
     font: var(--w-strong) var(--type-md) / 1.4 var(--font-sans);
     letter-spacing: var(--track-tight);
-  }
-  /* Hexagon in the latency hue, needle in the text color (favicon.svg). */
-  .brand-glyph {
-    width: 20px;
-    height: 20px;
-    flex: none;
-  }
-  .brand-hex {
-    fill: none;
-    stroke: var(--phase-latency);
-    stroke-width: 2;
-    stroke-linejoin: round;
-  }
-  .brand-needle {
-    stroke: currentColor;
-    stroke-width: 2.2;
-    stroke-linecap: round;
   }
   /* A new theme's glyph turns into place on the spring. */
   .theme-glyph {
@@ -95,7 +102,6 @@
       font-weight: var(--w-strong);
     }
   }
-  /* A row of N 44 px keys needs 48 N + 46 px: History and Details fold into More where that fits, Theme too where it does not. */
   .topbar-more,
   .topbar [data-more] {
     display: none;
@@ -137,7 +143,7 @@
       }
     }
   }
-  @container topbar (max-width: 285px) {
+  @container topbar (max-width: 259px) {
     .topbar {
       & :is(.direct-history, .direct-details, .direct-theme) {
         display: none;
@@ -164,7 +170,8 @@
     flex-direction: column;
     gap: var(--space-3);
     min-width: 0;
-    padding: var(--space-4) var(--gutter) var(--space-5);
+    padding: var(--space-4) var(--gutter);
+    background: var(--workspace);
     /* A panel gliding to its place may pass the edge; it never scrolls the stage sideways. */
     overflow: clip auto;
     overscroll-behavior: contain;
@@ -180,41 +187,7 @@
       align-self: center;
     }
   }
-  /* While a run is under way the console is lit from above in the running stage's hue, repainted only while the hue moves. */
   .measurement-stage {
-    isolation: isolate;
-    &::before {
-      content: "";
-      position: absolute;
-      z-index: -1;
-      inset: 0 0 auto;
-      height: 70%;
-      background: radial-gradient(
-        70% 80% at 30% 0%,
-        color-mix(in oklab, var(--ambient) 11%, transparent),
-        transparent 75%
-      );
-      opacity: 0;
-      transition:
-        opacity var(--dur-stage) var(--ease-out-head),
-        --ambient var(--dur-stage) var(--ease-out-head);
-      pointer-events: none;
-    }
-    &[data-stage]::before {
-      opacity: 1;
-    }
-    &[data-stage="latency"] {
-      --ambient: var(--phase-latency);
-    }
-    &[data-stage="download"] {
-      --ambient: var(--phase-download);
-    }
-    &[data-stage="upload"] {
-      --ambient: var(--phase-upload);
-    }
-    &[data-stage="bidirectional"] {
-      --ambient: var(--phase-bidirectional);
-    }
     /* Under History the console keeps its layout and skips rendering; skipped content advances no transition, so none starts there. */
     &.away {
       content-visibility: hidden;
@@ -223,7 +196,7 @@
         transition: none !important;
       }
     }
-    @media (max-height: 800px) {
+    @media (max-height: 840px) {
       padding-block: var(--space-3);
     }
   }
@@ -231,7 +204,6 @@
     z-index: 1;
     padding: 0;
     overflow: hidden;
-    background: var(--canvas);
   }
   /* A failed start leaves the previous run on screen, dimmed; filter, as these fade by inline opacity. */
   .measurement-stage :is(.gauge-face, .results),
@@ -269,23 +241,13 @@
     gap: var(--space-4);
     color: var(--text-soft);
     font: var(--w-normal) var(--type-xs) var(--font-sans);
-    & > span {
+    & span {
       display: inline-flex;
       align-items: center;
       gap: var(--space-1);
     }
-    & > [aria-hidden="true"] {
-      visibility: hidden;
-    }
-    /* Every run word shares one cell, so a change never moves the strip. */
-    & .run-word {
-      display: inline-grid;
-      & > * {
-        grid-area: 1 / 1;
-      }
-      & > [aria-hidden="true"] {
-        visibility: hidden;
-      }
+    & [aria-hidden="true"] {
+      display: none;
     }
   }
   @container status (max-width: 1100px) {
@@ -294,13 +256,15 @@
     }
   }
 
-  /* A phone's chips, key and cards already say what the strip would. */
   @media (max-width: 520px), (max-height: 520px) and (pointer: coarse) {
-    #console {
+    #console:not(:has(.run-button.running)) {
       grid-template-rows: var(--topbar-h) minmax(0, 1fr) env(safe-area-inset-bottom, 0px);
+      & footer.status {
+        display: none;
+      }
     }
-    footer.status {
-      display: none;
+    footer.status .remaining {
+      margin-left: auto;
     }
   }
   @media (max-width: 1023px) {
@@ -308,34 +272,45 @@
       padding: var(--space-3) var(--gutter) var(--space-4);
     }
   }
-  @media (max-width: 759px) {
-    /* 44 px targets put their 16 px icons on the page's 16 px gutter. */
+  @media (max-width: 759px), (pointer: coarse) {
     .topbar {
-      gap: var(--space-1);
-      padding-inline: calc(var(--gutter) - (var(--hit) - var(--icon)) / 2);
+      gap: 0;
+      padding-inline: calc(var(--gutter) - 6px);
+      & .btn {
+        --hit-pad: 6px;
+      }
       & .key {
         width: var(--hit);
       }
       & .more-menu {
-        margin-inline-end: calc((var(--hit) - var(--icon)) / 2);
+        margin-inline-end: 0;
       }
     }
-    .brand-label,
     .live-copy {
       display: none;
+    }
+    @container topbar (max-width: 347px) {
+      .brand-label {
+        display: none;
+      }
+    }
+    @container topbar (max-width: 470px) {
+      .topbar:has(.return-live, .account-slot) .brand-label {
+        display: none;
+      }
     }
     .brand-btn {
       justify-content: center;
       min-width: var(--hit);
       min-height: var(--hit);
-      margin: 0;
+      margin: 0 0 0 -2px;
       padding: 0;
     }
     .return-live {
       padding: 0;
     }
     .connectivity {
-      width: var(--hit);
+      width: var(--space-5);
     }
   }
 
@@ -434,21 +409,17 @@
       display: flex;
     }
   }
-  /* Short viewports (and 400 % zoom) give the flyout the full height; the whole sheet scrolls. */
+  /* At high zoom even the heading can exceed the viewport. */
   @media (max-height: 480px) {
     :root[data-layout="flyout"] .side-sheet {
       top: var(--space-2);
       bottom: var(--space-2);
-      overflow-y: auto;
-      & .sheet-head {
-        position: sticky;
-        z-index: 1;
-        top: 0;
-        background: var(--sheet);
-      }
-      & .panel-body {
-        flex: none;
-        overflow: visible;
+      @media (max-height: 240px) {
+        overflow-y: auto;
+        & .panel-body {
+          flex: none;
+          overflow: visible;
+        }
       }
     }
   }

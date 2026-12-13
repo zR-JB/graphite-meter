@@ -9,7 +9,15 @@ import { For, Show } from "../../lib/dom";
 import { reducedMotion } from "../../lib/motion";
 import { computed, effect, onCleanup, signal, untrack } from "../../lib/signal";
 import { fmtLatency, MISSING } from "../../view/format";
-import { PATH, PATH_TIP, READINESS, TIP, TRANSPORT, type Word } from "../../view/words";
+import {
+  CHECK_ROUND_TRIP,
+  PATH,
+  PATH_TIP,
+  READINESS,
+  TIP,
+  TRANSPORT,
+  type Word,
+} from "../../view/words";
 import { announce } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { tipGroup } from "../kit/rove";
@@ -369,7 +377,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
           <Show when={latencyNeeded}>
             {() =>
               fact(
-                "Round trip when checked",
+                CHECK_ROUND_TRIP,
                 () => {
                   const rttMs = facts().latency?.rttMs;
                   return rttMs == null ? unknown() : fmtLatency(rttMs);

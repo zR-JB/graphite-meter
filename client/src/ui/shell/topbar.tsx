@@ -3,7 +3,7 @@ import { Show } from "../../lib/dom";
 import { computed, onCleanup } from "../../lib/signal";
 import { PHASE, STAGE, THEME } from "../../view/words";
 import { AccountControl } from "../account/account";
-import { Icon } from "../kit/icon";
+import { BrandGlyph, Icon } from "../kit/icon";
 import { MoreMenu } from "../kit/menu";
 import { keyHint, tip } from "../kit/tip";
 import type { Shell } from "./api";
@@ -64,15 +64,12 @@ export function TopBar(props: {
         ref={tip(() => (measuring() ? "Start over" : "Return to measurement"))}
         onclick={() => shell.startOver()}
       >
-        <svg class="brand-glyph" viewBox="0 0 24 24" aria-hidden="true">
-          <path class="brand-hex" d="M12 2.6 3.9 7.3v9.4l8.1 4.7 8.1-4.7V7.3Z" />
-          <path class="brand-needle" d="M12 12 18.6 8.2" />
-          <circle cx="12" cy="12" r="2.1" fill="currentColor" />
-        </svg>
+        <BrandGlyph />
         <span class="brand-label">Graphite{" "}Meter</span>
       </button>
+      <div class="connectivity">{props.connectivity}</div>
       <button
-        class="btn btn-icon key"
+        class="btn btn-icon key named-key settings-key"
         type="button"
         aria-label="Settings"
         aria-expanded={() => String(shell.shown("settings"))}
@@ -84,8 +81,6 @@ export function TopBar(props: {
       >
         <Icon name="settings" />
       </button>
-      <div class="connectivity">{props.connectivity}</div>
-      <div class="topbar-spacer" />
       <Show when={live}>
         {(chip) => (
           <button
@@ -104,11 +99,15 @@ export function TopBar(props: {
           </button>
         )}
       </Show>
-      {app.page.auth && <AccountControl app={app} />}
+      {app.page.auth && (
+        <div class="account-slot">
+          <AccountControl app={app} />
+        </div>
+      )}
       <Show when={app.saving}>
         {() => (
           <button
-            class="btn btn-icon key direct-history"
+            class="btn btn-icon key named-key direct-history"
             type="button"
             aria-label="History"
             aria-pressed={() => String(ctl.historyOpen())}
@@ -120,7 +119,7 @@ export function TopBar(props: {
         )}
       </Show>
       <button
-        class="btn btn-icon key direct-details"
+        class="btn btn-icon key named-key direct-details"
         type="button"
         aria-label="Details"
         aria-expanded={() => String(shell.shown("details"))}

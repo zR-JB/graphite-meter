@@ -99,10 +99,13 @@ Durations take units such as `800ms`, `4s` or `1m30s`. Boolean flags accept `tru
 
 ## Console
 
-The console shows the dial, the latency lanes, the run key over a chip per stage, and a card per stage. s opens
-the settings beside it. The settings list the server and its test servers, connection paths, stages and then
-advanced settings, and the foot of the settings explains the focused row. d opens Details with servers, paths,
-rates and failures. ? lists every key.
+Press **Enter** or click **Start test** below the time estimate. At 80 columns and wider, the console also
+shows connection details when space allows. During a test, the switches show progress and the dial follows
+the active stage. Afterward, use ← and → to cycle through the transfer results.
+
+Press **s** for Settings. Select **Bidirectional** under **Stages** to measure both directions at once.
+Turning it off removes the fourth switch from the console. Press **d** for Details, including paths, rates
+and failures, or **?** for the available keys.
 
 Every selected test server is probed for latency. The console shows the first selected server's latency, or a
 surviving server's once the first one leaves the test. l switches the server shown. A test server that fails its
@@ -112,7 +115,9 @@ check leaves the test, and the test continues and ends Partial.
 | -------------------------- | ------------- | ------------------------------------------------------------------ |
 | enter, space, r            | console       | Start a test, or run again.                                        |
 | esc, space, r              | console, test | Stop the test; esc first closes Settings, Details or Keys.         |
-| 1, 2, 3, 4                 | console       | Switch latency, download, upload or bidirectional on or off.       |
+| 1, 2, 3                    | console       | Toggle latency, download or upload.                                |
+| 4                          | console       | Turn off bidirectional when shown. Enable it again in Settings.     |
+| ← →                        | console       | Cycle through the transfer results on the dial.                    |
 | s, d, ?                    | console       | Settings, Details, Keys; esc or the same key closes them.          |
 | l                          | console       | With several test servers, the server whose latency is shown.      |
 | v                          | console       | Check the server again.                                            |
@@ -127,7 +132,7 @@ check leaves the test, and the test continues and ends Partial.
 | q                          | anywhere      | Quit; a running test stops first. While editing, q is typed.       |
 | ctrl+c                     | anywhere      | Stop the test and quit; a second ctrl+c quits at once.             |
 
-The mouse works too. A click presses the run key, a stage's chip, a key in the bottom bar or a row, and the wheel
+The mouse works too. A click presses the run key, a stage switch, a key in the bottom bar or a row, and the wheel
 scrolls a sheet or moves the focus in the settings. Hold Shift to select text. When the console exits after a test,
 it prints the report to stdout.
 

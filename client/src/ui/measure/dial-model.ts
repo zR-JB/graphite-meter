@@ -9,14 +9,12 @@ import { DIAL } from "./copy";
 export const SWEEP_DEG = 270;
 export const ARC_START = 0.75 * Math.PI;
 export const ARC_SWEEP = (SWEEP_DEG * Math.PI) / 180;
-const TICKS = 8;
+const TICKS = 24;
 export const DIAL_LABELS = [0, 0.25, 0.5, 0.75, 1] as const;
 const LABEL_CLEARANCE = 8;
-const NOTE_GAP = 8;
 /** The share of the labeled ring's height its centering moves it down. */
 const DROP = (1 - Math.SQRT1_2) / 2;
-/** Tick ends over the radius: half an arc of 0.13 r, a 3 px gap, then 0.08 r of tick. */
-const TICK_REACH = 1.145;
+const TICK_REACH = 1.1;
 const EPSILON = 1e-6;
 
 type Anchor = "start" | "center" | "end";
@@ -32,15 +30,10 @@ export interface DialLayout {
   arcWidth: number;
   /** A head is flat in its hue and a little wider than its arc. */
   headRadius: number;
-  /** The whole ring, which the track and every result arc stroke. */
   track: string;
   ticks: string;
   majorTicks: string;
   labels: (Point & { anchorX: Anchor; anchorY: Anchor })[];
-  /** Where a note hung under the ring starts: just under the tick ends. */
-  noteTop: number;
-  /** How wide a hung note may be and stay between the lowest tick labels. */
-  noteWidth: number;
   /** The face's shorter side, or the ring's span when the ring is the smaller: every type size reads it. */
   faceMin: number;
 }
@@ -49,8 +42,8 @@ const round = (value: number) => Math.round(value * 100) / 100;
 const anchor = (direction: number): Anchor =>
   direction < -EPSILON ? "end" : direction > EPSILON ? "start" : "center";
 
-/** One geometry for the SVG and the DOM labels, in CSS pixels of the face; `note` is a band hung under the ring. */
-export function dialLayout(faceWidth: number, faceHeight: number, note = 0): DialLayout {
+/** One geometry for the SVG and the DOM labels, in CSS pixels of the face. */
+export function dialLayout(faceWidth: number, faceHeight: number): DialLayout {
   const width = Math.max(1, faceWidth);
   const height = Math.max(1, faceHeight);
   const radius = Math.max(
@@ -60,14 +53,9 @@ export function dialLayout(faceWidth: number, faceHeight: number, note = 0): Dia
       // Leave room beyond the tick for multi-digit labels at the sides of the ring.
       (width / 2 - 50) / TICK_REACH,
       ((height - 42) / (1 + Math.SQRT1_2) - 11) / TICK_REACH,
-      // The labeled ring stays centered and its note still fits under the tick ends.
-      note
-        ? ((height / 2 - DROP * LABEL_CLEARANCE - NOTE_GAP - note) / (DROP + Math.SQRT1_2) - 3) /
-            TICK_REACH
-        : Number.POSITIVE_INFINITY,
     ),
   );
-  const arcWidth = Math.max(6, radius * 0.13);
+  const arcWidth = Math.max(3, radius * 0.04);
   const tickInner = radius + arcWidth / 2 + 3;
   const tickOuter = tickInner + radius * 0.08;
   // The ring with its labels, centered in the face.
@@ -82,8 +70,8 @@ export function dialLayout(faceWidth: number, faceHeight: number, note = 0): Dia
   let majorTicks = "";
   for (let k = 0; k <= TICKS; k++) {
     const angle = ARC_START + (k / TICKS) * ARC_SWEEP;
-    const major = k % 2 === 0;
-    const from = at(angle, major ? tickInner : tickInner + radius * 0.04);
+    const major = k % (TICKS / 4) === 0;
+    const from = at(angle, major ? tickInner : tickInner + radius * 0.048);
     const to = at(angle, tickOuter);
     const path = `M${round(from.x)} ${round(from.y)}L${round(to.x)} ${round(to.y)}`;
     if (major) majorTicks += path;
@@ -108,8 +96,6 @@ export function dialLayout(faceWidth: number, faceHeight: number, note = 0): Dia
         anchorY: anchor(Math.sin(angle)),
       };
     }),
-    noteTop: center.y + Math.SQRT1_2 * tickOuter + NOTE_GAP,
-    noteWidth: Math.max(0, 2 * Math.SQRT1_2 * (tickOuter + LABEL_CLEARANCE) - 2 * NOTE_GAP),
     faceMin: Math.min(width, height, radius * 2.4),
   };
 }
@@ -148,7 +134,7 @@ export interface ResultArc {
 
 type Rated = { reportedBytesPerSec: number } | null | undefined;
 
-/** Every transfer result, longest first so shorter ones lie over it; a combined bidirectional value needs both lanes. */
+/** In stage order. A combined bidirectional value needs both lanes. */
 export function resultArcs(
   results: {
     download: Rated;
@@ -184,39 +170,13 @@ export function resultArcs(
       bytesPerSec: (down ?? up)!,
       dashed: true,
     });
-  const value = (arc: ResultArc) =>
-    Number.isFinite(arc.bytesPerSec) ? arc.bytesPerSec : -Infinity;
-  return arcs.sort((a, b) => value(b) - value(a));
+  return arcs;
 }
-
-/** The result the dial reads out, by role and never by size: download, else upload, else bidirectional. */
-export const headlineArc = (arcs: readonly ResultArc[]): ResultArc | null =>
-  (["download", "upload", "bidirectional"] as const)
-    .map((stage) => arcs.find((arc) => arc.stage === stage))
-    .find(Boolean) ?? null;
 
 export const arcLabel = (arc: ResultArc) =>
   arc.dashed
     ? `${STAGE.bidirectional.label}, ${STAGE[arc.direction].label.toLowerCase()} only`
     : STAGE[arc.stage].label;
-
-type Bead = "bead" | "stacked" | "split";
-
-/** How each head sits against the higher ones: nearly level shows its trailing half, overlapping gets a halo. */
-export function beadKinds(
-  fractions: readonly number[],
-  radius: number,
-  headRadius: number,
-): Bead[] {
-  const along = (fraction: number) =>
-    (Number.isFinite(fraction) ? fraction : 0) * ARC_SWEEP * radius;
-  return fractions.map((fraction, index) => {
-    let nearest = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < index; i++)
-      nearest = Math.min(nearest, Math.abs(along(fraction) - along(fractions[i]!)));
-    return nearest < headRadius ? "split" : nearest < headRadius * 2 + 2 ? "stacked" : "bead";
-  });
-}
 
 const SWEEP_MS = 900;
 const SWEEP_MIN_MS = 360;

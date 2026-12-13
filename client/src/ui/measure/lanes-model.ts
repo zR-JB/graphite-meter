@@ -45,10 +45,17 @@ export const lanesAxisMs = (rows: readonly Values[]) =>
   latencyCeilingMs(rows.map((row) => row.p90 ?? row.center));
 
 /** Finds the measured metric nearest a value on the axis, so a hand follows from marker to marker; null with none. */
-export function nearestMetric(row: Values, ms: number): Metric | null {
+export function nearestMetric(row: Values, ms: number, axis: number): Metric | null {
   let best: Metric | null = null;
-  for (const metric of present(row))
-    if (best === null || Math.abs(row[metric]! - ms) < Math.abs(row[best]! - ms)) best = metric;
+  let distance = Number.POSITIVE_INFINITY;
+  for (const metric of present(row)) {
+    const value = row[metric]!;
+    const gap = Math.abs(Math.min(value, axis) - ms);
+    if (gap < distance || (gap === distance && metric === "max" && value > axis)) {
+      best = metric;
+      distance = gap;
+    }
+  }
   return best;
 }
 

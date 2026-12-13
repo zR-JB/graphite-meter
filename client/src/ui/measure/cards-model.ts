@@ -2,13 +2,12 @@
 import type { ThroughputResult } from "../../engine/measure/aggregate";
 import type { LatencyResult, LatencySummary } from "../../engine/measure/latency";
 import type { WireModel } from "../../engine/measure/overhead";
-import {
-  grid,
-  type Cause,
-  type CellStatus,
-  type Grid,
-  type MultiServerResult,
-  type RunResult,
+import type {
+  Cause,
+  CellStatus,
+  Grid,
+  MultiServerResult,
+  RunResult,
 } from "../../engine/run/result";
 import { STAGES, type Stage } from "../../engine/run/schedule";
 import {
@@ -116,19 +115,8 @@ function wholeStages(table: Grid, id = ""): Set<Stage> {
   );
 }
 
-/** A finished result as the cards read every server together. */
-export const runEvidence = (result: RunResult): Evidence => {
-  const table = grid(result);
-  return {
-    ...result,
-    status: table.columns,
-    whole: wholeStages(table),
-    idle: result.latencyByStage.latency,
-  };
-};
-
 /** One server's share of a run, each stage as its cell reads; a server dropped at Start measured nothing. */
-export function serverEvidence(table: Grid, details: MultiServerResult, id: string): Evidence {
+function serverEvidence(table: Grid, details: MultiServerResult, id: string): Evidence {
   const row = table.rows.find((entry) => entry.server.id === id);
   const status = row
     ? Object.fromEntries(STAGES.map((stage) => [stage, row.cells[stage].status]))
@@ -171,19 +159,22 @@ export function shownEvidence(view: {
   if (table && details && lens) return serverEvidence(table, details, lens);
   const evidence = { ...run, whole: table ? wholeStages(table) : new Set<Stage>() };
   const focused = details?.servers.find((entry) => entry.server.id === focus);
-  if (!focused?.latency) return { ...evidence, idle: view.idle };
-  const own = focused.stages.latency;
+  if (!focus || !details || !run.status.latency || run.status.latency === "skipped")
+    return { ...evidence, idle: view.idle };
+  const cell = table?.rows.find((row) => row.server.id === focus)?.cells.latency.status;
+  const own = focused?.stages.latency;
+  const status = cell ?? (own && own !== "not-run" ? own : "unreached");
   return {
     ...evidence,
-    status: own === "not-run" ? run.status : { ...run.status, latency: own },
-    latency: focused.latency,
-    idle: focused.latencyByStage.latency,
+    status: { ...run.status, latency: status },
+    latency: focused?.latency ?? null,
+    idle: focused?.latencyByStage.latency ?? null,
   };
 }
 
-const SETTLED = new Set<CellStatus>(["complete", "partial", "failed"]);
+const SETTLED = new Set<StageState>(["complete", "partial", "failed"]);
 export const settled = (
-  status: CellStatus | null | undefined,
+  status: StageState | null | undefined,
 ): status is "complete" | "partial" | "failed" => !!status && SETTLED.has(status);
 
 const LOOK: Record<StageState, CardStatus> = {
@@ -226,7 +217,7 @@ const percent = (pct: number | null | undefined) => (pct == null ? undefined : f
 
 const idleFacts = (idle: LatencySummary | null): Known => ({
   range: idle ? fmtLatencyRange(idle.minMs, idle.maxMs) : undefined,
-  replies: idle ? String(idle.probeCount - idle.timeoutCount) : undefined,
+  replies: idle?.probeCount ? fmtCount(idle.probeCount - idle.timeoutCount) : undefined,
   timeouts: idle?.probeCount ? fmtPercent((100 * idle.timeoutCount) / idle.probeCount) : undefined,
 });
 
@@ -601,7 +592,6 @@ export function gridView(result: RunResult, table: Grid, units: RateUnits): Grid
       };
     }),
     notes: causes
-      .filter((cause) => table.rows.length > 1 || loaded(cause))
       .map((cause): GridNote => {
         const failed = stages.some(
           (stage) => cells[stage].status === "failed" && cells[stage].cause === cause,

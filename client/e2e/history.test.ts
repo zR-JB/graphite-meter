@@ -541,8 +541,12 @@ test("a partial three-server result shows every server's stages and causes, the 
   };
   await seed(page, { records: [partial] });
   await history(page, partial.id);
-  await page.locator(".detail-pane .server-results > summary").click();
-  const grid = page.locator(".detail-pane .server-grid");
+  const compare = page.getByRole("button", { name: /^Server results, .*with issues/ });
+  await expect(compare).toBeVisible();
+  await compare.evaluate((el: HTMLElement) => el.focus());
+  await page.press("Enter");
+  const grid = page.getByRole("dialog", { name: "Server results" });
+  await expect(grid.getByRole("button", { name: "Close server results" })).toBeFocused();
   await expect(grid.locator("tbody tr")).toHaveCount(3);
   const osloRow = grid.locator("tbody tr", { hasText: "Oslo" });
   const bergenRow = grid.locator("tbody tr", { hasText: "Bergen" });
@@ -550,6 +554,8 @@ test("a partial three-server result shows every server's stages and causes, the 
   await expect(bergenRow.locator('td[aria-label^="Not reached"]')).toHaveCount(3);
   await expect(osloRow.locator(".causes li")).toHaveCount(1);
   await expect(bergenRow.locator(".causes li")).toHaveCount(1);
+  await page.press("Escape");
+  await expect(compare).toBeFocused();
   const lens = page.getByRole("combobox", { name: "Servers shown in this result" });
   await expect(lens.locator('option[value="bergen"]')).toHaveText("Bergen · Incomplete");
   await lens.fill("bergen");
@@ -567,6 +573,46 @@ test("a partial three-server result shows every server's stages and causes, the 
   await expect
     .poll(() => row.locator(".metric .status-dot").all((dots) => dots.length))
     .toBeGreaterThan(0);
+});
+
+test("a single server's issue stays on its card and opens from the phone result header", async (page) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await fixturePage(page);
+  const current = record(1);
+  const { result } = current;
+  const run = result.multiServer;
+  const self = run.servers[0]!;
+  const failure = {
+    serverId: self.server.id,
+    stage: "download",
+    atMs: 2000,
+    scope: "throughput",
+    reason: "connection-lost",
+    detail: "Peer disconnected.",
+    message: "Download lost its connection.",
+  };
+  const stages = { ...self.stages, download: "partial" };
+  const partial = {
+    ...current,
+    result: {
+      ...result,
+      stages,
+      outcome: "partial",
+      multiServer: { ...run, servers: [{ ...self, stages }], failures: [failure] },
+    },
+  };
+  await seed(page, { records: [partial] });
+  await history(page, partial.id);
+  const compare = page.getByRole("button", { name: /^Server results, .*with issues/ });
+  await compare.click();
+  const dialog = page.getByRole("dialog", { name: "Server results" });
+  await expect(dialog.locator(".causes li")).toHaveText(failure.message);
+  await dialog.getByRole("button", { name: "Close server results" }).click();
+  await expect(page.locator(".server-results:popover-open")).toHaveCount(0);
+  await expect(page.locator('.detail-pane .card[data-tone="download"] .reason')).toHaveText(
+    /connection lost/i,
+  );
+  await expect(page.getByRole("combobox", { name: "Servers shown in this result" })).toHaveCount(0);
 });
 
 test("a save ignores corrupt clear metadata, keeps raw rows, and trusts clears over the clock", async (page) => {

@@ -1,11 +1,13 @@
 import { readHistoryRecord } from "../src/app/history/records";
 import type { ServerMeasurementSummary } from "../src/engine/run/result";
+import { fmtMs } from "../src/view/format";
 import {
   baseConfig,
   catalog,
   countSaves,
   frankfurt,
   home,
+  latencyOnly,
   open,
   phase,
   ready,
@@ -76,6 +78,19 @@ async function shareOneRun(page: Page, four: Server[]) {
   });
   await expect(scope).toBeVisible();
   await scope.fill(four[1]!.id);
+  const compare = page.getByRole("button", { name: "Server results", exact: true });
+  await expect(compare).toBeVisible();
+  await compare.evaluate((el: HTMLElement) => el.focus());
+  await page.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Server results" });
+  await expect(dialog.getByRole("button", { name: "Close server results" })).toBeFocused();
+  await expect(dialog.locator("tbody tr")).toHaveCount(four.length);
+  for (const server of saved.result.multiServer.servers) {
+    const row = dialog.locator("tbody tr", { hasText: server.server.name });
+    await expect(row.locator("td").nth(0)).toHaveText(fmtMs(server.latency!.reportedMs));
+  }
+  await page.press("Escape");
+  await expect(compare).toBeFocused();
   await expect(scope).toHaveValue(four[1]!.id);
   expect(await savedResult(page)).toEqual(saved);
 
@@ -227,5 +242,23 @@ test("a missed final upload checkpoint is retried, and the lens and the dial rea
   await page.evaluate((id) => (location.hash = `/history/${id}`), saved.id);
   await page.reload();
   await expect(page.locator(".result-detail")).toBeVisible();
+  expect(await savedResult(page)).toEqual(saved);
+});
+
+test("a latency-only result follows the chosen server on the dial and card", async (page) => {
+  await open(page, home.url, { servers: [home, frankfurt], config: latencyOnly });
+  await ready(page);
+  const saved = await run(page);
+  const stage = page.getByRole("switch", { name: /^Latency stage/ });
+  await expect(stage).toHaveAttribute("aria-disabled", "true");
+  const picker = page.getByRole("combobox", { name: "Show latency to" });
+  const dial = page.locator(".hero .gauge-value");
+  const card = page.locator('.results .card[data-tone="latency"] .headline .num');
+  for (const server of saved.result.multiServer.servers.toReversed()) {
+    await picker.fill(server.server.id);
+    const reading = fmtMs(server.latency!.reportedMs);
+    await expect(card).toHaveText(reading);
+    await expect(dial).toHaveText(reading);
+  }
   expect(await savedResult(page)).toEqual(saved);
 });

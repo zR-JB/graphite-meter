@@ -80,7 +80,6 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
     return (
       <label
         tabindex="-1"
-        class={() => (checked() ? "checked" : false)}
         ref={(row) => {
           rows.set(id, row);
           onCleanup(() => rows.delete(id));
@@ -279,17 +278,15 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
               </span>
               <small>{() => `${servers.upcoming().length} selected, up to ${MAX_SELECTED}`}</small>
             </div>
-            <div class="kv">
-              <div
-                class="choices"
-                role="group"
-                aria-labelledby="settings-servers-label"
-                aria-busy={() => String(servers.metadataLoading())}
-              >
-                <For each={entries} by={(entry) => entry.id}>
-                  {choice}
-                </For>
-              </div>
+            <div
+              class="kv choices"
+              role="group"
+              aria-labelledby="settings-servers-label"
+              aria-busy={() => String(servers.metadataLoading())}
+            >
+              <For each={entries} by={(entry) => entry.id}>
+                {choice}
+              </For>
             </div>
             <span class="sr-only" id="settings-preflight-note">
               Preflight request times include connection setup and the response. They are not

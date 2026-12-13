@@ -144,6 +144,11 @@ export function fmtDuration(ms: Value, digits = 1): string {
   return pair(Math.floor(minutes / 60), "h", minutes % 60, "min");
 }
 
+export const compactTime = (text: string) =>
+  text.length <= 6
+    ? text
+    : text.replace(" min", "m").replace(" h", "h").replace(" s", "s").replace(" ", "");
+
 /** A confirmed speed change, both rates in the larger one's unit: "Dropped from 900.0 to 500.0 Mbit/s at 2 min 10 s". */
 export function speedChange(
   change: { atMs: number; fromBytesPerSec: number; toBytesPerSec: number },

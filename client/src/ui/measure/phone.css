@@ -1,0 +1,523 @@
+@layer components {
+  :is(.compact, .wide.short) {
+    --switch-h: 52px;
+  }
+  .compact .instrument {
+    --spacing: clamp(8px, 4svh - 18px, 20px);
+    height: 100%;
+    min-height: min-content;
+    gap: var(--spacing);
+    --plot-h: clamp(96px, 32svh - 128px, 204px);
+    grid-template-areas: "dial" "plan" "record" "latency" "key";
+    grid-template-rows: minmax(min-content, 1fr) repeat(4, auto);
+    & .station {
+      display: contents;
+    }
+    &:has(.plan-trigger) {
+      grid-template-areas: "dial" "record" "latency" "key";
+      grid-template-rows: minmax(min-content, 1fr) repeat(3, auto);
+    }
+    & .record .result-cards {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    & .record .card {
+      grid-template-rows: auto;
+      grid-row: auto;
+    }
+    & .card:not([data-current]) {
+      display: none;
+    }
+    & .card:is(.active, .complete):not([data-tone="bidirectional"]) .face {
+      display: none;
+    }
+    & .card .strip {
+      height: var(--plot-h);
+    }
+    & .card:is(.active, .complete)[data-tone="bidirectional"] {
+      & .face {
+        height: 20px;
+        justify-content: center;
+        & .name {
+          display: none;
+        }
+        & .headline {
+          margin-inline: 0;
+          line-height: 20px;
+        }
+      }
+      & .strip {
+        height: calc(var(--plot-h) - 20px - var(--space-1));
+      }
+    }
+    & .card .facts {
+      grid-row: auto;
+      margin-top: var(--space-2);
+    }
+    & .latency-comparison {
+      display: flex;
+      align-items: center;
+      gap: var(--space-2);
+      font: var(--role-title);
+      min-height: var(--hit);
+      border-block: var(--hairline) solid var(--border-subtle);
+      padding-inline: var(--space-3);
+      &[aria-expanded="true"] svg {
+        rotate: 90deg;
+      }
+    }
+    & .station:has(.plan-trigger) {
+      display: grid;
+      grid-area: key;
+      grid-template-areas: "key options";
+      grid-template-columns: minmax(0, 1fr) max-content;
+      gap: var(--space-2);
+      & .run-button {
+        padding-inline: var(--space-2);
+        gap: var(--space-2);
+      }
+    }
+    & .plan-trigger {
+      --hit-pad: 0px;
+      grid-area: options;
+      anchor-name: --plan-trigger;
+      height: 48px;
+      & svg {
+        rotate: -90deg;
+      }
+    }
+  }
+  .compact[data-phase="aborted"] .instrument:has(.plan-trigger) {
+    grid-template-areas: "dial" "key" "record" "latency";
+    & .record .card {
+      display: grid;
+      &.not-run,
+      &.pending {
+        display: none;
+      }
+      & .face {
+        display: flex;
+      }
+    }
+  }
+  :is(.compact, .short .ready) .stage-track {
+    &.popover {
+      width: min(520px, calc(100vw - var(--space-4)));
+      padding: var(--space-2);
+      position-anchor: --plan-trigger;
+      position-area: block-start span-all;
+      justify-self: center;
+      & h3 {
+        padding: var(--space-1) var(--space-1) var(--space-3);
+      }
+    }
+    & .chip {
+      height: var(--switch-h);
+      padding-inline: var(--space-1);
+      align-content: center;
+      text-align: center;
+    }
+    & .chip-row {
+      position: relative;
+      display: grid;
+      grid-template-rows: 18px 22px;
+      justify-items: center;
+      row-gap: 0;
+    }
+    & .chip-label {
+      grid-row: 1;
+      padding: 0;
+      font-size: var(--type-sm);
+    }
+    & .chip-tag {
+      position: absolute;
+      inset-inline: 0;
+      grid-row: 2;
+      text-align: center;
+      &.caps {
+        padding: 0;
+        white-space: normal;
+        text-wrap: balance;
+        font-size: var(--type-xs);
+        line-height: 1;
+      }
+    }
+    & .chip-check {
+      grid-row: 2;
+      position: absolute;
+      inset-inline: 0;
+      justify-content: center;
+      color: var(--tone-ink);
+      & svg {
+        display: none;
+      }
+    }
+    & .chip-reading {
+      display: block;
+      font: var(--role-figure-sm);
+      font-size: var(--type-xs);
+      white-space: nowrap;
+    }
+    @container (max-width: 88px) {
+      & .chip-reading {
+        font-family: var(--font-sans);
+        font-variant-numeric: tabular-nums;
+      }
+    }
+    & .tone-icon {
+      display: none;
+    }
+  }
+  .compact .instrument:has(.run-button.running) .stage-track {
+    & .chips {
+      gap: var(--space-2);
+    }
+    & .check {
+      display: none;
+    }
+    & .chip {
+      border-radius: 0;
+      background: none;
+      box-shadow: none;
+      padding-inline: 0;
+      padding-bottom: var(--space-1);
+      &.chip--active .chip-tag,
+      &.chip--warmup .chip-tag {
+        color: var(--tone-ink);
+      }
+    }
+    & .chip[aria-disabled="false"] .chip-label {
+      text-decoration: underline var(--text-soft);
+      text-underline-offset: 0.2em;
+    }
+    & .chip-bar {
+      display: block;
+      inset: auto 0 0;
+      height: 2px;
+    }
+    & .chip--off .chip-bar {
+      opacity: 0.4;
+    }
+  }
+  :is(.compact, .wide.tablet) .instrument.ready {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "dial" "key" "note" "plan" "latency";
+    grid-template-rows: clamp(180px, 82svh - 292px, min(80vw, 378px)) repeat(4, auto);
+    max-width: 624px;
+    gap: 0;
+    & .stage-track,
+    & .connection {
+      margin-top: clamp(var(--space-4), 5svh - 18px, 28px);
+    }
+    & .connection {
+      --row: clamp(32px, 5.2svh, var(--hit));
+      min-height: calc(4 * var(--row));
+    }
+  }
+  :is(.compact, .wide.tablet, .wide.short) .instrument.ready,
+  .compact .stage-track.popover {
+    & .chips {
+      gap: var(--space-2);
+    }
+    & .check {
+      display: none;
+    }
+    & .chip {
+      border-radius: var(--r-well);
+      &::before {
+        content: "";
+        position: absolute;
+        inset: 0 1px auto;
+        height: 2px;
+        border-radius: var(--r-well) var(--r-well) 0 0;
+        background: var(--tone);
+        transition: scale var(--dur-stage) var(--ease-out);
+      }
+      &[aria-checked="false"] {
+        background: none;
+        box-shadow: inset 0 0 0 var(--hairline) var(--border);
+        &::before {
+          scale: 0 1;
+        }
+      }
+    }
+    & .chip-tag.time {
+      font: var(--role-label);
+      font-variant-numeric: tabular-nums;
+    }
+  }
+  .compact .dial {
+    overflow-x: clip;
+    min-height: min-content;
+    justify-content: center;
+    margin-inline: calc(-1 * var(--space-2));
+  }
+  .compact .gauge-face {
+    width: 100%;
+    flex: 1 1 0;
+    min-height: 164px;
+    max-height: min(80vw, 344px);
+  }
+  .compact .gauge-footer:empty {
+    display: none;
+  }
+  .compact .gauge-footer {
+    margin-inline: var(--space-2);
+    min-height: 36px;
+    &:has(.warmup-note) {
+      position: absolute;
+      inset: auto 0 0;
+      padding: 0;
+    }
+    &:has(.dial-choices) {
+      padding: 0;
+      min-height: calc(var(--switch-h) + var(--spacing) + var(--statusbar-h));
+    }
+    & .dial-choices {
+      width: 100%;
+      & > button {
+        display: grid;
+        justify-items: center;
+        gap: var(--space-1);
+        padding-block: var(--space-2);
+        line-height: 1.2;
+      }
+      & svg {
+        display: none;
+      }
+      & .result-value {
+        font: 500 var(--type-md) / 1.3 var(--font-mono);
+        color: var(--tone-ink);
+        & > span {
+          display: block;
+          font: var(--role-caption);
+          color: var(--text-soft);
+        }
+      }
+    }
+  }
+  .wide.short .instrument:not(.ready) {
+    & .chips {
+      gap: var(--space-2);
+      &:has(> :nth-child(4)) {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    & .chip {
+      height: 46px;
+      padding-inline: var(--space-2);
+    }
+  }
+  :is(.compact, .wide.short) {
+    & .reading {
+      padding-inline: var(--space-3);
+    }
+    & .server-indicator {
+      inset: 0 auto auto var(--space-2);
+      &:has(option:checked:not([value=""])) {
+        position: static;
+        align-self: flex-start;
+      }
+    }
+    & .run-button {
+      width: 100%;
+      height: 48px;
+      font-size: var(--type-lg);
+    }
+    & .graph .readout.low {
+      bottom: var(--space-1);
+    }
+  }
+  @media (max-height: 720px) {
+    .compact .instrument:not(.ready) {
+      grid-template-areas: "dial" "plan" "key" "record" "latency";
+      &:has(.plan-trigger) {
+        grid-template-areas: "dial" "key" "record" "latency";
+      }
+    }
+  }
+  .wide.short .record .card:is(.active, .recovering) {
+    order: -1;
+  }
+  .wide.short .instrument {
+    grid-template-columns: clamp(232px, 38%, 352px) minmax(0, 1fr);
+    grid-template-areas: "dial station" "record record" "latency latency";
+    grid-template-rows: max(186px, 100svh - var(--topbar-h) - 72px) auto auto;
+    &.ready {
+      grid-template-areas: "dial plan" "dial latency" "key latency" "note latency";
+      grid-template-rows: 1fr 1.5fr 32px auto;
+      height: 100%;
+      min-height: 256px;
+      row-gap: 0;
+      & .stage-track {
+        align-self: end;
+      }
+      & .connection {
+        align-self: start;
+        margin-top: var(--space-4);
+        --row: 32px;
+      }
+    }
+    & .gauge-footer {
+      min-height: 0;
+    }
+    & .station {
+      align-self: center;
+    }
+  }
+  .wide.tablet .instrument {
+    grid-template-columns: minmax(222px, 39%) minmax(0, 1fr);
+    grid-template-areas: "dial latency" "key latency" "plan plan" "record record";
+    grid-template-rows: minmax(min-content, max(206px, 34svh - 104px)) 48px auto auto;
+    gap: var(--space-3);
+    & .station {
+      display: contents;
+    }
+    & .result-cards {
+      & .card:only-child,
+      &:has(> :nth-child(3):last-child) > .card:first-child[data-tone="latency"],
+      &:not(:has([data-tone="latency"])) > .card:nth-child(3):last-child {
+        grid-column: 1 / -1;
+      }
+    }
+    & .run-button {
+      height: 48px;
+    }
+    & .chips {
+      gap: var(--space-2);
+    }
+    & .chip {
+      height: 44px;
+      padding-inline: var(--space-2);
+    }
+    & .reading {
+      padding-inline: var(--space-3);
+    }
+    &:not(.ready, :has(.latency-panel)) {
+      grid-template-areas: "dial dial" "key key" "plan plan" "record record";
+      & .run-button {
+        justify-self: center;
+        max-width: 320px;
+      }
+    }
+  }
+  @media (max-height: 900px) {
+    .wide.tablet .result-cards:has(> :nth-child(3):last-child):has(> [data-tone="latency"]) {
+      & .card[data-tone="latency"] {
+        grid-row: auto;
+        grid-template-rows: auto auto auto;
+        grid-template-columns: max-content minmax(0, 1fr);
+        column-gap: var(--space-4);
+        & .face {
+          gap: var(--space-3);
+        }
+        & .line {
+          align-self: center;
+        }
+        & .strip,
+        & .facts {
+          grid-column: 1 / -1;
+        }
+        & .facts {
+          grid-row: auto;
+          & > div {
+            flex-direction: row;
+            align-items: baseline;
+            gap: var(--space-2);
+          }
+        }
+      }
+      & .card:not([data-tone="latency"]) .strip {
+        height: clamp(94px, 28svh - 138px, 148px);
+      }
+    }
+  }
+  @media (max-height: 840px) {
+    .wide.tablet {
+      & .instrument,
+      & .record .result-cards {
+        gap: var(--space-2);
+      }
+      & .record .card {
+        padding-block: var(--space-2) 0;
+        row-gap: 2px;
+        & .headline {
+          line-height: 26px;
+        }
+        & .strip {
+          margin-top: 0;
+        }
+        & .facts {
+          margin-top: 2px;
+        }
+      }
+    }
+  }
+  @container results (max-width: 923px) {
+    .record .result-cards {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-3);
+    }
+    .record .card {
+      & .face {
+        display: flex;
+        align-items: center;
+        gap: var(--space-1);
+      }
+      & .name {
+        font-size: var(--type-body);
+      }
+      & .headline {
+        margin-inline-start: auto;
+        font-size: 21px;
+        line-height: 28px;
+      }
+      &[data-tone="bidirectional"] .headline {
+        font-size: 17px;
+        gap: var(--space-1);
+      }
+      & .strip {
+        height: clamp(72px, 28svh - 166px, 208px);
+      }
+      & .facts {
+        display: flex;
+        justify-content: space-between;
+        gap: var(--space-1);
+        & > div {
+          flex-direction: column;
+        }
+        & dt {
+          font-size: var(--type-xs);
+        }
+      }
+    }
+  }
+  @container results (min-width: 517px) and (max-width: 639px) {
+    .record .card[data-tone="bidirectional"] .name h3 {
+      font-size: 0;
+      &::after {
+        content: attr(data-short);
+        font-size: var(--type-body);
+      }
+    }
+  }
+  @container results (max-width: 516px) {
+    .record .result-cards {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @container results (max-width: 390px) {
+    .card .face {
+      gap: var(--space-1);
+    }
+    .card .headline {
+      font-size: 20px;
+    }
+    .card[data-tone="bidirectional"] .headline {
+      font-size: 17px;
+      gap: var(--space-1);
+    }
+    .card .status {
+      font-size: var(--type-xs);
+    }
+  }
+}

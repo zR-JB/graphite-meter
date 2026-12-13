@@ -219,7 +219,10 @@ export function ResultsList(props: {
     if (row.kind === "unreadable")
       link = (
         <a class="result-row link-row" data-history-id={row.id} href={href}>
-          <time datetime={row.iso}>{row.date}</time>
+          <time datetime={row.iso}>
+            <Icon name="chevron" />
+            {row.date}
+          </time>
           <span class="outcome">
             <span class="status-dot inline" data-tone="warn" />
             Unreadable
@@ -248,6 +251,7 @@ export function ResultsList(props: {
           aria-describedby={description}
         >
           <time datetime={row.iso} title={row.exact}>
+            <Icon name="chevron" />
             {row.primary}
             {server}
           </time>
@@ -303,7 +307,7 @@ export function ResultsList(props: {
         ) : (
           [
             <span class="head-icon" data-tone={column}>
-              <Icon name={COLUMN[column].icon} />
+              <Icon tone name={COLUMN[column].icon} />
             </span>,
             // The unit belongs to the explained word, so a tip that flips below never covers it.
             <span ref={tip(() => COLUMN[column].tip)}>
@@ -367,7 +371,7 @@ export function ResultsList(props: {
                   </button>
                 </div>
               )}
-              <ol aria-labelledby={id}>
+              <ol class="data-surface" aria-labelledby={id}>
                 <For each={() => group().rows} by={(row) => row.id}>
                   {(row) => () => <RowView row={row()} />}
                 </For>

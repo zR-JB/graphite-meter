@@ -213,6 +213,7 @@ test("the measurement workspace's painters rest while History covers it mid-run 
       const observer = new MutationObserver((records) => {
         for (const { attributeName, target } of records)
           if (
+            (attributeName !== null && (target as Element).closest(".graph .art, .horizon")) ||
             (attributeName === "style" && !(target as Element).closest(".facts")) ||
             target.parentElement?.closest(".dial-figure, .headline-figure, .chip .figure")
           )
@@ -361,6 +362,7 @@ test.chrome(
     await ready(page);
     await runButton(page, "Start test").click();
     await expect(phase(page, "download")).toHaveCount(1);
+    await expect(page.locator('[role="tooltip"]')).toHaveCount(0);
     const chip = page.locator('.stage-track [data-tone="download"][role="switch"]');
     const point = await chip.evaluate((node: Element) => {
       const box = node.getBoundingClientRect();

@@ -13,7 +13,7 @@ use graphite_meter_client::{
         engine::{Member, StagePlan},
         prepare::{Paths, ServerPath},
     },
-    style::{Background, Palette},
+    style::Palette,
     text::Profile,
     tui::App,
 };
@@ -253,10 +253,9 @@ fn cells(buffer: &Buffer, palette: Palette) -> Value {
 }
 
 fn main() {
-    let themes =
-        [("dark", [0x06, 0x06, 0x05]), ("light", [0xf5, 0xf0, 0xe4])].map(|(name, background)| {
-            let palette = Palette::over(Background(Some(background)));
-            (name.to_owned(), cells(&console(palette), palette))
-        });
+    let themes = [("dark", true), ("light", false)].map(|(name, dark)| {
+        let palette = Palette::new(dark);
+        (name.to_owned(), cells(&console(palette), palette))
+    });
     println!("{}", Value::Object(themes.into_iter().collect()));
 }

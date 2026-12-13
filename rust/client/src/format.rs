@@ -201,13 +201,10 @@ pub fn place(stage: Stage, scope: Scope) -> &'static str {
     }
 }
 
-/// `population` where a lane's label column cannot hold it.
 pub fn compact_population(stage: Stage) -> &'static str {
     match stage {
         Stage::Latency => "Idle",
-        Stage::Download => "Loaded down",
-        Stage::Upload => "Loaded up",
-        Stage::Bidirectional => "Loaded bi-dir",
+        _ => label(stage),
     }
 }
 
@@ -342,16 +339,26 @@ pub fn authority(origin: &Origin) -> String {
         .map_or_default(|(_, authority)| authority.to_owned())
 }
 
+fn cadence_label(cadence: Cadence) -> String {
+    preset(cadence).map_or_else(|| "Custom".into(), crate::text::capitalized)
+}
+
+pub fn probe_interval(cadence: Cadence) -> String {
+    match cadence {
+        Cadence::ReplyDriven => cadence_label(cadence),
+        Cadence::Every(every) if every < Duration::from_secs(1) => {
+            format!("{} ms", every.as_millis())
+        }
+        Cadence::Every(every) => stage_time(every),
+    }
+}
+
 /// A probe cadence by its preset's name, or its spacing.
 pub fn cadence(cadence: Cadence) -> String {
-    let spacing = |spacing: Duration| match spacing < Duration::from_secs(1) {
-        true => format!("{} ms", spacing.as_millis()),
-        false => stage_time(spacing),
-    };
-    let name = preset(cadence).map_or_else(|| "Custom".into(), crate::text::capitalized);
+    let name = cadence_label(cadence);
     match cadence {
         Cadence::ReplyDriven => name,
-        Cadence::Every(every) => format!("{name} ({})", spacing(every)),
+        Cadence::Every(_) => format!("{name} ({})", probe_interval(cadence)),
     }
 }
 

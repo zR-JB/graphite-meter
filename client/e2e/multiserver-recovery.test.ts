@@ -34,7 +34,8 @@ test("repeated multi-server runs keep a working fallback without probing the fai
   for (let n = 0; n < 2; n++) {
     const saved = await run(page);
     expect(saved.result.outcome).toBe("complete");
-    expect(await page.locator(".server-results").getAttribute("open")).toBeNull();
+    await expect(page.getByRole("button", { name: "Server results", exact: true })).toBeVisible();
+    await expect(page.locator(".server-results:popover-open")).toHaveCount(0);
     expect(
       saved.result.multiServer.servers.find((s) => s.server.id === frankfurt.id)?.latencyTarget
         ?.transport,
@@ -101,10 +102,20 @@ for (const all of [false, true])
           .getByRole("group", { name: "Throughput path" })
           .locator('.validation .status-dot[data-tone="ok"]'),
       ).toHaveCount(1);
-      expect(await page.locator(".server-results").getAttribute("open")).toBeNull();
+      const compare = page.getByRole("button", { name: /^Server results, .*with issues/ });
+      await expect(compare.locator(".status-dot")).toBeVisible();
+      await expect(page.locator(".server-results:popover-open")).toHaveCount(0);
+      const hintFits = await page
+        .locator(".gauge-hint")
+        .evaluate(
+          (hint: HTMLElement) =>
+            hint.getBoundingClientRect().bottom <=
+            hint.closest(".dial")!.getBoundingClientRect().bottom + 1,
+        );
+      expect(hintFits).toBe(true);
       await page.artifact(`multiserver-${all ? "all-latency" : "latency"}-failure-collapsed`);
-      await page.locator(".server-results > summary").click();
-      const row = page.locator(".server-grid tbody tr", { hasText: "Frankfurt" });
+      await compare.click();
+      const row = page.locator(".server-results:popover-open tbody tr", { hasText: "Frankfurt" });
       await expect(row.locator(".causes li")).toHaveCount(1);
       await expect(row.locator(".causes li")).toContainText(
         saved.result.multiServer.failures.find((f) => f.serverId === frankfurt.id)!.message,

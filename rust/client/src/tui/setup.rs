@@ -269,12 +269,21 @@ impl App {
         }
     }
 
-    pub(super) fn plan_time(&self) -> String {
-        let plan = self.config.plan();
-        let total: Duration = plan
+    pub(super) fn plan_ends(&self) -> impl Iterator<Item = (Stage, Duration)> {
+        self.config
+            .stages
             .iter()
-            .map(|(_, duration)| *duration + self.config.warmup)
-            .sum();
-        format::stage_time(Duration::from_secs(total.as_secs_f64().round() as u64))
+            .scan(Duration::ZERO, |end, &stage| {
+                *end += self.config.duration(stage) + self.config.warmup;
+                Some((stage, *end))
+            })
+    }
+
+    pub(super) fn plan_time(&self) -> Duration {
+        let total = self
+            .plan_ends()
+            .last()
+            .map_or(Duration::ZERO, |(_, end)| end);
+        Duration::from_secs(total.as_secs_f64().round() as u64)
     }
 }

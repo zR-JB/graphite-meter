@@ -39,10 +39,8 @@ export function ViewControl(props: {
         style={`anchor-name: --${ID}`}
         ref={tip(() => "Columns and sort order")}
       >
-        <span class="layout-icon">
-          <Icon name="columns" />
-        </span>
-        <strong>Columns</strong>
+        <Icon name="columns" />
+        Columns
       </button>
       <div
         id={ID}
@@ -54,7 +52,8 @@ export function ViewControl(props: {
         style={`position-anchor: --${ID}`}
         ontoggle={(event) => {
           open.set(event.newState === "open");
-          if (event.newState === "open") event.currentTarget.querySelector("button")?.focus();
+          if (event.newState === "open")
+            event.currentTarget.querySelector<HTMLButtonElement>("button:enabled")?.focus();
         }}
       >
         <h3>

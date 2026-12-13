@@ -493,8 +493,14 @@ export function createRun(env: RunEnvironment) {
     untrack(cancel);
   });
 
+  const onlyStage = (name: Stage) => {
+    const { stages } = upcoming();
+    return stages[name] && !STAGES.some((each) => each !== name && stages[each]);
+  };
+
   /** Whether a stage may be turned on or off now; while a test runs, the run's own rule decides. */
   const canToggle = (name: Stage) => {
+    if (onlyStage(name)) return false;
     if (!running() || preparing()) return true;
     // The first stage locks as preparation ends: follow every phase.
     phase();
@@ -568,7 +574,7 @@ export function createRun(env: RunEnvironment) {
   function toggleStage(name: Stage): boolean {
     const config = upcoming.peek();
     const stages = { ...config.stages, [name]: !config.stages[name] };
-    if (!canToggle(name) || !STAGES.some((each) => stages[each])) return false;
+    if (!canToggle(name)) return false;
     return configure({ stages });
   }
 
@@ -615,6 +621,7 @@ export function createRun(env: RunEnvironment) {
     running,
     preparing,
     queued: queued as Read<boolean>,
+    onlyStage,
     canToggle,
     upcoming: upcoming as Read<TestConfig>,
     waiting: waiting as Read<Partial<TestConfig>>,

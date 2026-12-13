@@ -276,7 +276,6 @@ function settle(event: PointerEvent): void {
 function pointerover(event: PointerEvent): void {
   if (!hovers(event)) return;
   if (open?.node.contains(event.target as Node)) clearTimeout(closing);
-  settle(event);
 }
 
 function pointerout(event: PointerEvent): void {

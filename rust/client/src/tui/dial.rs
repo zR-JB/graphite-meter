@@ -19,13 +19,18 @@ const BEAD: f64 = 0.16;
 
 pub struct Arc {
     pub to: f64,
+    pub dashed: bool,
     pub color: Color,
 }
 
+pub enum Track {
+    Solid(Color),
+    Plan(Vec<(f64, Color)>),
+}
+
 pub struct Dial {
-    /// Each arc is drawn to its end, the shorter over the longer so every head shows.
-    pub arcs: Vec<Arc>,
-    pub track: Color,
+    pub arc: Option<Arc>,
+    pub track: Track,
     pub ticks: [String; 5],
     pub label: Line,
     pub value: String,
@@ -59,6 +64,11 @@ struct RingDot {
 }
 
 impl Ring {
+    fn for_area(area: Rect, kept: &mut Option<Self>) -> &Self {
+        kept.take_if(|ring| ring.area != area);
+        kept.get_or_insert_with(|| Self::new(area))
+    }
+
     fn new(area: Rect) -> Self {
         let (w, h) = (
             f64::from(area.width - 2 * MARGIN) * CELL.0,
@@ -135,47 +145,57 @@ impl Ring {
     }
 }
 
-/// Draws `dial` across `area`, the ring when it fits, else the readout alone. `ring` keeps the area's geometry.
+/// A planned dial returns the space between the ends of the arc for the run key.
 pub fn draw(
     canvas: &mut Canvas,
     area: Rect,
     palette: &Palette,
     dial: &Dial,
     ring: &RefCell<Option<Ring>>,
-) {
-    if area.width < SMALLEST.0 || area.height < SMALLEST.1 {
-        return readout(canvas, area, palette, dial);
-    }
+) -> Option<Rect> {
     let mut kept = ring.borrow_mut();
-    kept.take_if(|ring| ring.area != area);
-    let ring = kept.get_or_insert_with(|| Ring::new(area));
+    let ring = Ring::for_area(area, &mut kept);
     let (cx, cy, radius, band) = (ring.cx, ring.cy, ring.radius, ring.band);
-    let mut arcs: Vec<_> = dial
-        .arcs
-        .iter()
-        .map(|arc| (arc.to.clamp(0.0, 1.0), arc.color))
-        .collect();
-    arcs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let heads: Vec<_> = arcs
-        .iter()
-        .map(|&(to, color)| (ring.point(to, radius), color))
-        .collect();
+    let head = dial
+        .arc
+        .as_ref()
+        .map(|arc| ring.point(arc.to.clamp(0.0, 1.0), radius));
     let reach = ring.bead / 2.0;
     let mut dots = Dots::new(area);
     for dot in &ring.dots {
-        let head = heads.iter().find(|((hx, hy), _)| {
+        let bead = head.is_some_and(|(hx, hy)| {
             (dot.px - hx).abs() <= reach
                 && (dot.py - hy).abs() <= reach
                 && (dot.px - hx).hypot(dot.py - hy) <= reach
         });
-        let arc = arcs
-            .iter()
-            .find(|&&(to, _)| dot.fraction <= to && dot.in_band);
-        let lit = match (head, arc, dot.tick) {
-            (Some(&(_, color)), ..) => Some((color, 4)),
-            (_, Some(&(_, color)), _) => Some((color, 3)),
-            _ if dot.on_track => Some((dial.track, 1)),
-            (.., Some(tick)) => {
+        let lit = match dial.arc.as_ref() {
+            Some(arc) if bead => Some((arc.color, 4)),
+            Some(arc)
+                if dot.in_band
+                    && dot.fraction <= arc.to
+                    && (!arc.dashed || (dot.fraction * 24.0).fract() < 0.6) =>
+            {
+                Some((arc.color, 3))
+            }
+            _ if let Track::Plan(spans) = &dial.track
+                && dot.in_band
+                && dot.fraction <= 1.0 =>
+            {
+                let total = spans.last().map_or(0.0, |&(end, _)| end);
+                let at = total * dot.fraction;
+                let i = spans.partition_point(|&(end, _)| end < at);
+                spans.get(i).and_then(|&(end, color)| {
+                    let start = if i == 0 { 0.0 } else { spans[i - 1].0 };
+                    let gap = (total * 0.012).min((end - start) / 4.0);
+                    (end - at > gap || end == total).then_some((color, 3))
+                })
+            }
+            _ if let Track::Solid(color) = dial.track
+                && dot.on_track =>
+            {
+                Some((color, 1))
+            }
+            _ if let Some(tick) = dot.tick => {
                 let style = if tick % 2 == 0 {
                     palette.muted
                 } else {
@@ -190,6 +210,22 @@ pub fn draw(
         }
     }
     canvas.dots(&dots);
+    let middle = area.y + (cy / CELL.1) as u16;
+    if matches!(dial.track, Track::Plan(_)) {
+        const WIDTH: u16 = 17;
+        stack(
+            canvas,
+            Rect::new(area.x, middle - 4, area.width, 7),
+            palette,
+            dial,
+        );
+        return Some(Rect::new(
+            area.x + (area.width - WIDTH) / 2,
+            (middle + 4).min(area.bottom() - 3),
+            WIDTH,
+            3,
+        ));
+    }
     let point = |fraction, reach| ring.point(fraction, reach);
     // The labels sit beyond the ticks, the half's over the crown and the others beside their ticks.
     for (index, tick) in dial.ticks.iter().enumerate() {
@@ -213,7 +249,6 @@ pub fn draw(
             &text,
         );
     }
-    let middle = area.y + (cy / CELL.1) as u16;
     stack(
         canvas,
         Rect::new(area.x, middle.saturating_sub(3), area.width, 7),
@@ -227,9 +262,20 @@ pub fn draw(
         area.width,
         &dial.note,
     );
+    None
 }
 
 pub fn readout(canvas: &mut Canvas, area: Rect, palette: &Palette, dial: &Dial) {
+    if area.height < 8 {
+        let line = dial
+            .label
+            .clone()
+            .and(format!("  {}", dial.value), palette.value)
+            .and(format!(" {}", dial.unit), palette.muted);
+        canvas.center(area.x, area.y, area.width, &line);
+        canvas.center(area.x, area.y + 1, area.width, &dial.note);
+        return;
+    }
     let top = area.y + area.height.saturating_sub(7) / 2;
     stack(canvas, Rect::new(area.x, top, area.width, 7), palette, dial);
     canvas.center(

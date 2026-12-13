@@ -2,10 +2,11 @@
 use super::{
     App, Overlay, SMALLEST, Target,
     chrome::{Chrome, Link},
-    console::{CANNOT_START, icon},
+    console::{CANNOT_START, Unit, icon},
     keys::{self, Action},
     paint::Canvas,
     paths::Readiness,
+    setup::Row,
 };
 use crate::{
     VERSION,
@@ -106,6 +107,7 @@ impl App {
     fn top_bar(&self, canvas: &mut Canvas, area: Rect) {
         let palette = &self.palette;
         canvas.fill(area, palette.surface);
+        let area = Rect::new(area.x + 1, area.y, area.width - 2, area.height);
         let host = self.config.url.as_ref().map(format::authority);
         let brand = Line::styled("◆", palette.stage(Stage::Latency))
             .and(" Graphite Meter", palette.heading)
@@ -185,6 +187,7 @@ impl App {
     fn bottom_bar(&self, canvas: &mut Canvas, area: Rect) {
         let palette = &self.palette;
         canvas.fill(area, palette.surface);
+        let area = Rect::new(area.x + 1, area.y, area.width - 2, area.height);
         let (word, tone) = self.status();
         let mut status = Line::styled(word, tone.bold());
         if let Some(run) = self
@@ -212,12 +215,16 @@ impl App {
         let bindings = self.bar_keys();
         let mut caps: Vec<(Line, Action)> = Vec::new();
         for binding in &bindings {
-            let Some((key, mut does)) = binding.help else {
+            let Some((key, does)) = binding.help else {
                 continue;
             };
-            if binding.action == Action::Start && self.view.run.is_some() {
-                does = "run again";
-            }
+            let does = match binding.action {
+                Action::Start if self.view.run.is_some() => "run again",
+                Action::Open if self.row() == Row::Servers => "choose",
+                Action::Open if self.row() == Row::Reset => "reset",
+                Action::Apply if matches!(self.overlay, Overlay::Connect(_)) => "connect",
+                _ => does,
+            };
             caps.push((
                 self.cap(key, does, self.hover == Some(Target::Cap(binding.action))),
                 binding.action,
@@ -230,16 +237,17 @@ impl App {
         while caps.len() > 1 && caps_width(&caps) > room {
             caps.remove(caps.len() - 2);
         }
+        if caps_width(&caps) > room {
+            caps.clear();
+        }
         if let Some(toast) = &self.toast {
             let room = room.saturating_sub(toast.text.width() as u16 + 5);
-            if caps_width(&caps[..1]) <= room {
-                while caps_width(&caps) > room {
-                    caps.pop();
-                }
+            while caps.len() > 1 && caps_width(&caps) > room {
+                caps.pop();
             }
         }
-        let total: u16 = caps.iter().map(|(cap, _)| cap.width() as u16 + 2).sum();
-        let mut x = area.right().saturating_sub(total + 1);
+        let total = caps_width(&caps);
+        let mut x = area.right().saturating_sub(total).saturating_add(1);
         // A notice takes the bar's middle while it lasts, the build otherwise.
         let free = (area.x + status.width() as u16 + 4, x.saturating_sub(2));
         match &self.toast {
@@ -273,7 +281,7 @@ impl App {
 
     fn bar_keys(&self) -> Vec<keys::Binding> {
         if self.editor().is_some() {
-            return keys::listed(keys::EDIT, |_| true);
+            return keys::listed(keys::EDIT, |action| action != Action::Cursor);
         }
         let wanted: &[Action] = match &self.overlay {
             Overlay::None | Overlay::Connect(_) if self.running() => {
@@ -285,22 +293,17 @@ impl App {
                 Action::Details,
                 Action::Help,
             ],
-            Overlay::Settings { .. } => &[
-                Action::Move,
-                Action::Adjust,
-                Action::Toggle,
-                Action::Open,
-                Action::Close,
-            ],
-            _ => &[
-                Action::Move,
-                Action::Scroll,
-                Action::Select,
-                Action::Apply,
-                Action::Browse,
-                Action::Cancel,
-                Action::Close,
-            ],
+            Overlay::Settings { .. } => match self.row() {
+                Row::Address | Row::Servers | Row::Reset => &[Action::Move, Action::Open],
+                Row::Protocol if self.fixed_protocol().is_some() => &[Action::Move],
+                Row::Stage(_) => &[Action::Move, Action::Adjust, Action::Toggle, Action::Open],
+                Row::Warmup | Row::Streams => &[Action::Move, Action::Adjust, Action::Open],
+                row if self.flag(row).is_some() => &[Action::Move, Action::Toggle],
+                _ => &[Action::Move, Action::Adjust],
+            },
+            Overlay::Chooser(_) => &[Action::Move, Action::Select, Action::Apply],
+            Overlay::SignIn(_) => &[Action::Browse, Action::Cancel],
+            Overlay::Details | Overlay::Help => &[Action::Scroll, Action::Close],
         };
         let listed = keys::listed(self.table(), |action| self.offers(action));
         let mut shown: Vec<_> = listed
@@ -332,6 +335,8 @@ impl App {
                 Overlay::SignIn(_) => ("Sign in", palette.warn),
                 _ if self.view.check == Check::SignIn => ("Sign in", palette.warn),
                 _ if self.could_not_start() => ("Could not start the test", palette.warn),
+                _ if self.checking() => ("Checking paths", palette.muted),
+                _ if self.view.check == Check::Ready => ("Ready", palette.ok),
                 _ => ("Not started", palette.muted),
             },
         }
@@ -364,11 +369,14 @@ impl App {
             inner,
             &Line::styled(title, palette.heading),
         );
-        let close = self.cap(
-            "esc",
-            "close",
-            self.hover == Some(Target::Cap(Action::Close)),
-        );
+        let dismiss = if self.editor().is_some() || matches!(self.overlay, Overlay::Chooser(_)) {
+            keys::CANCEL
+        } else {
+            keys::CLOSE
+        };
+        let target = Target::Cap(dismiss.action);
+        let (key, does) = dismiss.help.unwrap_or_default();
+        let close = self.cap(key, does, self.hover == Some(target));
         let close_width = close.width() as u16;
         canvas.line(
             sheet.right() - close_width - 2,
@@ -378,8 +386,14 @@ impl App {
         );
         canvas.hit(
             Rect::new(sheet.right() - close_width - 2, sheet.y + 1, close_width, 1),
-            Target::Cap(Action::Close),
+            target,
         );
+        let wrap = |text: &Line| {
+            let style = text.0.first().map_or(palette.muted, |span| span.style);
+            fill(&text.text(), usize::from(inner))
+                .into_iter()
+                .map(move |part| Line::styled(part, style))
+        };
         // Every entry as the lines it takes, and where the focused one starts.
         let mut lines: Vec<SheetLine> = Vec::new();
         let mut focused_line = None;
@@ -389,7 +403,7 @@ impl App {
                     if !lines.is_empty() {
                         lines.push((Line::default(), None));
                     }
-                    lines.push((Line::styled(heading, palette.heading), None));
+                    lines.push((Line::styled(heading, palette.heading), Some((index, None))));
                 }
                 Entry::Item {
                     label,
@@ -399,37 +413,30 @@ impl App {
                     if focus == Some(index) {
                         focused_line = Some(lines.len());
                     }
-                    let gap = usize::from(inner)
-                        .saturating_sub(label.width() + value.width())
-                        .max(2);
-                    let row = label
-                        .clone()
-                        .and(" ".repeat(gap), Style::default())
-                        .with(value.clone());
-                    lines.push((row.fit(usize::from(inner)), Some((index, *target))));
+                    let cells = usize::from(inner);
+                    let room = cells.saturating_sub(value.width());
+                    let row = match target {
+                        None if label.width() + 2 > room => {
+                            lines.push((label.clone().fit(cells), None));
+                            Line::default().pad(room)
+                        }
+                        Some(Target::Entry(_)) => {
+                            label.clone().fit(room.saturating_sub(2)).pad(room)
+                        }
+                        _ => label.clone().pad(room.max(label.width() + 2)),
+                    }
+                    .with(value.clone())
+                    .fit(cells);
+                    let target = target.filter(|_| self.editor().is_none());
+                    lines.push((row, Some((index, target))));
                 }
                 Entry::Text(text) => {
-                    for part in fill(&text.text(), usize::from(inner)) {
-                        lines.push((
-                            Line::styled(
-                                part,
-                                text.0.first().map_or(palette.muted, |span| span.style),
-                            ),
-                            None,
-                        ));
-                    }
+                    lines.extend(wrap(text).map(|part| (part, None)));
                 }
                 Entry::Gap => lines.push((Line::default(), None)),
             }
         }
-        let footer_lines: Vec<Line> = footer
-            .iter()
-            .flat_map(|line| {
-                fill(&line.text(), usize::from(inner))
-                    .into_iter()
-                    .map(|part| Line::styled(part, palette.muted))
-            })
-            .collect();
+        let footer_lines: Vec<Line> = footer.iter().flat_map(wrap).collect();
         let top = sheet.y + 3;
         let bottom = sheet
             .bottom()
@@ -444,6 +451,9 @@ impl App {
             let y = top + offset as u16;
             let row = Rect::new(sheet.x + 1, y, width - 2, 1);
             if let Some((index, target)) = item {
+                if offset + 1 == shown && matches!(entries[*index], Entry::Heading(_)) {
+                    break;
+                }
                 let lit = focus == Some(*index);
                 let hovered = target.is_some() && self.hover == *target;
                 if lit || hovered {
@@ -509,13 +519,19 @@ impl App {
             inner.width,
             &Line::styled("Connect to a server", palette.heading),
         );
+        let message = |canvas: &mut Canvas, offset: u16, text: &str, style| {
+            let lines = fill(text, usize::from(inner.width));
+            for (index, line) in lines.into_iter().take(2).enumerate() {
+                canvas.line(
+                    inner.x,
+                    inner.y + offset + index as u16,
+                    inner.width,
+                    &Line::styled(line, style),
+                );
+            }
+        };
         let lead = "Enter the address of your Graphite Meter server, or paste it.";
-        canvas.line(
-            inner.x,
-            inner.y + 2,
-            inner.width,
-            &Line::styled(lead, palette.muted),
-        );
+        message(canvas, 2, lead, palette.muted);
         let field = Rect::new(inner.x, inner.y + 4, inner.width, 1);
         canvas.fill(field, palette.raised);
         if let Some(editor) = self.editor() {
@@ -527,48 +543,27 @@ impl App {
             );
         }
         let host = self.config.url.as_ref().map_or_default(format::authority);
-        let failure = self.start_failure();
-        let warn = |text: String| Line::styled(text, palette.warn);
-        let [said, next] = match (
-            self.editor().and_then(|editor| editor.error.clone()),
-            failure,
+        match (
+            self.editor().and_then(|editor| editor.error.as_deref()),
+            self.start_failure(),
         ) {
-            (Some(error), _) => [
-                Line::styled(
-                    error,
-                    Style {
-                        bold: false,
-                        ..palette.err
-                    },
-                ),
-                Line::default(),
-            ],
-            _ if self.checking() && !host.is_empty() => [
-                Line::styled(self.spinner(), palette.accent)
-                    .and(format!(" Checking {host}…"), palette.muted),
-                Line::default(),
-            ],
+            (Some(error), _) => message(canvas, 6, error, palette.warn),
+            _ if self.checking() && !host.is_empty() => {
+                let status = Line::styled(self.spinner(), palette.accent)
+                    .and(format!(" Checking {host}…"), palette.muted);
+                canvas.line(inner.x, inner.y + 6, inner.width, &status);
+            }
             (None, Some(text)) => {
+                let failure = Line::styled(text, palette.warn).fit(usize::from(inner.width));
+                canvas.line(inner.x, inner.y + 6, inner.width, &failure);
                 let next = match self.address_failed() {
                     true => "Check the address and that the server is running; Enter tries again.",
                     false => "Enter tries again.",
                 };
-                [warn(text), Line::styled(next, palette.muted)]
+                message(canvas, 7, next, palette.muted);
             }
-            (None, None) => [Line::default(), Line::default()],
-        };
-        canvas.line(
-            inner.x,
-            inner.y + 6,
-            inner.width,
-            &said.fit(usize::from(inner.width)),
-        );
-        canvas.line(
-            inner.x,
-            inner.y + 7,
-            inner.width,
-            &next.fit(usize::from(inner.width)),
-        );
+            (None, None) => {}
+        }
         // Remembering is the user's choice: the switch, lit under the pointer, and its key.
         let switch = Rect::new(inner.x, inner.y + 9, inner.width, 1);
         if self.hover == Some(Target::Remember) {
@@ -614,10 +609,7 @@ impl App {
             &Line::styled(format!("Sign in to {}", prompt.issuer), palette.heading),
         );
         let status = match sign_in.opened {
-            false => Line::styled(
-                "Open the sign-in page and check that it shows this code.",
-                palette.muted,
-            ),
+            false => Line::styled("Open the sign-in page and verify this code.", palette.muted),
             true => Line::styled(self.spinner(), palette.accent)
                 .and(" Waiting for approval…", palette.muted),
         };
@@ -815,18 +807,27 @@ impl App {
                     "Median {median} · P95 {p95} · {} replies",
                     format::count(summary.replies)
                 );
-                entries.push(item(format::population(stage), value));
+                entries.push(item(format::compact_population(stage), value));
+            }
+        }
+        if let Some(run) = &self.view.run {
+            let unit = Unit::of(run.peak);
+            for result in &run.results {
+                let stage = result.stage;
+                let facts = self.facts(stage, Some(result), unit);
+                if facts.is_empty() {
+                    continue;
+                }
+                entries.push(Entry::Heading(format!(
+                    "{} {}",
+                    icon(stage),
+                    format::label(stage)
+                )));
+                entries.extend(facts.into_iter().map(|(label, value)| item(label, value)));
             }
         }
         entries.push(Entry::Heading("Build".into()));
         entries.push(item("Client", VERSION.into()));
         entries
-    }
-
-    pub(super) fn stage_on(&self, stage: Stage) -> bool {
-        match self.running() {
-            true => self.plan().iter().any(|(own, _)| *own == stage),
-            false => self.config.stages.contains(&stage),
-        }
     }
 }

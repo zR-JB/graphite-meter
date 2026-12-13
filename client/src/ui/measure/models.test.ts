@@ -17,7 +17,7 @@ import {
   type LiveEvidence,
 } from "./cards-model";
 import { lanesAxisMs, nearestMetric, present, stepMetric, values } from "./lanes-model";
-import { Lane, monotoneTangents, replyBars } from "./strip-model";
+import { Lane, monotoneTangents, replyBars, sharedSpan, stripScale } from "./strip-model";
 import type { ThroughputSample } from "../../app/series";
 
 const bucket = (startT: number, lo: number, hi: number, median = (lo + hi) / 2): LatencyBucket => ({
@@ -31,6 +31,25 @@ const bucket = (startT: number, lo: number, hi: number, median = (lo + hi) / 2):
   maxRttMs: hi,
   pingCount: 2,
   timeoutCount: 0,
+});
+
+test("aligned strips read elapsed time from each window and stop at its own last evidence", () => {
+  const common = sharedSpan([4_000, 10_000, 0]);
+  const idle = stripScale(800, 4_000, common, 400);
+  const down = stripScale(5_600, 10_000, common, 400);
+  const [reply] = replyBars([bucket(1_200, 8, 11)], "latency", 800, 4_000, idle.covered);
+  expect(idle.x(reply!.t)).toBe(20);
+  expect(down.x(6_100)).toBe(idle.x(reply!.t));
+  expect(idle.time(0.05)).toBe(reply!.t);
+  expect(down.time(0.05)).toBe(6_100);
+  expect(idle.covered).toBe(160);
+  expect(idle.time(0.8)).toBe(4_800);
+  expect(down.time(0.8)).toBe(13_600);
+
+  const separate = sharedSpan([4_000, 3_600_000]);
+  const narrow = stripScale(800, 4_000, separate, 200);
+  expect(narrow.time(0.5)).toBe(2_800);
+  expect(narrow.x(4_800)).toBe(200);
 });
 
 test("reply bars join whole buckets to a bar's pitch, and a live bar only grows as its buckets close", () => {
@@ -135,9 +154,10 @@ test("the lanes' axis follows their P90s, and a reading walks the drawn marks al
   // The latest reply sits where its value is, and P95 has no mark to read.
   const row = values(summary(5, 8, 12), 6);
   expect(present(row)).toEqual(["min", "p10", "current", "center", "p90", "max"]);
-  expect(nearestMetric(row, 6.4)).toBe("current");
-  expect(nearestMetric(row, 13.9)).toBe("p90");
-  expect(nearestMetric(values(null), 3)).toBeNull();
+  expect(nearestMetric(row, 6.4, 20)).toBe("current");
+  expect(nearestMetric(row, 13.9, 20)).toBe("p90");
+  expect(nearestMetric(row, 19, 20)).toBe("max");
+  expect(nearestMetric(values(null), 3, 20)).toBeNull();
   expect(stepMetric(row, "current", "ArrowRight")).toBe("center");
   expect(stepMetric(row, null, "ArrowLeft")).toBe("max");
   expect(stepMetric(row, "min", "ArrowLeft")).toBe("min");
@@ -351,6 +371,12 @@ test("shown together, the latency card reads the server latency is shown for, he
   ]);
   // A lens on one server reads that server alone; with no result yet, the run's own and the live replies.
   expect(shown("near", "far").latency).toBe(far.latency as never);
+  const missing = shown("unreached");
+  expect([missing.status.latency, missing.latency, missing.idle]).toEqual([
+    "unreached",
+    null,
+    null,
+  ]);
   expect(
     shownEvidence({ table: null, details: null, lens: "", focus: "far", run, idle: live }).idle,
   ).toBe(live);

@@ -7,7 +7,7 @@ use super::{
 use crate::{
     events::{Event, Run, Running},
     measure::latency::Summary,
-    model::{Dir, Direction, Stage, StageStatus, selection},
+    model::{Dir, Direction, Outcome, Stage, StageStatus, selection},
     text::Line,
 };
 use graphite_meter_proto::catalog::ServerId;
@@ -18,6 +18,14 @@ use std::{
 
 /// The needle closes on its reading by e⁻¹ every 110 ms, so it rises, falls and drains without a jump.
 const NEEDLE: f64 = 0.11;
+const MAX_GLIDE: Duration = Duration::from_millis(400);
+
+#[derive(Debug, Clone, Copy)]
+struct Needle {
+    shown: f64,
+    at: Instant,
+    moving: bool,
+}
 
 #[derive(Debug, Default)]
 pub struct Live {
@@ -27,8 +35,8 @@ pub struct Live {
     /// Scales the dial while idle latency is measured, in milliseconds. It only grows during a run.
     pub rtt_scale: f64,
     pub pick: Option<ServerId>,
-    /// Records where the needle stands, 0 to 1 of the sweep, and when it last moved.
-    needle: Cell<(f64, Option<Instant>)>,
+    pub reading: usize,
+    needle: Cell<Option<Needle>>,
     sweep: Option<(Instant, f64)>,
 }
 
@@ -50,12 +58,19 @@ impl Glide {
         self.from + (self.to - self.from) * share.min(1.0)
     }
 
-    /// Glides toward `to` from where the value stands at `now`. A first value snaps.
+    pub fn fresh(&self, now: Instant) -> bool {
+        self.at
+            .is_some_and(|at| now.saturating_duration_since(at) <= MAX_GLIDE)
+    }
+
     fn toward(self, to: f64, now: Instant) -> Self {
-        let over = self.at.map_or(Duration::ZERO, |at| {
-            now.saturating_duration_since(at)
-                .clamp(Duration::from_millis(50), Duration::from_millis(400))
-        });
+        let over = self
+            .at
+            .map(|at| now.saturating_duration_since(at))
+            .filter(|&gap| gap < Duration::from_secs(2))
+            .map_or(Duration::ZERO, |gap| {
+                gap.clamp(Duration::from_millis(50), MAX_GLIDE)
+            });
         Self {
             from: self.value(now),
             to,
@@ -78,6 +93,7 @@ impl Live {
             Event::RunStarted { .. } => *self = Self::default(),
             Event::StageStarted(_) => {
                 (self.since, self.shown) = (Some(now), Dir::default());
+                self.hide_needle();
                 self.probes.clear();
             }
             Event::Measuring(_) => self.since = Some(now),
@@ -116,7 +132,11 @@ impl Live {
                     self.rtt_scale = self.rtt_scale.max(ceiling);
                 }
             }
-            Event::RunFinished { .. } => self.sweep = Some((now, self.needle.get().0)),
+            Event::RunFinished {
+                outcome: Outcome::Complete | Outcome::Partial,
+                ..
+            } => self.retarget(now),
+            Event::RunFinished { .. } => self.hide_needle(),
             Event::Checking(_)
             | Event::Prepared { .. }
             | Event::CheckFailed(_)
@@ -127,35 +147,42 @@ impl Live {
         }
     }
 
+    pub fn hide_needle(&self) {
+        self.needle.set(None);
+    }
+
+    pub fn retarget(&mut self, now: Instant) {
+        self.sweep = self.needle.get().map(|n| (now, n.shown));
+    }
+
     pub fn needle(&self, to: f64, now: Instant) -> f64 {
         let to = to.clamp(0.0, 1.0);
-        let (at, then) = self.needle.get();
-        let shown = match then {
-            Some(then) => {
-                to + (at - to) * (-now.saturating_duration_since(then).as_secs_f64() / NEEDLE).exp()
-            }
-            None => to,
+        let shown = if let Some((at, from)) = self.sweep {
+            let t = (now.saturating_duration_since(at).as_secs_f64() / 0.2).min(1.0);
+            from + (to - from) * t * t * (3.0 - 2.0 * t)
+        } else if let Some(n) = self.needle.get() {
+            let gap = now.saturating_duration_since(n.at).as_secs_f64();
+            to + (n.shown - to) * (-gap / NEEDLE).exp()
+        } else {
+            to
         };
-        self.needle.set((shown, Some(now)));
+        let moving = (to - shown).abs() > 0.001;
+        let shown = if moving { shown } else { to };
+        self.needle.set(Some(Needle {
+            shown,
+            at: now,
+            moving,
+        }));
         shown
     }
 
-    /// Sweeps a result arc to `to` from where the needle stood over at most 0.9 s, easing out.
-    pub fn swept(&self, to: f64, now: Instant) -> f64 {
-        let Some((at, from)) = self.sweep else {
-            return to;
-        };
-        let over = (0.9 * (1.0 - from)).max(0.36);
-        let share = (now.saturating_duration_since(at).as_secs_f64() / over).min(1.0);
-        to.min(from + (1.0 - from) * (1.0 - (1.0 - share).powi(3)))
-    }
-
-    pub fn moving(&self, now: Instant) -> bool {
-        let sweeping = self
-            .sweep
-            .is_some_and(|(at, _)| now.saturating_duration_since(at) < Duration::from_secs(1));
-        let (needle, _) = self.needle.get();
-        sweeping || needle > 1e-3 && self.sweep.is_none()
+    pub fn moving(&self, now: Instant, measuring: bool) -> bool {
+        self.needle.get().is_some_and(|n| n.moving)
+            || measuring
+                && Direction::BOTH.into_iter().any(|direction| {
+                    let rate = self.shown[direction];
+                    rate.from != rate.to && rate.at.is_some_and(|at| now < at + rate.over)
+                })
     }
 }
 

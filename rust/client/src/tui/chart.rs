@@ -13,7 +13,8 @@ pub fn line(
     points: &[Point],
     head: Option<(f64, f64)>,
     (top, window): (f64, (f64, f64)),
-    (color, tip, field): (Color, Color, Option<Color>),
+    (color, tip, field): (Color, Color, Color),
+    downward: bool,
 ) {
     let mut dots = Dots::new(area);
     let (across, down) = dots.size();
@@ -22,6 +23,7 @@ pub fn line(
         let share = (value / top).clamp(0.0, 1.0);
         (down - 1) as isize - (share * (down - 1) as f64).round() as isize
     };
+    let row = |y| if downward { (down - 1) as isize - y } else { y };
     let last = points
         .last()
         .map_or(f64::NEG_INFINITY, |point| point.at.as_secs_f64());
@@ -65,27 +67,25 @@ pub fn line(
             }
         });
         for dot in from.min(y)..=from.max(y) {
-            dots.set(x as isize, dot, color, 1);
+            dots.set(x as isize, row(dot), color, 1);
         }
         (previous, tipped) = (Some(y), Some((x, y)));
     }
     if let Some((x, y)) = tipped.filter(|_| head.is_some()) {
-        dots.set(x as isize, y, tip, 2);
+        dots.set(x as isize, row(y), tip, 2);
     }
-    if let Some(field) = field {
-        // The area starts in the line's own cell when the line runs in its upper half, else in the cell under it.
-        let rows = area.height;
-        for (column, crest) in crests.iter().enumerate() {
-            let Some(crest) = *crest else { continue };
-            let first = (crest / 4 + isize::from(crest % 4 > 1)) as u16;
-            for row in first..rows {
-                let share = 0.05 + 0.2 * (1.0 - f64::from(row) / f64::from(rows));
-                let cell = Rect::new(area.x + column as u16, area.y + row, 1, 1);
-                canvas.fill(cell, crate::style::mix(color, field, share));
-            }
+    let rows = area.height;
+    for (column, crest) in crests.iter().enumerate() {
+        let Some(crest) = *crest else { continue };
+        let first = (crest / 4 + isize::from(crest % 4 > 1)) as u16;
+        for offset in first..rows {
+            let share = 0.03 + 0.10 * (1.0 - f64::from(offset) / f64::from(rows));
+            let y = if downward { rows - 1 - offset } else { offset };
+            let cell = Rect::new(area.x + column as u16, area.y + y, 1, 1);
+            canvas.fill(cell, crate::style::mix(color, field, share));
         }
     }
-    canvas.dots(&dots);
+    canvas.trace(&dots);
 }
 
 fn between(before: &Point, after_at: f64, after: Option<f64>, at: f64) -> f64 {

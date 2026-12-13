@@ -56,6 +56,19 @@ Open `http://SERVER_IP:7246`. Over plain HTTP the test uses HTTP/1.1 and WebSock
 the [native listeners](docs/DEPLOYMENT.md#native-listeners) or a
 [reverse proxy](docs/DEPLOYMENT.md#reverse-proxies), and WebTransport needs the native HTTP/3 listener.
 
+## Running a test
+
+Use the stage switches to choose what to measure. Each arc shows its stage’s share of the estimated time.
+The connection check shows the selected server, the verified paths and the round trip during that check.
+The test measures idle and loaded latency separately.
+
+Select **Start test** below the estimate to run latency, download and upload by default. The switches show
+progress during the test. For simultaneous download and upload, turn on **Bidirectional stage** under
+**Settings → Duration**. When off, it disappears from the main screen.
+
+On a phone, tap a result to show it on the dial and graph. **Compare latency** shows how the round trips
+changed under load. **Stages** beside **Run again** edits the next test and leaves the readings intact.
+
 ## Terminal
 
 <div align="center">
@@ -90,7 +103,9 @@ graphite-meter-client --url https://meter.example.net --server frankfurt --serve
 
 </div>
 
-History keeps up to 2,000 results in the browser and shows the columns you choose.
+History keeps up to 2,000 results in the browser and shows the columns you choose. For a test with several
+servers, open the comparison beside the server selector to see each server’s readings and any failures.
+The comparison is available after the test and in History.
 
 ## Documentation
 
