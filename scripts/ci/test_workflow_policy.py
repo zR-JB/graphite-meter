@@ -192,6 +192,8 @@ MUTATIONS: tuple[tuple[str, str | None, str, str], ...] = (
     (".github/CODEOWNERS", "rust-toolchain.toml              @zR-JB\n", "",
      r"without an owner: \['rust/rust-toolchain.toml'\]"),
     ("rust/server/tools/build.rs", None, "fn main() {}\n", r"without an owner: \['rust/server/tools/build.rs'\]"),
+    (".github/dependabot.yml", "  - package-ecosystem: rust-toolchain\n    directory: /rust\n",
+     "", "must update rust-toolchain in /rust"),
     (".github/dependabot.yml", "  - package-ecosystem: cargo\n    directory: /rust\n",
      "  - package-ecosystem: cargo\n    directory: /\n", "must update cargo in /rust"),
 )

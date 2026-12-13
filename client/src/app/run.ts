@@ -87,13 +87,7 @@ interface RunEnvironment {
 }
 
 export type Preparation =
-  | "idle"
-  | "waiting"
-  | "authenticating"
-  | "checking"
-  | "launching"
-  | "blocked"
-  | "failed";
+  "idle" | "waiting" | "authenticating" | "checking" | "launching" | "blocked" | "failed";
 /** What the console shows; `data-phase` carries it. */
 export type ShownPhase = "idle" | Phase | "complete" | "aborted";
 type Step = "preparing" | "running" | "finalizing";

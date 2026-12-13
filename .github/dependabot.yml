@@ -24,3 +24,7 @@ updates:
     groups:
       client-deps:
         patterns: ["*"]
+  - package-ecosystem: rust-toolchain
+    directory: /rust
+    schedule:
+      interval: weekly
