@@ -233,7 +233,11 @@ test("a missed final upload checkpoint is retried, and the lens and the dial rea
   await expect.poll(async () => (await dial()) === (await download())).toBe(true);
   const alone = await latencyCard();
   // Every server together again, latency shown for the second: the card is the second's, headline and spread.
-  await lens.fill("");
+  const graph = page.locator('.results .card[data-tone="download"] .graph');
+  await expect(graph).toHaveCount(0);
+  await page.getByRole("button", { name: "Show all servers" }).click();
+  await expect(lens).toHaveValue("");
+  await expect(graph).toHaveCount(1);
   await picker.fill("server-1");
   await expect.poll(latencyCard).toBe(alone);
   expect(await savedResult(page)).toEqual(saved);

@@ -316,8 +316,9 @@ function Lane(props: {
       const target = pct(value);
       if (!glide) {
         const idle = metric === "center" && stage === "latency" && props.idle();
-        if (idle) idle.set(target, { snap: true });
-        glides.set(metric, (glide = idle || new Glide(target)));
+        glide = idle || new Glide();
+        glide.set(target, { snap: true });
+        glides.set(metric, glide);
       }
       if (snap || glide.target !== target) glide.set(target, { snap });
     }
@@ -338,26 +339,34 @@ function Lane(props: {
     node.style.left = `${left}%`;
     if (width !== undefined) node.style.width = `${Math.max(0, width)}%`;
   };
+  const spread = (
+    node: HTMLElement,
+    low: number | null,
+    high: number | null,
+    middle: number | null,
+  ) => {
+    if (low === null || high === null) return attach(node, false);
+    if (!node.isConnected) {
+      node.style.transformOrigin =
+        middle !== null && high > low ? `${(100 * (middle - low)) / (high - low)}% center` : "";
+      attach(node, true);
+    }
+    place(node, low, high - low);
+  };
   function draw(now: number): boolean {
     const at = (metric: (typeof GLIDED)[number]) => glides.get(metric)?.at(now) ?? null;
     let moving = false;
     for (const glide of glides.values()) moving ||= glide.at(now) !== glide.target;
+    const middle = at("center");
     const min = at("min");
     const max = at("max");
-    const whisker = min !== null && max !== null;
-    attach(range, whisker);
-    if (whisker) place(range, min, max - min);
-    const over = whisker && overflow.peek();
+    spread(range, min, max, middle);
+    const over = min !== null && max !== null && overflow.peek();
     attach(reach, over);
     if (over) place(reach, max);
-    const p10 = at("p10");
-    const p90 = at("p90");
-    const box = p10 !== null && p90 !== null;
-    attach(band, box);
-    if (box) place(band, p10, p90 - p10);
+    spread(band, at("p10"), at("p90"), middle);
     // Under the box, clear of the whisker: a bracket from the idle median to a loaded median, what the load added.
     const base = props.idle();
-    const middle = at("center");
     const from = base !== null && stage !== "latency" ? base.at(now) : null;
     const comparison = from !== null && middle !== null && middle !== from;
     attach(span, comparison);

@@ -89,7 +89,7 @@
     width: 16px;
     height: 16px;
     border-radius: var(--r-well);
-    background: var(--brand);
+    background: var(--text-soft);
     translate: 0 -50%;
     transition:
       translate var(--dur-graph) var(--ease-spring),
@@ -97,6 +97,7 @@
   }
   .switch input:checked + .switch-track {
     & .switch-knob {
+      background: var(--brand);
       translate: 16px -50%;
     }
   }
@@ -128,8 +129,20 @@
     }
   }
   .server-scope {
+    min-width: 0;
     max-width: 100%;
+    white-space: nowrap;
     text-overflow: ellipsis;
+    & selectedcontent {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    & option {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
 
     /* Sized to the shown choice, so the chevron stays by it however long another server's name is. */
     &.quiet {

@@ -781,11 +781,24 @@ test("Start and the duration presets stay usable across layouts and latency chan
   }
   const quick = page.getByRole("group", { name: "Test duration" });
   await quick.getByRole("button", { name: "Long" }).click();
-  await expect(page.locator('.chip[data-tone="download"] .chip-tag')).toContainText("20 s");
+  const time = page.locator('.chip[data-tone="download"] .chip-tag');
+  await expect(time).toContainText("20 s");
+  const custom = quick.getByRole("button", { name: "Custom" });
+  await custom.click();
+  await page.evaluate(settled);
+  const field = page.locator('.quick-times [aria-label="Download stage time"]');
+  await field.fill("12");
+  await expect(time).toContainText("12 s");
+  await custom.click();
+  await expect(field).toHaveCount(0);
+  await page.evaluate(settled);
   await page.getByRole("switch", { name: /^Latency stage/ }).click();
   await expect(paths).toHaveCount(1);
   const settings = await openSettings(page);
   await page.evaluate(settled);
+  await expect(settings.getByRole("spinbutton", { name: "Download stage time" })).toHaveValue(
+    "12 s",
+  );
   const position = () =>
     page.locator(".run-button").evaluate((key: HTMLElement) => {
       const { x, y } = key.getBoundingClientRect();

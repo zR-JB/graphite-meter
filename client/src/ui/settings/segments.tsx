@@ -7,6 +7,7 @@ export interface Segment<T extends string> {
   /** Replaces the accessible name when the word alone is too short. */
   name?: string;
   tip?: () => string;
+  expanded?: () => boolean;
 }
 
 export function Segments<T extends string>(props: {
@@ -23,6 +24,7 @@ export function Segments<T extends string>(props: {
           type="button"
           aria-pressed={() => String(props.value() === option.value)}
           aria-label={option.name}
+          aria-expanded={option.expanded && (() => String(option.expanded!()))}
           disabled={() => props.disabled?.() ?? false}
           ref={option.tip && tip(option.tip)}
           onclick={() => props.choose(option.value)}

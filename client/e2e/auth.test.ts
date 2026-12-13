@@ -59,6 +59,23 @@ test("sign-in uses the shared surface and control radii in both themes", async (
   }
 });
 
+test.chrome("a phone can reveal its password and submit with full touch targets", async (page) => {
+  await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await open(page, `${locked.url}/login`, { servers: [{ id: "self", url: locked.url }] });
+  const targets = await page.evaluate(() =>
+    [...document.querySelectorAll("button")].map((button) => {
+      const { width, height } = button.getBoundingClientRect();
+      return Math.min(width, height);
+    }),
+  );
+  expect(Math.min(...targets)).toBeGreaterThanOrEqual(44);
+  await page.getByRole("button", { name: "Show password" }).click();
+  await expect(page.locator("#password")).toHaveAttribute("type", "text");
+  await signIn(page);
+  await ready(page);
+});
+
 test("a signed-in protected home runs automatic, HTTP/3 and WebTransport paths", async (page) => {
   await open(page, `${locked.url}/login`, {
     servers: [{ id: "self", url: locked.url }],

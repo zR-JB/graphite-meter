@@ -695,7 +695,11 @@ export function Dial(props: {
                 <button
                   type="button"
                   aria-pressed={() => String(plotStage() === stage)}
-                  aria-label={label}
+                  aria-label={() => (props.wide() ? label() : undefined)}
+                  aria-description={() => {
+                    const shown = arc();
+                    return !props.wide() && shown ? arcLabel(shown) : undefined;
+                  }}
                   data-tone={stage}
                   ref={tip(label)}
                   onclick={() => selected.set(stage)}

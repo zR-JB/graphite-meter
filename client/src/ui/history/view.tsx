@@ -27,7 +27,6 @@ export function ViewControl(props: {
       props.onColumns(HISTORY_COLUMNS.filter((each) => each === column || shown.includes(each)));
     else if (shown.length > 1) props.onColumns(shown.filter((each) => each !== column));
   };
-  const check = (on: () => boolean) => <span>{() => on() && <Icon name="check" />}</span>;
   return (
     <div class="view-control">
       <button
@@ -70,7 +69,7 @@ export function ViewControl(props: {
                 disabled={() => on() && props.columns().length === 1}
                 onclick={() => toggle(column)}
               >
-                {check(on)}
+                <span class="check" aria-hidden="true" />
                 <span>{SORT_LABEL[column]}</span>
               </button>
             );
@@ -105,7 +104,7 @@ export function ViewControl(props: {
                   tabindex={() => (chosen() ? 0 : -1)}
                   onclick={() => props.onSort(option(), naturalDescending(option()))}
                 >
-                  {check(chosen)}
+                  <span class="check" aria-hidden="true" />
                   <span>{SORT_LABEL[option()]}</span>
                 </button>
               );

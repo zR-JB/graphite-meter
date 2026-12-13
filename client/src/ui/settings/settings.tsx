@@ -178,9 +178,9 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
   };
 
   const empty = signal(false);
+  let panel: HTMLDivElement;
   const filter = (field: HTMLInputElement) => {
     const terms = field.value.trim().toLowerCase().split(/\s+/);
-    const panel = field.closest(".settings")!;
     let found = false;
     for (const section of panel.querySelectorAll<HTMLElement>(":scope > .group, :scope > .reset")) {
       const text = section.textContent.toLowerCase();
@@ -188,7 +188,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
       found ||= !section.hidden;
     }
     empty.set(!found);
-    panel.closest(".sheet-body")!.scrollTop = 0;
+    panel.scrollTop = 0;
   };
   const search = (
     <input
@@ -217,8 +217,8 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
 
   return (
     <>
-      <div class="settings">
-        <div class="settings-search">{search}</div>
+      <div class="settings-search">{search}</div>
+      <div class="panel-body sheet-body settings" ref={(node) => (panel = node)}>
         <Show when={empty}>
           {() => <p role="status">No matching settings. Try “units” or “streams”.</p>}
         </Show>
@@ -252,7 +252,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
         <Show when={answered}>
           {() => (
             <>
-              <DurationGroup app={app} edits={edits} custom={custom} />
+              <DurationGroup app={app} settings={{ edits, custom }} />
 
               <section class="group">
                 <h3>Display</h3>

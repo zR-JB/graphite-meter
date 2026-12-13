@@ -268,7 +268,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
   );
 
   return (
-    <section class="infra">
+    <section class="panel-body sheet-body infra">
       <div class="group server-card">
         <h3>Test server</h3>
         <dl class="kv" ref={tipGroup}>

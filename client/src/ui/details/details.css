@@ -2,6 +2,7 @@
 @layer components {
   .infra {
     display: grid;
+    align-content: start;
     gap: var(--space-5);
 
     & dl {

@@ -67,6 +67,8 @@ export const CARDS = {
   timeout: "timeout",
   probeTimeout: "Probe timeout",
   rate: "Rate",
+  graphScope: "Transfer graphs combine all servers.",
+  showAll: "Show all servers",
   idleOverTime: "Idle latency over time",
   overTime: (stage: string) => `${stage} over time`,
 } as const;

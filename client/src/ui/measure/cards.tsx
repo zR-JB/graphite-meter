@@ -656,5 +656,19 @@ export function ResultCards(props: {
     untrack(() => announce(resultSentence(cards)));
   });
 
-  return <Summary stages={props.stages} card={card} />;
+  return (
+    <>
+      <Show when={() => lens() && props.stages().some((stage) => stage !== "latency")}>
+        {() => (
+          <div class="graph-scope">
+            {CARDS.graphScope}
+            <button type="button" class="btn" onclick={() => live.showServer("")}>
+              {CARDS.showAll}
+            </button>
+          </div>
+        )}
+      </Show>
+      <Summary stages={props.stages} card={card} />
+    </>
+  );
 }

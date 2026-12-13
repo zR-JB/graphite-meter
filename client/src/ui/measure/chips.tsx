@@ -190,7 +190,7 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
   const bar = (
     <span class="chip-bar" aria-hidden="true">
       {lead}
-      {fill}
+      <span class="chip-window">{fill}</span>
     </span>
   ) as HTMLElement;
   // The warmup's share of the stage as planned; a stage without one fills the whole bar.
@@ -202,7 +202,6 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
   effect(() => {
     const share = leadShare();
     bar.style.setProperty("--lead", `${share * 100}%`);
-    bar.style.setProperty("--window", share ? `calc(${share * 100}% + 2px)` : "0px");
   });
   const full = new Figure("full");
   const short = new Figure("short");
@@ -246,7 +245,8 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
     const next = settled ? 1 : clocked.peek() && !warming.peek() ? share : 0;
     // Plain transforms, not custom properties: Chrome then restyles each from its previous style.
     if (!(Math.abs(lit - warmed) < 5e-4)) lead.style.transform = `scaleX(${(warmed = lit)})`;
-    if (!(Math.abs(next - progress) < 5e-4)) fill.style.transform = `scaleX(${(progress = next)})`;
+    if (!(Math.abs(next - progress) < 5e-4))
+      fill.style.transform = `translateX(${((progress = next) - 1) * 100}%)`;
     if (timed.peek() && Math.round(clock / 100) !== tenths) {
       tenths = Math.round(clock / 100);
       full.set(fmtProgress(clock, length));
@@ -271,7 +271,7 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
   const button = (
     <button
       type="button"
-      class={() => `chip chip--${look()}${stopped() ? " stopped" : ""}`}
+      class={() => `btn btn-outline chip chip--${look()}${stopped() ? " stopped" : ""}`}
       data-tone={stage}
       role="switch"
       aria-checked={() => (selected() ? "true" : "false")}
@@ -330,9 +330,6 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
             </span>
           )}
         </Show>
-        <Show when={() => !run.running() || !locked()}>
-          {() => <span class="check" aria-hidden="true" />}
-        </Show>
       </span>
       {bar}
     </button>
@@ -359,8 +356,8 @@ export function RunButton(props: { app: App; shell: Shell; ready: Read<boolean> 
   return (
     <button
       type="button"
-      data-flip={() => (props.ready() ? undefined : "run")}
-      class={() => `run-button${busy() ? " running" : ""}${run.preparing() ? " pending" : ""}`}
+      data-flip={() => (props.ready() ? "start" : "run")}
+      class={() => `btn run-button${busy() ? " running" : ""}${run.preparing() ? " pending" : ""}`}
       aria-disabled={() => (blocker() ? "true" : "false")}
       aria-describedby={() => (idle() ? "run-duration" : undefined)}
       ref={tip(blocker)}

@@ -35,6 +35,9 @@ export function ServerScope(props: {
       disabled={() => props.disabled?.() ?? false}
       onchange={(event) => props.onChange(event.currentTarget.value)}
     >
+      {"HTMLSelectedContentElement" in window && (
+        <button type="button">{document.createElement("selectedcontent")}</button>
+      )}
       {props.aggregate && <option value="">{props.aggregate}</option>}
       <For each={props.servers} by={(server) => server.id}>
         {(server) => (

@@ -24,6 +24,21 @@ test.chrome(
       await open(page);
       const settings = await openSettings(page);
       expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+      for (const width of [280, 320, 390]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.evaluate(settled);
+        const clipped = await settings.locator(".segmented > button").all((buttons) =>
+          buttons
+            .filter((button) => {
+              const box = button.getBoundingClientRect();
+              return (
+                box.width > 0 && (box.width < 44 || button.scrollWidth > button.clientWidth + 1)
+              );
+            })
+            .map((button) => button.textContent),
+        );
+        expect(clipped, `settings at ${width}px`).toEqual([]);
+      }
       const preset = settings.getByRole("button", { name: "Custom", exact: true });
       const wire = settings.locator("label.switch", { hasText: "Show estimated wire rate" });
       const radio = settings.locator('input.check[type="radio"]:checked').nth(0);

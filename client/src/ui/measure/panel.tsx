@@ -23,7 +23,7 @@ import type { Shell } from "../shell/api";
 import { media } from "../shell/layout";
 import { ResultCards, ServerResults } from "./cards";
 import { causeAt } from "./cards-model";
-import { DurationPresets } from "../settings/duration";
+import { DurationGroup } from "../settings/duration";
 import { RunButton, StageTrack } from "./chips";
 import { LENS } from "./copy";
 import { Dial } from "./dial";
@@ -99,10 +99,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
         {() => (
           <>
             <Connection app={app} live={live} />
-            <div class="quick-duration">
-              <span>Duration</span>
-              <DurationPresets app={app} />
-            </div>
+            <DurationGroup app={app} />
           </>
         )}
       </Show>
