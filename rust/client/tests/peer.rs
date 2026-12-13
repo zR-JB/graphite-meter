@@ -3,12 +3,15 @@ use graphite_meter_client::{
     config::{Config, PathChoice},
     controller::{Command, Controller},
     events::{Event, Events},
-    model::Stage,
-    net::{Class, Client, Fault, ReadBuffer, Request, ThroughputPath},
+    model::{Dir, Stage},
+    net::{
+        Class, Client, Fault, ReadBuffer, Request, ThroughputPath, approval::Approval, topology,
+    },
     run::{prepare::prepare, upload::UploadSession},
 };
 use graphite_meter_net::{ConnectError, Pool, Proxy, Trust, Verify};
 use graphite_meter_proto::{
+    approval::challenge,
     discovery::{Protocol, ThroughputTransport},
     json,
     lease::LeaseRequest,
@@ -222,17 +225,108 @@ async fn an_empty_trust_store_fails_only_tls_connections() {
         .unwrap();
 }
 
-#[tokio::test]
-async fn grants_travel_only_in_authorization_and_a_refusal_drops_only_its_server_s() {
-    let (scratch, mut identity) = (
-        Scratch::new().unwrap(),
-        Identity::self_signed("localhost").unwrap(),
-    );
+fn trusted_peer(identity: &Identity) -> (Client, Scratch) {
+    let scratch = Scratch::new().unwrap();
     let client = trusting(
-        &scratch.file("root.pem", &identity.certificate).unwrap(),
+        &scratch.file("root.pem", &identity.ca).unwrap(),
         &scratch.dir("none").unwrap(),
     );
-    identity.ca = identity.certificate.clone();
+    (client, scratch)
+}
+
+#[tokio::test]
+async fn approval_retries_the_same_verifier_after_a_gateway_error_and_reports_a_client_limit() {
+    let identity = Identity::generate().unwrap();
+    let (client, _scratch) = trusted_peer(&identity);
+    let (listener, address) = local().await;
+    let issuer = origin("https", address);
+    let mut heads = peer(listener, Some(acceptor(&identity)), |n, _| match n {
+        0 => Some("HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n".into()),
+        1 => Some(ok(r#"{"token":"granted"}"#)),
+        _ => Some("HTTP/1.1 429 Too Many Requests\r\ncontent-length: 0\r\n\r\n".into()),
+    });
+    let approval = Approval::new(&issuer);
+    assert_eq!(approval.grant(&client).await, Ok("granted".into()));
+    for _ in 0..2 {
+        let (_, request) = heads.recv().await.unwrap();
+        assert!(request.starts_with("POST /auth/cli/token HTTP/1.1\r\n"));
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        let document: Value = serde_json::from_str(body).unwrap();
+        let verifier = document["verifier"].as_str().unwrap();
+        assert_eq!(verifier.len(), 64);
+        assert_eq!(
+            approval.url,
+            format!("{issuer}/auth/cli?challenge={}", challenge(verifier))
+        );
+    }
+    let full = Approval::new(&issuer)
+        .grant(&client)
+        .await
+        .unwrap_err()
+        .failure();
+    assert_eq!(full.reason, FailureReason::ClientLimit);
+}
+
+#[tokio::test]
+async fn authenticated_leases_stay_on_verified_same_host_targets_even_after_revocation() {
+    let identity = Identity::generate().unwrap();
+    let (client, _scratch) = trusted_peer(&identity);
+    let (listener, address) = local().await;
+    let issuer = origin("https", address);
+    let mut leasing = peer(listener, Some(acceptor(&identity)), |_, _| Some(ok(LEASE)));
+    let (secure, address) = local().await;
+    let target = origin("https", address);
+    let mut allowed = peer(secure, Some(acceptor(&identity)), |_, _| Some(ok("{}")));
+    let foreign = Origin::parse(&format!("https://{address}")).unwrap();
+    let (plain, address) = local().await;
+    let mut denied = peer(plain, None, |_, _| Some(ok("{}")));
+    let targets = [target.clone(), origin("http", address), foreign];
+    let grant = LeaseRequest {
+        measurements: 1,
+        sessions: 0,
+        uploads: 0,
+    };
+    client.grant(&issuer, "grant");
+    client.enroll(&issuer, &targets);
+    client.lease(&issuer, &targets, grant).await.unwrap();
+    assert!(
+        leasing
+            .recv()
+            .await
+            .unwrap()
+            .1
+            .contains("authorization: Bearer grant")
+    );
+    let (listener, address) = local().await;
+    let second = origin("https", address);
+    let _other = peer(listener, Some(acceptor(&identity)), |_, _| {
+        Some(ok(&LEASE.replace("\"t\"", "\"second\"")))
+    });
+    let shared = std::slice::from_ref(&target);
+    client.grant(&second, "other");
+    client.enroll(&second, shared);
+    client.lease(&second, shared, grant).await.unwrap();
+    probe(&client, Protocol::Http1, &target).await.unwrap();
+    let (_, head) = allowed.recv().await.unwrap();
+    assert!(
+        head.contains("graphite-meter-lease: t") && head.contains("authorization: Bearer grant")
+    );
+    for revoked in [false, true] {
+        if revoked {
+            client.upload_error(&issuer, "revoked");
+        }
+        for (target, heads) in [(&targets[1], &mut denied), (&targets[2], &mut allowed)] {
+            probe(&client, Protocol::Http1, target).await.unwrap();
+            let (_, head) = heads.recv().await.unwrap();
+            assert!(!head.contains("graphite-meter-lease:") && !head.contains("authorization:"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn grants_travel_only_in_authorization_and_a_refusal_drops_only_its_server_s() {
+    let identity = Identity::self_signed("localhost").unwrap();
+    let (client, _scratch) = trusted_peer(&identity);
     let refused = |request, _: &str| match request {
         1 => Some(
             "HTTP/1.1 403 Forbidden\r\ngraphite-meter-auth: required\r\ncontent-length: 0\r\n\r\n"
@@ -337,8 +431,7 @@ async fn upload(
     let session = UploadSession::open(
         &client,
         &path.origin,
-        &path,
-        Vec::new(),
+        topology(&path, Stage::Upload, Dir::default()),
         Duration::ZERO,
         Arc::default(),
         token,
@@ -422,8 +515,7 @@ async fn a_run_mints_its_receiver_with_its_lease_at_the_discovery_origin() {
     let open = UploadSession::open(
         &prepared.client,
         &prepared.servers[0].origin,
-        &paths.throughput,
-        Vec::new(),
+        topology(&paths.throughput, Stage::Upload, Dir::default()),
         Duration::ZERO,
         Arc::default(),
         CancellationToken::new(),
@@ -629,7 +721,7 @@ async fn deleted_lease(heads: &mut mpsc::UnboundedReceiver<(usize, String)>) -> 
 }
 
 #[test]
-fn quitting_ends_the_lease_of_the_idle_check() {
+fn quitting_ends_the_lease_of_an_idle_or_just_reused_check() {
     let peers = tokio::runtime::Runtime::new().unwrap();
     let (served, mut heads) = peers.block_on(async {
         let (listener, served) = local().await;
@@ -639,26 +731,29 @@ fn quitting_ends_the_lease_of_the_idle_check() {
         });
         (served, heads)
     });
-    let process = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    process.block_on(async {
-        let (events, mut received) = Events::channel();
-        let mut controller = Controller::new(true, Arc::new(Pool::inline()), events);
-        controller.command(Command::Check(downloads(
-            &origin("http", served),
-            Stage::Download,
-        )));
-        while !matches!(received.recv().await, Some(Event::Prepared { .. })) {}
-        controller.close().await;
-    });
-    drop(process);
-    let ended = peers.block_on(deleted_lease(&mut heads));
-    assert!(
-        ended.is_some_and(|head| head.contains("graphite-meter-lease: t\r\n")),
-        "the idle check's lease ended before the exit"
-    );
+    let config = downloads(&origin("http", served), Stage::Download);
+    for reuse in [false, true] {
+        let process = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        process.block_on(async {
+            let (events, mut received) = Events::channel();
+            let mut controller = Controller::new(true, Arc::new(Pool::inline()), events);
+            controller.command(Command::Check(config.clone()));
+            while !matches!(received.recv().await, Some(Event::Prepared { .. })) {}
+            if reuse {
+                controller.command(Command::Run(config.clone()));
+            }
+            controller.close().await;
+        });
+        drop(process);
+        let ended = peers.block_on(deleted_lease(&mut heads));
+        assert!(
+            ended.is_some_and(|head| head.contains("graphite-meter-lease: t\r\n")),
+            "the lease ended before the exit, reuse={reuse}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

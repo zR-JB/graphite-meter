@@ -12,28 +12,44 @@ import type {
   StageSetup,
 } from "../types";
 import type { Clock } from "./clock";
+import type { RunOptions } from "./run";
 import type { Activity } from "./schedule";
+
+export const fakeStreams: RunOptions["streams"] = (servers, activity) =>
+  new Map(
+    servers.map(({ server }) => [
+      server.id,
+      {
+        streams: {
+          down: +activity.transfer.includes("down"),
+          up: +activity.transfer.includes("up"),
+        },
+      },
+    ]),
+  );
 
 interface Timer {
   at: number;
-  id: number;
   fn: () => void;
 }
 
 export class FakeClock implements Clock {
   t = 0;
   #timers: Timer[] = [];
-  #ids = 0;
   now = () => this.t;
   epoch = () => 1_760_000_000_000 + this.t;
   after = (ms: number, fn: () => void) => {
-    const timer = { at: this.t + Math.max(0, ms), id: ++this.#ids, fn };
+    const timer = { at: this.t + Math.max(0, ms), fn };
     this.#timers.push(timer);
     return () => {
       const index = this.#timers.indexOf(timer);
       if (index >= 0) this.#timers.splice(index, 1);
     };
   };
+
+  wait(ms: number): Promise<void> {
+    return new Promise((resolve) => this.after(ms, resolve));
+  }
 
   every(ms: number, fn: () => void): () => void {
     let cancel = () => {};
@@ -45,10 +61,11 @@ export class FakeClock implements Clock {
     return () => cancel();
   }
 
-  async advance(ms: number): Promise<void> {
+  async advance(ms: number, done?: () => boolean): Promise<void> {
     const end = this.t + ms;
     for (;;) {
       await settled();
+      if (done?.()) return;
       let next: Timer | undefined;
       for (const timer of this.#timers) if (!next || timer.at < next.at) next = timer;
       if (!next || next.at > end) break;
@@ -63,24 +80,28 @@ export class FakeClock implements Clock {
 
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
+export interface PeerEvents extends StageEvents {
+  clock: FakeClock;
+}
+
 export interface Peer {
   id: string;
   /** Bytes per millisecond in each direction. */
   rate?: number;
   latency?: boolean;
   silent?(activity: Activity, measuredMs: number, dir: "down" | "up"): boolean;
-  prepare?(activity: Activity, events: StageEvents): void | Promise<void>;
-  replanned?(): void;
-  measure?(events: StageEvents, activity: Activity): void;
-  finish?(events: StageEvents): void | Promise<void>;
-  discard?(events: StageEvents, incomplete: boolean): void;
-  checkpoint?(signal: AbortSignal): Promise<Checkpoint | null> | undefined;
+  prepare?(activity: Activity, events: PeerEvents): void | Promise<void>;
+  replanned?(endsInMs: number): void;
+  measure?(events: PeerEvents, activity: Activity): void;
+  finish?(events: PeerEvents): void | Promise<void>;
+  discard?(events: PeerEvents, incomplete: boolean): void;
+  checkpoint?(signal: AbortSignal, events: PeerEvents): Promise<Checkpoint | null> | undefined;
   /** A measuring checkpoint answers the count at the moment it was asked, this long after. */
   checkpointLagMs?: number;
   replaceUpload?(signal: AbortSignal): Promise<void>;
   countAt?(at: number): number | null;
   /** The lanes report what they counted but had not reported yet, and may answer the time their count stands at. */
-  flush?(events: StageEvents, cutoff: number): void | number | Promise<void | number>;
+  flush?(events: PeerEvents, cutoff: number): void | number | Promise<void | number>;
   receives?: false;
   /** The server's auth check answers this when asked whether its sign-in or grant has ended. */
   signedOut?: boolean;
@@ -130,7 +151,8 @@ export function resources(
   calls: string[],
   clock: FakeClock,
 ): StageResources {
-  const { activity, events } = setup;
+  const { activity } = setup;
+  const events = { ...setup.events, clock };
   const rate = peer.rate ?? 1;
   const tag = `${peer.id}:${activity.stage}`;
   let measuring = false;
@@ -147,6 +169,7 @@ export function resources(
   };
   // Exactly `rate` per ms the download moved, as the lanes count it between reports.
   const counted = (at: number) => {
+    if (!peer.silent) return rate * (at - started);
     let total = 0;
     for (let ms = 0; ms < at - started; ms++)
       if (activity.transfer.includes("down") && !peer.silent?.(activity, ms, "down")) total += rate;
@@ -163,7 +186,7 @@ export function resources(
       await peer.prepare?.(activity, events);
     },
     replanned() {
-      peer.replanned?.();
+      peer.replanned?.(setup.endsIn());
     },
     measure() {
       measuring = true;
@@ -202,15 +225,13 @@ export function resources(
           ? null
           : receiver();
       return (
-        peer.checkpoint?.(signal) ??
+        peer.checkpoint?.(signal, events) ??
         (measuring && peer.checkpointLagMs
-          ? new Promise<Checkpoint | null>((resolve) =>
-              clock.after(peer.checkpointLagMs!, () => resolve(answer)),
-            )
+          ? clock.wait(peer.checkpointLagMs).then(() => answer)
           : Promise.resolve(answer))
       );
     },
-    countAt: async (at) => peer.countAt?.(at) ?? (measuring ? counted(at) : null),
+    countAt: async (at) => (peer.countAt ? peer.countAt(at) : measuring ? counted(at) : null),
     flush: async (cutoff) => (await peer.flush?.(events, cutoff)) ?? null,
     replaceUpload: (signal) => peer.replaceUpload?.(signal) ?? Promise.resolve(),
   };

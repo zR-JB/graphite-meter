@@ -2,7 +2,6 @@
 import { FAILURE_REASONS, knownReason, type FailureReason } from "../../protocol/reasons";
 import {
   coveredMs,
-  directions,
   MIN_EVIDENCE_MS,
   sufficient,
   type Interval,
@@ -13,7 +12,7 @@ import type { SpeedChange } from "../measure/live";
 import type { WireModel } from "../measure/overhead";
 import { minCoverage } from "../measure/stability";
 import type { Direction, HttpProtocol, Role, ServerIdentity } from "../types";
-import { STAGES, type Stage, type TransferStage } from "./schedule";
+import { directions, STAGES, type Stage, type TransferStage } from "./schedule";
 
 export type StageStatus = "complete" | "partial" | "failed" | "not-run";
 export type Outcome = "complete" | "partial" | "incomplete";
@@ -152,7 +151,7 @@ export function failureSentence(
         return `The connection to ${server} could not be checked before this test started.`;
     }
   const during = DURING[stage];
-  if (scope === "latency") {
+  if (stage === "latency" || scope === "latency") {
     const loaded = stage === "latency" ? "" : ` ${during}`;
     switch (known) {
       case "connection-lost":
@@ -179,7 +178,7 @@ export function failureSentence(
         return `${capital(during)}, latency probes to ${server} ran into a problem this page does not name.`;
     }
   }
-  const transfer = stage as TransferStage;
+  const transfer = stage;
   const lane = transfer !== "bidirectional" ? transfer : direction === "up" ? "upload" : "download";
   const within = transfer === "bidirectional" && direction ? " in the bidirectional transfer" : "";
   switch (known) {
@@ -254,10 +253,13 @@ export interface Grid {
 }
 type Graded = StageResults & Pick<RunResult, "stages" | "multiServer"> & { outcome?: Outcome };
 
-const order = (stage: Stage | "start") => (stage === "start" ? -1 : STAGES.indexOf(stage));
-
-const perStage = <T>(value: (stage: Stage) => T) =>
+export const perStage = <T>(value: (stage: Stage) => T) =>
   Object.fromEntries(STAGES.map((stage) => [stage, value(stage)])) as Record<Stage, T>;
+
+function outcomeOf(statuses: CellStatus[], failed: boolean): Outcome {
+  if (statuses.includes("failed") || statuses.includes("unreached")) return "incomplete";
+  return failed || statuses.includes("partial") ? "partial" : "complete";
+}
 
 /** The result as servers by stages, from what schema 6 saves; every surface reads its words from this. A `running`
  *  stage reads each server as it stands so far: failed there, gone before it, or still measuring as complete. */
@@ -307,14 +309,10 @@ export function grid(result: Graded, running: Stage | null = null): Grid {
       own.some((g) => g.stage === f.stage && g.scope === failureScope(g.stage));
     const causes: Cause[] = start
       ? [start]
-      : own.filter((f) => !consequence(f)).toSorted((a, b) => order(a.stage) - order(b.stage));
-    const outcome: Outcome = statuses.some(
-      (status) => status === "failed" || status === "unreached",
-    )
-      ? "incomplete"
-      : causes.length || statuses.includes("partial")
-        ? "partial"
-        : "complete";
+      : own
+          .filter((f) => !consequence(f))
+          .toSorted((a, b) => STAGES.indexOf(a.stage) - STAGES.indexOf(b.stage));
+    const outcome = outcomeOf(statuses, causes.length > 0);
     return { server, cells, outcome, causes };
   });
   const columns = perStage((stage): CellStatus => {
@@ -328,15 +326,10 @@ export function grid(result: Graded, running: Stage | null = null): Grid {
       : "partial";
   });
   const statuses = Object.values(columns);
-  const outcome: Outcome = statuses.some((status) => status === "failed" || status === "unreached")
-    ? "incomplete"
-    : failures.length || statuses.includes("partial")
-      ? "partial"
-      : "complete";
   return {
     rows,
     columns,
-    outcome,
+    outcome: outcomeOf(statuses, failures.length > 0),
     measured: statuses.some((status) => status === "complete" || status === "partial"),
     causes: rows.flatMap((row) => row.causes),
   };
@@ -352,12 +345,13 @@ const SAVED: Record<CellStatus, StageStatus> = {
 };
 
 const OUTCOMES: readonly Outcome[] = ["complete", "partial", "incomplete"];
+export const worseOutcome = (saved: Outcome = "complete", measured: Outcome) =>
+  OUTCOMES[Math.max(OUTCOMES.indexOf(saved), OUTCOMES.indexOf(measured))]!;
 
 /** The result with the grid's stages and outcome: what a run saves, and what History reads of any record. */
 export function graded<T extends Graded>(result: T): T & { outcome: Outcome } {
   const { columns, outcome } = grid(result);
   // Judging again only adds causes; a saved worse outcome had evidence a record no longer keeps.
-  const saved = OUTCOMES.indexOf(result.outcome ?? "complete");
   const { selection, servers, failures } = result.multiServer;
   // Before 0.14 a failure kept its lane's or server's text as its message; it reads as a sentence now.
   const said = failures.map((failure) => {
@@ -370,7 +364,7 @@ export function graded<T extends Graded>(result: T): T & { outcome: Outcome } {
   return {
     ...result,
     stages: perStage((stage) => SAVED[columns[stage]]),
-    outcome: OUTCOMES[Math.max(saved, OUTCOMES.indexOf(outcome))]!,
+    outcome: worseOutcome(result.outcome, outcome),
     multiServer: { ...result.multiServer, failures: said },
   };
 }

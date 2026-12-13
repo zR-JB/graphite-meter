@@ -494,7 +494,6 @@ impl Participant {
                 let session = UploadSession::open(
                     client,
                     &server.origin,
-                    path,
                     plans,
                     spacing(Direction::Up),
                     replaced,

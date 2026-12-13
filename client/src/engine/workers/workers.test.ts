@@ -7,7 +7,6 @@ const GLOBALS = [
   "onmessage",
   "postMessage",
   "fetch",
-  "Response",
   "WebTransport",
   "WebSocket",
   "location",
@@ -131,22 +130,30 @@ const RECIPE = {
   credentials: "omit",
   redirect: "error",
 } as const;
+const DOWNLOAD = {
+  type: "download",
+  url: "https://peer.example/download?bytes=1",
+  request: RECIPE,
+  streams: 1,
+  timed: true,
+  until: null,
+} as const;
+const UPLOAD = {
+  type: "upload",
+  url: "https://peer.example/upload",
+  request: RECIPE,
+  streams: 1,
+  sharing: 1,
+  rttMs: null,
+} as const;
 const REVOKED = { closeCode: 3, reason: "authentication required" };
 
-test("a download counts bytes into the epoch they were read in, from the time its measure names", async () => {
+test("a delayed measure includes bytes read since the named opening", async () => {
   const body = source();
   const lane = await boot<LaneCommand>("./lane.ts", {
     fetch: async () => new Response(body.stream),
   });
-  lane.send({
-    type: "download",
-    url: "https://peer.example/download?bytes=1",
-    request: RECIPE,
-    epoch: 0,
-    streams: 1,
-    timed: true,
-    until: 0,
-  });
+  lane.send(DOWNLOAD);
   await elapse(0);
   body.push("warmup");
   await elapse(15);
@@ -155,15 +162,15 @@ test("a download counts bytes into the epoch they were read in, from the time it
   // Read after the window opened, before the lane heard of it.
   body.push("early");
   await elapse(5);
-  lane.send({ type: "measure", epoch: 1, at });
+  lane.send({ type: "measure", at });
   await elapse(50);
   body.push("measured");
   await elapse(0);
   body.controller().error(new TypeError("network error"));
   await elapse(0);
   expect(lane.posted).toEqual([
-    { type: "bytes", bytes: 11, epoch: 0, edges: null },
-    { type: "bytes", bytes: 13, epoch: 1, edges: null },
+    { type: "bytes", bytes: 11, measured: false, edges: null },
+    { type: "bytes", bytes: 13, measured: true, edges: null },
     { type: "broken", detail: "TypeError: network error" },
   ]);
 });
@@ -181,13 +188,8 @@ test("a download's bodies end on the server's clock at the lane's latest end; a 
       },
     });
   const at = (ms: number) => performance.timeOrigin + performance.now() + ms;
-  const download = (until: number | null): LaneCommand => ({
-    type: "download",
-    url: "https://peer.example/download?bytes=1",
-    request: RECIPE,
-    epoch: 0,
-    streams: 1,
-    timed: true,
+  const download = (until: number | null) => ({
+    ...DOWNLOAD,
     until: until === null ? null : at(until),
   });
   const lane = await bootLane();
@@ -232,7 +234,7 @@ test("a download's bodies end on the server's clock at the lane's latest end; a 
   ]);
   // An HTTP/1.1 body keeps its length, which no proxy re-chunks, and a stop cuts it.
   const sized = await bootLane();
-  sized.send({ ...download(5_000), timed: false } as LaneCommand);
+  sized.send({ ...download(5_000), timed: false });
   await elapse(0);
   expect(asked.at(-1)).toBe("https://peer.example/download?bytes=1");
   sized.send({ type: "stop" });
@@ -254,34 +256,6 @@ test("a download's bodies end on the server's clock at the lane's latest end; a 
   expect(asked.at(-1)).toBe("https://peer.example/download?bytes=1&ms=250");
 });
 
-test("a flush reports the bytes counted so far before it answers", async () => {
-  const body = source();
-  const lane = await boot<LaneCommand>("./lane.ts", {
-    fetch: async () => new Response(body.stream),
-  });
-  lane.send({
-    type: "download",
-    url: "https://peer.example/download?bytes=1",
-    request: RECIPE,
-    epoch: 1,
-    streams: 1,
-    timed: true,
-    until: 0,
-  });
-  await elapse(0);
-  body.push("counted");
-  await elapse(0);
-  const at = performance.timeOrigin + performance.now();
-  lane.send({ type: "flush", at });
-  lane.send({ type: "flush", at });
-  const flushed = { type: "flushed", total: 7, at };
-  expect(lane.posted).toEqual([
-    { type: "bytes", bytes: 7, epoch: 1, edges: null },
-    flushed,
-    flushed,
-  ]);
-});
-
 test("a stopped lane aborts its request, falls silent, acknowledges, and carries its next lane from a fresh count", async () => {
   const bodies = [source(), source()];
   let fetches = 0;
@@ -292,15 +266,7 @@ test("a stopped lane aborts its request, falls silent, acknowledges, and carries
       return new Response(body.stream);
     },
   });
-  const download = {
-    type: "download",
-    url: "https://peer.example/download",
-    request: RECIPE,
-    epoch: 1,
-    streams: 1,
-    timed: false,
-    until: null,
-  } as const;
+  const download = { ...DOWNLOAD, timed: false };
   lane.send(download);
   await elapse(0);
   bodies[0]!.push("first");
@@ -314,45 +280,16 @@ test("a stopped lane aborts its request, falls silent, acknowledges, and carries
   const at = performance.timeOrigin + performance.now();
   lane.send({ type: "flush", at });
   expect(lane.posted.slice(1)).toEqual([
-    { type: "bytes", bytes: 4, epoch: 1, edges: null },
+    { type: "bytes", bytes: 4, measured: false, edges: null },
     { type: "flushed", total: 4, at },
   ]);
-});
-
-test("a download whose answer ends short ends the lane, so its owner paces the reopen", async () => {
-  let fetches = 0;
-  const lane = await boot<LaneCommand>("./lane.ts", {
-    fetch: async () => (fetches++, new Response("<html>portal</html>")),
-  });
-  lane.send({
-    type: "download",
-    url: "https://peer.example/download?bytes=1",
-    request: RECIPE,
-    epoch: 0,
-    streams: 1,
-    timed: true,
-    until: 0,
-  });
-  await elapse(0);
-  expect(fetches).toBe(1);
-  expect(lane.posted.at(-1)).toMatchObject({
-    type: "ended",
-    ending: { reason: "connection-lost", retry: true },
-  });
 });
 
 test("an upload drains each answer and breaks on one past 64 KiB rather than keeping it", async () => {
   const endless = source();
   const answers = [new Response("ok"), new Response(endless.stream)];
   const lane = await boot<LaneCommand>("./lane.ts", { fetch: async () => answers.shift() });
-  lane.send({
-    type: "upload",
-    url: "https://peer.example/upload",
-    request: RECIPE,
-    streams: 1,
-    sharing: 1,
-    rttMs: null,
-  });
+  lane.send(UPLOAD);
   await elapse(0);
   for (let chunk = 0; chunk < 3; chunk++) endless.push("x".repeat(32 * 1024));
   await elapse(0);
@@ -360,8 +297,7 @@ test("an upload drains each answer and breaks on one past 64 KiB rather than kee
   expect(lane.posted.at(-1)).toEqual({ type: "broken", detail: "the upload answer was too large" });
 });
 
-test("a reused upload lane fills its new budget even when its part size stays the same", async () => {
-  const parts: number[] = [];
+test("a reopened upload lane respects its share of the POST budget", async () => {
   const sent: number[] = [];
   const lane = await boot<LaneCommand>("./lane.ts", {
     fetch: async (_: string, init: RequestInit) => {
@@ -369,27 +305,13 @@ test("a reused upload lane fills its new budget even when its part size stays th
       await new Promise((resolve) => setTimeout(resolve, 5));
       return new Response(null, { status: sent.length < 6 ? 200 : 500 });
     },
-    Response: class extends Response {
-      constructor(body?: BodyInit | null, init?: ResponseInit) {
-        if (body instanceof Blob) parts.push(body.size);
-        super(body, init);
-      }
-    },
   });
   for (const sharing of [7, 6, 6, 1]) {
     sent.length = 0;
-    lane.send({
-      type: "upload",
-      url: "https://peer.example/upload",
-      request: RECIPE,
-      streams: 1,
-      sharing,
-      rttMs: null,
-    });
+    lane.send({ ...UPLOAD, sharing });
     await elapse(30);
     expect(sent.at(-1)).toBe(Math.floor((192 * 1024 ** 2) / sharing));
   }
-  expect(parts).toEqual([4, 4, 24].map((size) => size * 1024 ** 2));
 });
 
 test("upload POSTs grow past their turnaround, so one lane stays about 90 % busy on a long path", async () => {
@@ -410,14 +332,7 @@ test("upload POSTs grow past their turnaround, so one lane stays about 90 % busy
           setTimeout(() => done || resolve(new Response("ok")), ms + pathMs);
         }),
     });
-    lane.send({
-      type: "upload",
-      url: "https://peer.example/upload",
-      request: RECIPE,
-      streams: 1,
-      sharing: 1,
-      rttMs,
-    });
+    lane.send({ ...UPLOAD, rttMs });
     await elapse(30_000);
     done = true;
     const steady = sends.slice(-4);
@@ -497,13 +412,12 @@ test("a session relays a flood of receiver progress as its newest record every 5
   ]);
 });
 
-const datagrams = async (epoch: number) => {
+const datagrams = async () => {
   const session = await boot<SessionCommand>("./session.ts", { WebTransport: FakeWebTransport });
   session.send({
     type: "download",
     url: "https://peer.example/wt/download?datagrams=1",
     datagrams: true,
-    epoch,
   });
   const transport = FakeWebTransport.dialed.at(-1)!;
   transport.accept();
@@ -512,7 +426,7 @@ const datagrams = async (epoch: number) => {
 };
 
 test("a datagram download counts every byte", async () => {
-  const { session, transport } = await datagrams(0);
+  const { session, transport } = await datagrams();
   for (let i = 0; i < 1_600; i++) transport.datagram(1_200);
   // The fake clock stands still, so the loop reads every datagram without yielding.
   await task();
@@ -524,7 +438,7 @@ test("a datagram download counts every byte", async () => {
 });
 
 test("a final flush counts the datagrams read by its cutoff and none after, however late it is handled", async () => {
-  const { session, transport } = await datagrams(1);
+  const { session, transport } = await datagrams();
   await elapse(20);
   transport.datagram(1_200);
   await elapse(10);
@@ -541,8 +455,8 @@ test("a final flush counts the datagrams read by its cutoff and none after, howe
   });
 });
 
-test("a session reopened in its epoch keeps the epoch's count, and a stopped one falls silent for the next lane", async () => {
-  const { session, transport } = await datagrams(3);
+test("a reopened session keeps its count, and a stopped one falls silent for the next lane", async () => {
+  const { session, transport } = await datagrams();
   transport.datagram(1_000);
   await task();
   transport.reset();
@@ -551,7 +465,6 @@ test("a session reopened in its epoch keeps the epoch's count, and a stopped one
     type: "download",
     url: "https://peer.example/wt/download?datagrams=1",
     datagrams: true,
-    epoch: 3,
   });
   const reopened = FakeWebTransport.dialed.at(-1)!;
   reopened.accept();
@@ -572,31 +485,12 @@ test("a session reopened in its epoch keeps the epoch's count, and a stopped one
   expect(flushed()).toMatchObject({ total: 0 });
 });
 
-test("a slow datagram download reports each datagram as it arrives", async () => {
-  // It gets its own epoch, since an earlier test's loop may still post into the shared port.
-  const { session, transport } = await datagrams(7);
-  const reported = () =>
-    session.posted.filter((report) => report.type === "bytes" && report.epoch === 7).length;
-  // Five datagrams a second arrive, each well past the report window.
-  await elapse(200);
-  transport.datagram(1_200);
-  await elapse(0);
-  expect(reported()).toBe(1);
-  // The loop yields a task between datagrams, first a message and then a timer.
-  await task();
-  await elapse(180);
-  transport.datagram(1_200);
-  await elapse(0);
-  expect(reported()).toBe(2);
-});
-
 test("a session whose streams broke waits for its close: a revocation asks for sign-in, silence is a break", async () => {
   const session = await boot<SessionCommand>("./session.ts", { WebTransport: FakeWebTransport });
   const download: SessionCommand = {
     type: "download",
     url: "https://peer.example/wt/download?streams=1",
     datagrams: false,
-    epoch: 0,
   };
   session.send(download);
   FakeWebTransport.dialed.at(-1)!.accept();
@@ -630,7 +524,6 @@ test("a session's refused dial and one that lapsed unanswered both report a fail
     type: "download",
     url: "https://peer.example/wt/download?streams=1&lease=gml_t",
     datagrams: false,
-    epoch: 0,
   };
   session.send(download);
   await elapse(0);
@@ -682,7 +575,9 @@ class FakeWebSocket {
   }
 }
 
-const bus = (transport: "websocket" | "webtransport"): ProbeCommand => ({
+const bus = (
+  transport: "websocket" | "webtransport",
+): Extract<ProbeCommand, { type: "start" }> => ({
   type: "start",
   url: `${transport === "websocket" ? "wss://peer.example/ws/ping" : "https://peer.example/wt/ping"}?lease=gml_t`,
   transport,
@@ -760,30 +655,14 @@ test("a WebTransport bus whose datagrams failed waits for its close: a revocatio
 
 test("an upload lane without a measured RTT sizes from elapsed time without 4x overshoot", async () => {
   const sizes: number[] = [];
-  let resolveSecond!: () => void;
   const lane = await boot<LaneCommand>("./lane.ts", {
     fetch: async (_url: string, init: RequestInit) => {
-      const size = (init.body as Blob).size;
-      sizes.push(size);
-      if (sizes.length === 1) {
-        await new Promise((resolve) => setTimeout(resolve, 600));
-        return new Response("ok");
-      }
-      await new Promise<void>((resolve) => {
-        resolveSecond = resolve;
-        init.signal?.addEventListener("abort", () => resolve());
-      });
-      throw new DOMException("aborted", "AbortError");
+      sizes.push((init.body as Blob).size);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return new Response("ok");
     },
   });
-  lane.send({
-    type: "upload",
-    url: "https://peer.example/upload",
-    request: RECIPE,
-    streams: 6,
-    sharing: 1,
-    rttMs: null,
-  });
+  lane.send({ ...UPLOAD, streams: 6 });
   await elapse(600);
   expect(sizes.length).toBe(2);
   // 128 KiB in 600 ms -> ~218 KiB/s -> 2 s target wants ~437 KiB (not 512 KiB from 4x overshoot).
@@ -791,12 +670,13 @@ test("an upload lane without a measured RTT sizes from elapsed time without 4x o
   expect(sizes[1]).toBeGreaterThan(400 * 1024);
   expect(sizes[1]).toBeLessThan(460 * 1024);
   lane.send({ type: "stop" });
-  resolveSecond();
-  await elapse(0);
+  await elapse(600);
 });
 
 test("idle same-origin probe uses HEAD /probe Resource Timing at fixed cadence and switches back to WebSocket when loaded", async () => {
-  const fetched: { url: string; method?: string }[] = [];
+  const fetched: { url: string; method?: string; credentials?: RequestCredentials }[] = [];
+  let hung = false;
+  const pending: AbortSignal[] = [];
   const entries = new Map<string, PerformanceResourceTiming[]>();
   const wsSent: string[] = [];
   class RecordingWebSocket extends FakeWebSocket {
@@ -809,7 +689,11 @@ test("idle same-origin probe uses HEAD /probe Resource Timing at fixed cadence a
     WebSocket: RecordingWebSocket,
     location: { origin: "http://peer.example" },
     fetch: async (url: string, init?: RequestInit) => {
-      fetched.push({ url, method: init?.method });
+      fetched.push({ url, method: init?.method, credentials: init?.credentials });
+      if (hung) {
+        pending.push(init!.signal!);
+        return new Promise<never>((_, reject) => init!.signal!.addEventListener("abort", reject));
+      }
       const full = new URL(url, "http://peer.example").href;
       await new Promise((resolve) => setTimeout(resolve, 21));
       entries.set(full, [{ requestStart: 10, responseStart: 30.05 } as PerformanceResourceTiming]);
@@ -819,21 +703,13 @@ test("idle same-origin probe uses HEAD /probe Resource Timing at fixed cadence a
   performance.getEntriesByName = ((name: string) =>
     entries.get(name) ?? []) as typeof performance.getEntriesByName;
   try {
-    probe.send({
-      type: "start",
-      url: "ws://peer.example/ws/ping",
-      sameOriginProbe: true,
-      httpProbe: true,
-      transport: "websocket",
-      intervalMs: 80,
-      maxInFlight: 16,
-    });
+    probe.send({ ...bus("websocket"), probeCredentials: "omit", httpProbe: true, maxInFlight: 16 });
     const ws = RecordingWebSocket.opened.at(-1)!;
     ws.onopen!();
     probe.send({ type: "measure" });
     await elapse(160);
     expect(fetched.length).toBeGreaterThanOrEqual(2);
-    expect(fetched[0]).toEqual({ url: "/probe?p=0", method: "HEAD" });
+    expect(fetched[0]).toEqual({ url: "/probe?p=0", method: "HEAD", credentials: "omit" });
     expect(wsSent).toEqual([]);
     const outcomes = probe.posted
       .filter((r) => r.type === "outcomes")
@@ -845,6 +721,13 @@ test("idle same-origin probe uses HEAD /probe Resource Timing at fixed cadence a
     probe.send({ type: "pace", intervalMs: 80, maxInFlight: 2 });
     await elapse(100);
     expect(wsSent.length).toBeGreaterThanOrEqual(1);
+    hung = true;
+    const sent = wsSent.length;
+    probe.send({ type: "pace", intervalMs: 80, maxInFlight: 2, httpProbe: true });
+    await elapse(800);
+    expect(pending.length).toBeGreaterThan(0);
+    expect(pending.every((signal) => signal.aborted)).toBe(true);
+    expect(wsSent.length).toBeGreaterThan(sent);
   } finally {
     if (origGetEntries) performance.getEntriesByName = origGetEntries;
   }

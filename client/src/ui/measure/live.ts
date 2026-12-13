@@ -2,7 +2,6 @@
 import type { App } from "../../app/app";
 import type { Preparation, ShownPhase } from "../../app/run";
 import type { LatencyBucket } from "../../engine/measure/buckets";
-import type { ServerIdentity } from "../../engine/types";
 import type { LatencySummary } from "../../engine/measure/latency";
 import { needsPings } from "../../engine/net/streams";
 import type { Phase } from "../../engine/run/run";
@@ -15,10 +14,11 @@ import {
 } from "../../engine/run/schedule";
 import { nextFrame, pageMs } from "../../lib/frame";
 import { Glide } from "../../lib/motion";
-import { batch, computed, effect, scope, signal, untrack, type Read } from "../../lib/signal";
-import type { RateUnits, Units } from "../../view/format";
+import { batch, computed, effect, onCleanup, signal, untrack, type Read } from "../../lib/signal";
+import type { RateUnits } from "../../view/format";
 import { latencyAxisMs, throughputScales } from "../../view/scales";
 import { stageState, type StageFacts, type StageState } from "../../view/words";
+import { selectedServers } from "../kit/scope";
 import { cardLine, shownEvidence } from "./cards-model";
 import { resultArcs } from "./dial-model";
 
@@ -31,23 +31,8 @@ const runningPhase = (phase: ShownPhase): phase is Phase => RUNNING.includes(pha
 
 export type Live = ReturnType<typeof createLive>;
 
-const lives = new WeakMap<App, Live>();
-
-export function liveOf(app: App): Live {
-  let live = lives.get(app);
-  if (!live) {
-    [live] = scope(() => createLive(app));
-    lives.set(app, live);
-  }
-  return live;
-}
-
-function createLive(app: App) {
-  const { run, preferences, servers } = app;
-  const units = computed<Units>(() => ({
-    base: preferences.unitBase(),
-    kind: preferences.unitKind(),
-  }));
+export function createLive(app: App) {
+  const { run, preferences, servers, units } = app;
   let movedAt = Number.NEGATIVE_INFINITY;
   const moved = signal(0);
   const bump = () => {
@@ -162,6 +147,7 @@ function createLive(app: App) {
   // A late reply revises a closed bucket hundreds of times a second, so views follow the series at most once a frame.
   const bucketFrame = signal(0);
   let bucketPending: (() => void) | null = null;
+  onCleanup(() => bucketPending?.());
   effect(() => {
     series()?.version();
     untrack(() => {
@@ -193,20 +179,17 @@ function createLive(app: App) {
     };
   });
   /** Gives the streamed summaries while running, the saved ones once complete. */
+  const focused = computed(() =>
+    run.details()?.servers.find((entry) => entry.server.id === focus()),
+  );
   const summaries = computed<Partial<Record<Stage, LatencySummary | null>>>(() => {
-    const id = focus();
-    const saved = run.details()?.servers.find((entry) => entry.server.id === id)?.latencyByStage;
-    const streamed = id ? run.latency(id).summaries() : {};
+    const saved = focused()?.latencyByStage;
     if (run.phase() === "complete" && saved) return saved;
+    const streamed = series()?.summaries() ?? {};
     return Object.keys(streamed).length ? streamed : (saved ?? {});
   });
 
-  const added = computed(() => {
-    if (!run.result()) return null;
-    return (
-      run.details()?.servers.find((entry) => entry.server.id === focus())?.addedLatency ?? null
-    );
-  });
+  const added = computed(() => (run.result() ? (focused()?.addedLatency ?? null) : null));
   const idle = computed(() => summaries().latency ?? null);
   const evidence = computed(() =>
     shownEvidence({
@@ -252,20 +235,14 @@ function createLive(app: App) {
     });
   });
 
-  /** Each transfer stage's running facts; a new object per sample, so readers follow the facts that change in place. */
-  const stageSamples = computed(() => (run.throughputVersion(), { ...run.traces }));
-  /** Keys each bucket phase so the key changes only when that phase's buckets do. */
-  const bucketKeys = computed(() => {
-    const keys: Partial<Record<LatencyBucket["phase"], number>> = {};
-    for (const bucket of buckets())
-      keys[bucket.phase] =
-        (keys[bucket.phase] ?? 0) +
-        bucket.endT +
-        (bucket.medianRttMs ?? -1) +
-        (bucket.minRttMs ?? 0) * 3 +
-        (bucket.maxRttMs ?? 0) * 7;
-    return keys;
-  });
+  const stageSamples = () => {
+    run.throughputVersion();
+    return run.traces;
+  };
+  const bucketVersion = (stage: Stage) => {
+    bucketFrame();
+    return series()?.versions[stage] ?? 0;
+  };
 
   // Progress corrects the shown segment's clock, a running segment keeps it moving, a new segment starts it at zero.
   const phaseClock = new Glide();
@@ -363,15 +340,14 @@ function createLive(app: App) {
       ? "blocked"
       : own;
   });
-  const targets = computed<readonly ServerIdentity[]>(() => {
-    const views = servers.views();
-    const selected = servers.upcoming();
-    return (servers.catalog()?.servers ?? [])
-      .filter((entry) => selected.includes(entry.id))
-      .map((entry) => views.get(entry.id)?.server ?? entry);
-  });
+  const targets = computed(() => selectedServers(servers, servers.upcoming()));
   const indicated = computed(() => run.details()?.selection ?? targets());
-  const latencyEnabled = computed(() => activities(shownPlan()).some(needsPings));
+  const latencyStages = computed(() =>
+    activities(shownPlan())
+      .filter(needsPings)
+      .map(({ stage }) => stage),
+  );
+  const latencyEnabled = computed(() => latencyStages().length > 0);
   const latencyPlanned = computed(() => activities(preferences.config()).some(needsPings));
 
   return {
@@ -408,6 +384,8 @@ function createLive(app: App) {
     reason,
     ready: computed(() => run.phase() === "idle" && run.plan() === null),
     preparation,
+    latencyStages,
+    shownPlan,
     latencyEnabled,
     latencyPlanned,
     /** The cards show this server; "" for every server together. */
@@ -418,7 +396,7 @@ function createLive(app: App) {
     showLatency,
     focus,
     buckets,
-    bucketKeys,
+    bucketVersion,
     stageSamples,
     pulse,
     summaries,

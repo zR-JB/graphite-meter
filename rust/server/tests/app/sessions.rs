@@ -1,7 +1,10 @@
 //! Tests sessions over the app, with the sockets a lease opens, sign-out and the upload ownership a login decides.
 
 use super::{
-    auth::{BROWSER, PUBLIC, auth_app, bearer, login, public, signed, store, tls},
+    auth::{
+        BROWSER, PUBLIC, auth_app, bearer, cookies, form, location, login, operator, public,
+        signed, store, tls,
+    },
     *,
 };
 use graphite_meter_proto::lease::UNUSED_BOUND;
@@ -9,9 +12,6 @@ use graphite_meter_server::{
     auth::{COUNTERS, NewLogin, Principal},
     transport::websocket::Socket,
 };
-use http::StatusCode;
-use http_body_util::Full;
-use serde_json::json;
 use std::time::Duration;
 
 const NONCE: &str = "dGhlIHNhbXBsZSBub25jZQ==";
@@ -26,26 +26,25 @@ fn websocket(path: &str, origin: &str) -> Request<Full<Bytes>> {
     empty(request)
 }
 
-async fn take(app: &App, login: &NewLogin, body: Value) -> Value {
-    let request = signed("POST", "/lease", login).body(Full::new(Bytes::from(body.to_string())));
-    json(tls(app, request.unwrap()).await).await
-}
-
-fn is_socket(outcome: &Outcome) -> bool {
-    matches!(outcome, Outcome::WebSocket(..) | Outcome::WebTransport(..))
+async fn take(app: &App, login: &NewLogin, body: Value) -> Lease {
+    let request = document(signed("POST", "/lease", login), body);
+    granted(tls(app, request).await).await
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_lease_authenticates_sockets_from_its_origin_until_unused_or_signed_out() {
     let app = auth_app(&[]);
-    let login = login(&app, Principal::operator());
+    let login = operator(&app);
     let lease = take(&app, &login, json!({"measurements": 2, "sessions": 0})).await;
-    let token = lease["token"].as_str().unwrap();
+    let token = &lease.token;
     assert!(token.starts_with("gml_"));
     let path = format!("/ws/ping?lease={token}");
     for _ in 0..3 {
         let opened = outcome(&app, Endpoint::H1Tls, "192.0.2.1", websocket(&path, PUBLIC)).await;
-        assert!(is_socket(&opened), "a lease opens one socket after another");
+        assert!(
+            matches!(opened, Outcome::WebSocket(..)),
+            "a lease opens one socket after another"
+        );
     }
     let foreign = tls(&app, websocket(&path, BROWSER)).await;
     assert_eq!(header(&foreign, "graphite-meter-auth"), Some("required"));
@@ -53,9 +52,23 @@ async fn a_lease_authenticates_sockets_from_its_origin_until_unused_or_signed_ou
     let unused = tls(&app, websocket(&path, PUBLIC)).await;
     assert_eq!(header(&unused, "graphite-meter-auth"), Some("required"));
     let lease = take(&app, &login, json!({"measurements": 1, "sessions": 0})).await;
-    let path = format!("/ws/ping?lease={}", lease["token"].as_str().unwrap());
+    let token = &lease.token;
+    let path = format!("/ws/ping?lease={token}");
+    let leased = |method, path| public(method, path).header("graphite-meter-lease", token);
+    for refused in [
+        public("GET", &format!("/probe?lease={token}")),
+        leased("GET", "/servers"),
+        leased("DELETE", "/lease"),
+    ] {
+        assert_eq!(
+            tls(&app, empty(refused)).await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let probe = || tls(&app, empty(leased("GET", "/probe")));
+    assert_eq!(probe().await.status(), StatusCode::OK);
     assert!(store(&app).sign_out(login.key, false));
-    tokio::task::yield_now().await;
+    assert_eq!(probe().await.status(), StatusCode::FORBIDDEN);
     let signed_out = tls(&app, websocket(&path, PUBLIC)).await;
     assert_eq!(header(&signed_out, "graphite-meter-auth"), Some("required"));
 }
@@ -63,7 +76,7 @@ async fn a_lease_authenticates_sockets_from_its_origin_until_unused_or_signed_ou
 #[tokio::test]
 async fn sign_out_proves_csrf_and_ends_the_login_or_every_login_of_its_subject() {
     let app = auth_app(&[]);
-    let current = login(&app, Principal::operator());
+    let current = operator(&app);
     let report = json(tls(&app, empty(signed("GET", "/auth/session", &current))).await).await;
     assert_eq!(
         (report["name"].as_str(), report["provider"].as_str()),
@@ -77,16 +90,16 @@ async fn sign_out_proves_csrf_and_ends_the_login_or_every_login_of_its_subject()
     );
     for scope in ["", "all"] {
         let (current, sibling, other) = (
-            login(&app, Principal::operator()),
-            login(&app, Principal::operator()),
+            operator(&app),
+            operator(&app),
             login(&app, Principal::oidc("other")),
         );
         let logout = |csrf: &str| {
-            let request = signed("POST", "/auth/logout", &current)
-                .header("content-type", "application/x-www-form-urlencoded");
-            request
-                .body(Full::new(Bytes::from(format!("csrf={csrf}&scope={scope}"))))
-                .unwrap()
+            form(
+                signed("POST", "/auth/logout", &current),
+                csrf,
+                &format!("scope={scope}"),
+            )
         };
         assert_eq!(
             tls(&app, logout("forged-proof-of-the-csrf-token"))
@@ -95,17 +108,8 @@ async fn sign_out_proves_csrf_and_ends_the_login_or_every_login_of_its_subject()
             StatusCode::FORBIDDEN
         );
         let signed_out = tls(&app, logout(current.csrf.as_str())).await;
-        assert_eq!(signed_out.status(), StatusCode::SEE_OTHER);
-        assert_eq!(
-            header(&signed_out, "location"),
-            Some("/login?reason=signed_out")
-        );
-        let cleared: Vec<_> = signed_out
-            .headers()
-            .get_all("set-cookie")
-            .iter()
-            .map(|value| value.to_str().unwrap())
-            .collect();
+        assert_eq!(location(&signed_out), "/login?reason=signed_out");
+        let cleared: Vec<_> = cookies(&signed_out).collect();
         let expired = "=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=0";
         assert_eq!(
             cleared,
@@ -135,24 +139,21 @@ async fn sign_out_proves_csrf_and_ends_the_login_or_every_login_of_its_subject()
     assert!(minute.contains(" logout=2 "), "{minute}");
 }
 
-async fn upload_id(app: &App, login: &NewLogin) -> String {
-    let lease = take(
+async fn upload_lease(app: &App, login: &NewLogin) -> Lease {
+    take(
         app,
         login,
         json!({"measurements": 1, "sessions": 0, "uploads": 1}),
     )
-    .await;
-    lease["uploads"][0].as_str().unwrap().into()
+    .await
 }
 
 #[tokio::test]
 async fn an_upload_belongs_to_the_login_or_grant_that_started_it() {
     let app = auth_app(&[]);
-    let (owner, sibling) = (
-        login(&app, Principal::operator()),
-        login(&app, Principal::operator()),
-    );
-    let id = upload_id(&app, &owner).await;
+    let (owner, sibling) = (operator(&app), operator(&app));
+    let lease = upload_lease(&app, &owner).await;
+    let id = &lease.uploads[0];
     let started = signed("POST", &format!("/upload?id={id}"), &owner)
         .body(Full::new(Bytes::from_static(b"abc")));
     assert_eq!(
@@ -160,14 +161,10 @@ async fn an_upload_belongs_to_the_login_or_grant_that_started_it() {
         r#"{"bytes":3}"#
     );
     let checkpoint = format!("/upload/checkpoint?id={id}");
-    let grant = store(&app)
-        .grant(owner.key, None)
-        .unwrap()
-        .as_str()
-        .to_owned();
+    let grant = store(&app).grant(owner.key, None).unwrap();
     for refused in [
         signed("POST", &checkpoint, &sibling),
-        bearer("POST", &checkpoint, &grant),
+        bearer("POST", &checkpoint, grant.as_str()),
     ] {
         let refused = tls(&app, empty(refused)).await;
         assert_eq!(
@@ -184,17 +181,9 @@ async fn an_upload_belongs_to_the_login_or_grant_that_started_it() {
 #[tokio::test]
 async fn a_progress_socket_presenting_the_lease_attaches_its_feed() {
     let app = auth_app(&[]);
-    let owner = login(&app, Principal::operator());
-    let lease = take(
-        &app,
-        &owner,
-        json!({"measurements": 1, "sessions": 0, "uploads": 1}),
-    )
-    .await;
-    let (token, id) = (
-        lease["token"].as_str().unwrap(),
-        lease["uploads"][0].as_str().unwrap(),
-    );
+    let owner = operator(&app);
+    let lease = upload_lease(&app, &owner).await;
+    let (token, id) = (&lease.token, &lease.uploads[0]);
     let open = websocket(&format!("/ws/progress?id={id}&lease={token}"), PUBLIC);
     let opened = outcome(&app, Endpoint::H1Tls, "192.0.2.1", open).await;
     assert!(matches!(opened, Outcome::WebSocket(_, Socket::Feed(..))));

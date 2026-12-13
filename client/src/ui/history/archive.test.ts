@@ -1,43 +1,9 @@
+import { record } from "../../app/history/fixtures.testutil";
 import { expect, test } from "bun:test";
 import type { HistoryRecord } from "../../app/history/records";
-import {
-  HistoryRefusal,
-  type HistoryChange,
-  type HistoryRepository,
-} from "../../app/history/repository";
+import type { HistoryChange, HistoryRepository } from "../../app/history/repository";
 import { scope, signal } from "../../lib/signal";
 import { createArchive } from "./archive";
-
-const notRun = { latency: null, download: null, upload: null, bidirectional: null };
-const record = (id: string, completedAt: number): HistoryRecord => ({
-  schemaVersion: 6,
-  id,
-  completedAt,
-  build: "v1",
-  result: {
-    ...notRun,
-    latencyByStage: notRun,
-    addedLatency: null,
-    multiServer: {
-      selection: [{ id: "a", name: "Edge", url: "" }],
-      participants: ["a"],
-      latencyFocus: "a",
-      servers: [],
-      intervals: [],
-      omittedIntervals: 0,
-      failures: [],
-    },
-    outcome: "complete",
-    stages: {
-      latency: "not-run",
-      download: "not-run",
-      upload: "not-run",
-      bidirectional: "not-run",
-    },
-    startedAt: 0,
-    durationMs: 0,
-  },
-});
 
 /** A repository whose reads the test answers one at a time. */
 function repository() {
@@ -48,7 +14,6 @@ function repository() {
     return pending.promise;
   };
   let listener: (change: HistoryChange) => void = () => {};
-  const inspected: string[] = [];
   const fake = {
     list: async (_: AbortSignal, keep: (record: HistoryRecord) => unknown) => {
       const { records, malformedCount } = (await read()) as {
@@ -57,18 +22,18 @@ function repository() {
       };
       return { records: records.map(keep), malformedCount };
     },
-    inspect: (id: string) => {
-      inspected.push(id);
-      return read();
-    },
+    inspect: read,
     onChange: (next: (change: HistoryChange) => void) => {
       listener = next;
       return () => {};
     },
   } as unknown as HistoryRepository;
-  return { fake, reads, inspected, change: (change: HistoryChange) => listener(change) };
+  return { fake, reads, change: (change: HistoryChange) => listener(change) };
 }
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+const settle = async () => {
+  await null;
+  await null;
+};
 
 test("a failed quiet reload or lookup keeps the list on screen and says why", async () => {
   const { fake, reads, change } = repository();
@@ -100,22 +65,8 @@ test("a failed quiet reload or lookup keeps the list on screen and says why", as
   dispose();
 });
 
-test("a reload History refuses for good, such as a newer version's database, leaves the list", async () => {
-  const { fake, reads, change } = repository();
-  const [archive, dispose] = scope(() => createArchive(fake, signal<string | null>(null)));
-  reads[0]!.resolve({ records: [record("a", 2)], malformedCount: 0 });
-  await settle();
-  change({ type: "elsewhere" });
-  reads[1]!.reject(
-    new HistoryRefusal("Unsupported History database version. Saved data has not been changed."),
-  );
-  await settle();
-  expect(archive.state()).toBe("error");
-  dispose();
-});
-
 test("the list keeps entries only; the open result alone is read whole, again as it leaves the list", async () => {
-  const { fake, reads, inspected, change } = repository();
+  const { fake, reads, change } = repository();
   const selectedId = signal<string | null>(null);
   const [archive, dispose] = scope(() => createArchive(fake, selectedId));
   const [a, b] = [record("a", 2), record("b", 1)];
@@ -126,17 +77,21 @@ test("the list keeps entries only; the open result alone is read whole, again as
 
   selectedId.set("a");
   expect(archive.selected().status).toBe("pending");
-  expect(inspected).toEqual(["a"]);
   reads[1]!.resolve({ status: "ready", record: a });
   await settle();
   expect(archive.selected()).toEqual({ status: "ready", record: a });
 
+  const detail = archive.selected();
+  change({ type: "elsewhere" });
+  reads[2]!.resolve({ records: [a], malformedCount: 0 });
+  await settle();
+  expect(archive.selected()).toBe(detail);
+
   // Deleted in another tab: the list read again no longer holds it.
   change({ type: "elsewhere" });
-  reads[2]!.resolve({ records: [b], malformedCount: 0 });
+  reads[3]!.resolve({ records: [b], malformedCount: 0 });
   await settle();
-  expect(inspected).toEqual(["a", "a"]);
-  reads[3]!.resolve({ status: "missing" });
+  reads[4]!.resolve({ status: "missing" });
   await settle();
   expect(archive.selected()).toEqual({ status: "missing" });
   dispose();

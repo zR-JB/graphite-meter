@@ -12,7 +12,6 @@ import { animate, nextFrame } from "../../lib/frame";
 import { insert } from "../../lib/jsx-runtime";
 import { reducedMotion } from "../../lib/motion";
 import {
-  batch,
   computed,
   effect,
   onCleanup,
@@ -24,7 +23,7 @@ import {
 import { OUTCOME } from "../../view/words";
 import { activeModal, canFocus } from "../kit/focus";
 import { Icon } from "../kit/icon";
-import { tip } from "../kit/tip";
+import { lazyClip, tip } from "../kit/tip";
 import type { Shell } from "../shell/api";
 import {
   COLUMN,
@@ -34,7 +33,7 @@ import {
   orderHeading,
   PAGE_ROWS,
   rowPresenter,
-  SORT_LABEL,
+  sortLabel,
   type Cell,
   type Days,
   type Row,
@@ -67,12 +66,8 @@ export function ResultsList(props: {
   fitTo(width: number): void;
   neighbor(id: string, by: 1 | -1): string | null;
 } {
-  const { app } = props;
-  const columns = app.preferences.historyColumns;
-  const units = computed(() => ({
-    base: app.preferences.unitBase(),
-    kind: app.preferences.unitKind(),
-  }));
+  const { units, preferences } = props.app;
+  const columns = preferences.historyColumns;
   const scales = computed(() => columnScales(props.records(), units()));
   // The same object all day, so rows are dated again only when it turns.
   let day: Days | undefined;
@@ -108,26 +103,16 @@ export function ResultsList(props: {
     const id = props.selectedId();
     return id === null ? -1 : ordered().findIndex((entry) => entry.id === id);
   });
-  // The result last closed: its row is built and shown, even past the pages asked for, so closing returns to it.
-  const returned = signal<string | null>(null);
-  const returnedAt = computed(() => {
-    const id = returned();
-    return id === null ? -1 : ordered().findIndex((entry) => entry.id === id);
-  });
-  const limit = computed(() =>
-    Math.min(shown(), Math.max(built(), selectedAt() + 1, returnedAt() + 1)),
-  );
+  const limit = computed(() => Math.min(shown(), Math.max(built(), selectedAt() + 1)));
   effect(() => {
-    shown();
-    untrack(() => {
-      if (limit.peek() >= shown.peek()) return;
-      onCleanup(
-        animate(() => {
-          built.set(built.peek() + BUILD_ROWS);
-          return limit.peek() < shown.peek();
-        }),
-      );
-    });
+    const target = shown();
+    if (built.peek() >= target) return;
+    onCleanup(
+      animate(() => {
+        built.set(built.peek() + BUILD_ROWS);
+        return built.peek() < target;
+      }),
+    );
   });
   const visible = computed(() => {
     const [row, today] = [present(), days()];
@@ -158,27 +143,25 @@ export function ResultsList(props: {
       row.top < top ? row.top - top : row.bottom > view.bottom ? row.bottom - view.bottom : 0;
     if (by) list.scrollBy({ top: by, behavior: reducedMotion.peek() ? "instant" : "smooth" });
   };
-  effect(() => {
-    const id = props.selectedId();
-    untrack(() => markCurrent(id === null ? undefined : links.get(id)));
-    if (id !== null) revealing ??= nextFrame(reveal);
-  });
+  const include = (at: number) =>
+    props.pages.set(Math.max(props.pages.peek(), Math.ceil((at + 1) / PAGE_ROWS)));
   onCleanup(() => revealing?.());
-  // Closing a result returns focus to its row, or to Close History once the row is gone; after the panes settle.
   let open = props.selectedId.peek();
   effect(() => {
     const id = props.selectedId();
     const closed = open;
     open = id;
-    if (id !== null || closed === null) return;
-    untrack(() => {
-      const at = ordered().findIndex((entry) => entry.id === closed);
-      if (at < 0) return;
-      batch(() => {
-        props.pages.set(Math.max(props.pages(), Math.ceil((at + 1) / PAGE_ROWS)));
-        returned.set(closed);
-      });
-    });
+    markCurrent(id === null ? undefined : links.get(id));
+    if (id !== null) {
+      revealing ??= nextFrame(reveal);
+      return;
+    }
+    if (closed === null) return;
+    const at = ordered.peek().findIndex((entry) => entry.id === closed);
+    if (at >= 0) {
+      include(at);
+      built.set(Math.max(built.peek(), at + 1));
+    }
     queueMicrotask(() => {
       if (activeModal() || props.selectedId.peek() !== null) return;
       const target =
@@ -188,21 +171,14 @@ export function ResultsList(props: {
     });
   });
 
-  /** Whether each row's server line is cut, found as a hand or focus reaches it: no observer per row. */
-  const cut = new WeakMap<Element, Signal<boolean>>();
-  const checkCut = (event: Event) => {
-    const line = (event.target as Element).closest?.(".result-row")?.querySelector("time small");
-    if (line) cut.get(line)?.set(line.scrollWidth > line.clientWidth + 1);
-  };
-
   const Metric = (cell: Cell) => (
     <span
       class={cell.value === null ? "metric missing" : "metric"}
       data-tone={cell.column}
-      ref={cell.partial ? tip(() => cell.partial) : undefined}
+      ref={cell.partial ? tip(cell.partial) : undefined}
     >
       {cell.value !== null && (
-        <span class="bar" ref={(bar) => bar.style.setProperty("--value", String(cell.value))} />
+        <span class="bar" style={`--value: ${cell.value}; --peak: var(--peak-${cell.column})`} />
       )}
       <span class="value">
         {cell.partial && <span class="status-dot inline" data-tone="warn" />}
@@ -214,7 +190,7 @@ export function ResultsList(props: {
 
   function RowView({ row }: { row: Row }): Node {
     const href = `#/history/${encodeURIComponent(row.id)}`;
-    const description = `history-row-description-${row.id}`;
+    const description = `history-row-description-${encodeURIComponent(row.id)}`;
     let link: HTMLAnchorElement;
     if (row.kind === "unreadable")
       link = (
@@ -233,15 +209,9 @@ export function ResultsList(props: {
       // Only a result from the last hour says how long ago; the rest never follow the clock.
       const fresh = props.now.peek() - row.completedAt < HOUR_MS;
       const line = fresh
-        ? computed(() =>
-            [row.where, recentCompletion(row.completedAt, props.now())].filter(Boolean).join(", "),
-          )
-        : () => row.where;
-      const clipped = signal(false);
-      const server = (fresh || row.where) && (
-        <small ref={tip(() => (clipped() ? line() : ""), "clip")}>{fresh ? line : row.where}</small>
-      );
-      if (server) cut.set(server as Element, clipped);
+        ? () =>
+            [row.where, recentCompletion(row.completedAt, props.now())].filter(Boolean).join(", ")
+        : row.where;
       const outcome = OUTCOME[row.outcome];
       link = (
         <a
@@ -253,7 +223,7 @@ export function ResultsList(props: {
           <time datetime={row.iso} title={row.exact}>
             <Icon name="chevron" />
             {row.primary}
-            {server}
+            {line && <small ref={lazyClip}>{line}</small>}
           </time>
           <span class="outcome">
             {row.outcome !== "complete" && [
@@ -288,7 +258,7 @@ export function ResultsList(props: {
     const order = () => (props.sort().descending ? "descending" : "ascending");
     const unit = () => (column === "date" ? "" : scales()[column].unit);
     const name = () =>
-      column === "date" ? SORT_LABEL.date : `${COLUMN[column].short} ${unit()}`.trim();
+      column === "date" ? sortLabel("date") : `${COLUMN[column].short} ${unit()}`.trim();
     return (
       <button
         type="button"
@@ -303,14 +273,14 @@ export function ResultsList(props: {
         }
       >
         {column === "date" ? (
-          <span>{SORT_LABEL.date}</span>
+          <span>{sortLabel("date")}</span>
         ) : (
           [
             <span class="head-icon" data-tone={column}>
               <Icon tone name={COLUMN[column].icon} />
             </span>,
             // The unit belongs to the explained word, so a tip that flips below never covers it.
-            <span ref={tip(() => COLUMN[column].tip)}>
+            <span ref={tip(COLUMN[column].tip)}>
               {COLUMN[column].short}
               {() => unit() && <span class="unit">{unit()}</span>}
             </span>,
@@ -341,8 +311,6 @@ export function ResultsList(props: {
         const id = row.dataset.historyId!;
         props.shell.history(props.selectedId.peek() === id ? null : id);
       }}
-      onpointerover={checkCut}
-      onfocusin={checkCut}
     >
       <div class="column-head page-fill" role="group" aria-label="Sort by">
         {Head("date")}
@@ -384,13 +352,11 @@ export function ResultsList(props: {
   ) as HTMLElement;
   effect(() => table.style.setProperty("--metric-columns", String(columns().length)));
   // Each column's bars fill against its peak, so a new fastest result redraws them without rebuilding rows; unchanged peaks are not rewritten.
-  const peaks = new Map<string, string>();
   effect(() => {
     for (const column of columns()) {
       const peak = String(scales()[column].peak || 1);
-      if (peaks.get(column) === peak) continue;
-      peaks.set(column, peak);
-      table.style.setProperty(`--peak-${column}`, peak);
+      const key = `--peak-${column}`;
+      if (table.style.getPropertyValue(key) !== peak) table.style.setProperty(key, peak);
     }
   });
 
@@ -504,7 +470,7 @@ export function ResultsList(props: {
       const at = order.findIndex((entry) => entry.id === id);
       const next = at < 0 ? undefined : order[at + by];
       if (!next) return null;
-      props.pages.set(Math.max(props.pages.peek(), Math.ceil((at + by + 1) / PAGE_ROWS)));
+      include(at + by);
       return next.id;
     },
   };

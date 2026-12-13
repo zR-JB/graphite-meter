@@ -1,21 +1,16 @@
 // The run's timeline: for each planned stage a warmup then its measured window, on the run's active clock.
-import type { Direction } from "../types";
+import type { Direction, TestConfig } from "../types";
 
 export const STAGES = ["latency", "download", "upload", "bidirectional"] as const;
 export type Stage = (typeof STAGES)[number];
 export type TransferStage = Exclude<Stage, "latency">;
 
-export interface Plan {
-  stages: Record<Stage, boolean>;
-  duration: { warmupMs: number } & Record<`${Stage}Ms`, number>;
-  /** Transfer stages skip their loaded-latency probes when the latency stage is off. */
-  skipLoadedLatencyWhenStageOff: boolean;
-}
+export type Plan = Pick<TestConfig, "stages" | "duration" | "loadedLatency">;
 
 /** What a stage's warmup and window both exercise; the window reuses its warmup's connections. */
 export interface Activity {
   stage: Stage;
-  transfer: Direction[];
+  transfer: readonly Direction[];
   loadedLatency: boolean;
 }
 
@@ -37,12 +32,13 @@ const TRANSFER: Record<Stage, Activity["transfer"]> = {
   bidirectional: ["down", "up"],
 };
 
+export const directions = (stage: Stage): readonly Direction[] => TRANSFER[stage];
+
 export const activities = (plan: Plan): Activity[] =>
   STAGES.filter((stage) => planned(plan, stage)).map((stage) => ({
     stage,
-    transfer: [...TRANSFER[stage]],
-    loadedLatency:
-      stage !== "latency" && (planned(plan, "latency") || !plan.skipLoadedLatencyWhenStageOff),
+    transfer: directions(stage),
+    loadedLatency: stage !== "latency" && plan.loadedLatency,
   }));
 
 /** Stages run in order, and a stage may be turned on or off until it begins. */
@@ -76,66 +72,3 @@ export function timeline(plan: Plan): Segment[] {
 }
 
 export const totalMs = (plan: Plan) => timeline(plan).at(-1)?.end ?? 0;
-
-export const segmentAt = (segments: readonly Segment[], elapsed: number) =>
-  segments.find((segment) => elapsed >= segment.start && elapsed < segment.end);
-
-/** The unfinished timeline under a changed plan: what ran stays, the running segment takes its new length, later stages follow. */
-export function replan(
-  segments: readonly Segment[],
-  elapsed: number,
-  plan: Plan,
-  between = false,
-): Segment[] {
-  const active = between ? undefined : segmentAt(segments, elapsed);
-  const kept = active
-    ? segments.filter((s) => s.start < active.start)
-    : segments.filter((s) => s.end <= elapsed);
-  if (active) {
-    const ms =
-      active.phase === "warmup" ? plan.duration.warmupMs : plan.duration[`${active.phase}Ms`];
-    kept.push({ ...active, end: Math.max(elapsed, active.start + ms) });
-  }
-  let cursor = kept.at(-1)?.end ?? 0;
-  for (const next of activities(plan)) {
-    // A stage whose window began stays as it is.
-    if (kept.some((segment) => segment.phase === next.stage)) continue;
-    // A running warmup keeps its activity, so the window reuses its connections and latency policy.
-    const warmup = kept.find(
-      (segment) => segment.phase === "warmup" && segment.activity.stage === next.stage,
-    );
-    const activity = warmup?.activity ?? next;
-    if (!warmup && plan.duration.warmupMs > 0) {
-      kept.push({
-        phase: "warmup",
-        start: cursor,
-        end: (cursor += plan.duration.warmupMs),
-        activity,
-      });
-    }
-    kept.push({
-      phase: next.stage,
-      start: cursor,
-      end: (cursor += plan.duration[`${next.stage}Ms`]),
-      activity,
-    });
-  }
-  return kept;
-}
-
-/** Ends `active` at `elapsed` and moves the untouched tail forward by the time removed. */
-export function truncate(
-  segments: readonly Segment[],
-  active: Segment,
-  elapsed: number,
-): Segment[] {
-  const boundary = Math.min(active.end, Math.max(active.start, elapsed));
-  const removed = active.end - boundary;
-  return segments.map((segment) =>
-    segment === active
-      ? { ...segment, end: boundary }
-      : segment.start >= active.end
-        ? { ...segment, start: segment.start - removed, end: segment.end - removed }
-        : segment,
-  );
-}

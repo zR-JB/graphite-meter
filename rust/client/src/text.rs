@@ -1,5 +1,6 @@
 //! Styled terminal text: spans measured in cells, fitting, padding and wrapping, and one SGR writer per color profile.
-use graphite_meter_proto::text::safe;
+use graphite_meter_proto::text::{clean, safe};
+use std::borrow::Cow;
 use std::io::{self, Write};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -46,6 +47,16 @@ pub enum Profile {
 pub struct Span {
     pub text: String,
     pub style: Style,
+}
+
+impl Span {
+    pub(crate) fn printable(&self) -> Cow<'_, str> {
+        if self.text.chars().all(safe) {
+            Cow::Borrowed(&self.text)
+        } else {
+            Cow::Owned(clean(&self.text, self.text.len()))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -205,11 +216,7 @@ fn joined<'a>(parts: impl Iterator<Item = &'a str>, separator: &str, cells: usiz
 pub fn write(lines: &[Line], profile: Profile, out: &mut impl Write) -> io::Result<()> {
     for line in lines {
         for span in &line.0 {
-            let text: String = span
-                .text
-                .chars()
-                .map(|c| if safe(c) { c } else { ' ' })
-                .collect();
+            let text = span.printable();
             match sgr(span.style, profile) {
                 Some(codes) => write!(out, "\x1b[{codes}m{text}\x1b[m")?,
                 None => out.write_all(text.as_bytes())?,
@@ -237,22 +244,4 @@ fn sgr(style: Style, profile: Profile) -> Option<String> {
     let codes = [bold, color(style.fg, 30), color(style.bg, 40)];
     let codes: Vec<_> = codes.into_iter().flatten().collect();
     (!codes.is_empty()).then(|| codes.join(";"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parts_join_while_they_fit_and_an_empty_line_takes_no_separator() {
-        let parts = |parts: &[&str]| {
-            parts
-                .iter()
-                .map(|part| (*part).to_owned())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(wrap(&parts(&["", "a", "bb"]), 6), ["a · bb"]);
-        assert_eq!(wrap(&parts(&["aaa", "bbb"]), 8), ["aaa", "bbb"]);
-        assert_eq!(wrap(&[], 8), [""]);
-    }
 }

@@ -1,7 +1,7 @@
 //! Lays out the settings sheet's rows, what each shows and says, grouped as the browser's settings are.
 use super::{
     App, Overlay, Target,
-    frame::Entry,
+    frame::Sheet,
     paths::{LATENCY, THROUGHPUT},
 };
 use crate::{
@@ -86,7 +86,7 @@ impl App {
         if let Some(at) = row.and_then(|row| ROWS.iter().position(|(_, own, ..)| *own == row)) {
             self.setup.row = at;
         }
-        (self.overlay, self.scroll) = (Overlay::SETTINGS, 0);
+        (self.overlay, self.scroll) = (Overlay::Settings, 0);
     }
 
     pub(super) fn move_focus(&mut self, step: isize) {
@@ -95,14 +95,7 @@ impl App {
             .row
             .saturating_add_signed(step)
             .min(ROWS.len() - 1);
-        self.resetting(false);
-    }
-
-    pub(super) fn resetting(&mut self, awaits: bool) -> bool {
-        match &mut self.overlay {
-            Overlay::Settings { resetting, .. } => std::mem::replace(resetting, awaits),
-            _ => false,
-        }
+        self.overlay = Overlay::Settings;
     }
 
     pub(super) fn flag(&self, row: Row) -> Option<bool> {
@@ -146,15 +139,7 @@ impl App {
             Row::IdleCadence => format::cadence(config.ping),
             Row::LoadedCadence => format::cadence(config.loaded_ping),
             Row::Streams => config.streams.shown().to_string(),
-            Row::Reset
-                if matches!(
-                    self.overlay,
-                    Overlay::Settings {
-                        resetting: true,
-                        ..
-                    }
-                ) =>
-            {
+            Row::Reset if matches!(self.overlay, Overlay::Resetting) => {
                 return Line::styled("Enter again resets", palette.warn);
             }
             Row::Remember
@@ -181,37 +166,32 @@ impl App {
         }
     }
 
-    pub(super) fn settings_entries(&self) -> (Vec<Entry>, usize) {
-        let (mut entries, mut focus) = (Vec::new(), 0);
+    pub(super) fn settings_entries(&self, sheet: &mut Sheet) {
         for (index, &(heading, row, label, _)) in ROWS.iter().enumerate() {
             if let Some(heading) = heading {
-                entries.push(Entry::Heading(heading.into()));
-            }
-            if index == self.setup.row {
-                focus = entries.len();
+                sheet.heading(heading);
             }
             let label = match row {
                 Row::Streams if self.config.streams.forced.is_some() => "Streams per direction",
                 _ => label,
             };
-            let value = match self.editor() {
+            let value = match self.overlay.editor() {
                 Some(editor) if editor.row == row => editor.line(40, &self.palette),
                 _ => self.value(row),
             };
             let label = Line::styled(label, self.palette.text);
-            entries.push(Entry::Item {
-                label,
-                value,
-                target: Some(Target::Row(index)),
-            });
+            sheet.item(label, value, Some(Target::Row(index)));
         }
-        (entries, focus)
     }
 
     /// The sheet's foot says the editor's error, or what the focused row does.
-    pub(super) fn settings_footer(&self) -> Vec<Line> {
-        if let Some(error) = self.editor().and_then(|editor| editor.error.clone()) {
-            return vec![Line::styled(error, self.palette.warn)];
+    pub(super) fn settings_footer(&self) -> (String, Style) {
+        if let Some(error) = self
+            .overlay
+            .editor()
+            .and_then(|editor| editor.error.clone())
+        {
+            return (error, self.palette.warn);
         }
         let row = self.row();
         let mut help = row.text().1.to_owned();
@@ -246,7 +226,7 @@ impl App {
             }
             _ => {}
         }
-        vec![Line::styled(help, self.palette.muted)]
+        (help, self.palette.muted)
     }
 
     fn selection(&self) -> String {
@@ -256,7 +236,7 @@ impl App {
             .iter()
             .map(|server| server.name.as_str())
             .collect();
-        let (servers, ready) = (names.len(), self.ready().len());
+        let (servers, ready) = (names.len(), self.ready_count());
         let summary = match () {
             _ if servers == 0 => String::new(),
             _ if self.checking() => " · checking".into(),

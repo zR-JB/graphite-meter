@@ -21,7 +21,6 @@ import {
   type Discovery,
   type FailureReason,
   type LatencyPath,
-  type LatencyTarget,
   type BusSlot,
   type LatencyBus,
   type ProbeChannelEvents,
@@ -31,6 +30,7 @@ import {
   type ThroughputPath,
   type ThroughputTarget,
 } from "../types";
+import { watchTiming } from "./timing";
 import type { Lease } from "./lease";
 import type { PageConfig } from "./page";
 import {
@@ -45,6 +45,7 @@ import {
   selectionText,
   unresolvedReason,
   type Selection,
+  type TargetOf,
 } from "./paths";
 import { handshakes, THROTTLED } from "./webtransport";
 
@@ -145,47 +146,6 @@ export async function withinBudget<T>(
 
 let requests = 0;
 
-/** The browser's next-hop protocol for one unique URL, watched before the request so no buffered or late entry hides it. */
-function watchProtocol(url: string) {
-  let protocol: string | null | undefined;
-  let delivered: (() => void) | null = null;
-  const take = (entries: PerformanceEntryList) => {
-    const entry = entries.at(-1) as PerformanceResourceTiming | undefined;
-    if (!entry) return;
-    protocol = entry.nextHopProtocol || null;
-    delivered?.();
-  };
-  let observer: PerformanceObserver | null = null;
-  try {
-    observer = new PerformanceObserver((list) => take(list.getEntriesByName(url)));
-    observer.observe({ type: "resource" });
-  } catch {
-    observer = null;
-  }
-  return {
-    async read(signal: AbortSignal): Promise<string | null> {
-      if (protocol === undefined) take(performance.getEntriesByName(url, "resource"));
-      if (protocol === undefined && observer)
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            clearTimeout(timer);
-            signal.removeEventListener("abort", done);
-            delivered = null;
-            resolve();
-          };
-          const timer = setTimeout(done, TIMING_DELIVERY_MS);
-          signal.addEventListener("abort", done, { once: true });
-          delivered = done;
-        });
-      signal.throwIfAborted();
-      // An entry already buffered whose observer callback is still queued.
-      if (protocol === undefined) take(performance.getEntriesByName(url, "resource"));
-      return protocol ?? null;
-    },
-    stop: () => observer?.disconnect(),
-  };
-}
-
 /** The body of a preflight or probe as `decode` reads it, once its envelope names an API version this page speaks; a
  *  server of another API version is named and waits for the user. */
 async function decoded<T>(
@@ -195,18 +155,14 @@ async function decoded<T>(
   message: string,
   isPreflight = false,
 ): Promise<T> {
-  let value: unknown;
   try {
-    value = await readJSON(response);
-  } catch (cause) {
-    throw new CheckError(message, "retryable", { cause });
-  }
-  const found = envelope(value, isPreflight);
-  const refused = found && mismatch(name, found, BUILD.clientVersion.replace(/^v/, ""));
-  if (refused) throw new Incompatible(refused, "needs-user");
-  try {
+    const value = await readJSON(response);
+    const found = envelope(value, isPreflight);
+    const refused = found && mismatch(name, found, BUILD.clientVersion.replace(/^v/, ""));
+    if (refused) throw new Incompatible(refused, "needs-user");
     return decode(value);
   } catch (cause) {
+    if (cause instanceof Incompatible) throw cause;
     throw new CheckError(message, "retryable", { cause });
   }
 }
@@ -261,7 +217,7 @@ export async function discover(context: CheckContext, signal: AbortSignal): Prom
   if (blocked) throw new CheckError(blocked, "impossible");
   const version = encodeURIComponent(BUILD.clientVersion);
   const url = `${entry.url}${ROUTES.preflight}?client=web&client_version=${version}&cb=${++requests}`;
-  const timing = watchProtocol(url);
+  const timing = watchTiming(url);
   const startedAt = now();
   try {
     const response = await auth.fetch(url, { cache: "no-store", signal });
@@ -284,7 +240,7 @@ export async function discover(context: CheckContext, signal: AbortSignal): Prom
       )
     )
       throw new CheckError(`${entry.name} advertised an origin it may not use`, "retryable");
-    const protocol = await timing.read(signal);
+    const protocol = (await timing.read(signal, TIMING_DELIVERY_MS))?.nextHopProtocol || null;
     return {
       generation: document.generation,
       engineVersion: document.engineVersion,
@@ -312,7 +268,7 @@ export async function discover(context: CheckContext, signal: AbortSignal): Prom
 
 async function probeOrigin(origin: string, auth: ServerAuth, signal: AbortSignal) {
   const url = `${origin}${ROUTES.probe}?cb=${++requests}`;
-  const timing = watchProtocol(url);
+  const timing = watchTiming(url);
   try {
     const response = await auth.fetch(url, { cache: "no-store", signal });
     if (!response.ok)
@@ -321,7 +277,10 @@ async function probeOrigin(origin: string, auth: ServerAuth, signal: AbortSignal
         "retryable",
       );
     const probe: Probe = await decoded(response, origin, probeDocument, "Unexpected probe answer");
-    return { probe, protocol: await timing.read(signal) };
+    return {
+      probe,
+      protocol: (await timing.read(signal, TIMING_DELIVERY_MS))?.nextHopProtocol || null,
+    };
   } catch (error) {
     return settled(error, auth, signal, `Could not reach ${origin}`);
   } finally {
@@ -329,40 +288,28 @@ async function probeOrigin(origin: string, auth: ServerAuth, signal: AbortSignal
   }
 }
 
-/** The targets a check tries: Automatic's candidates in rank order, or what an explicit choice resolves to. */
-function targetsFor<R extends Role>(
+async function firstVerified<R extends Role, P>(
   context: CheckContext,
   discovery: Discovery,
   role: R,
   selection: Selection,
+  signal: AbortSignal,
+  verify: (target: TargetOf<R>, signal: AbortSignal) => Promise<P>,
 ) {
-  const requested = resolve(discovery, role, selection, context.page);
-  if (!requested) {
-    const { message, retry } = unresolvedReason(discovery, role, selection, context.page);
+  const { page } = context;
+  const auto = selection.kind === "auto";
+  const exact = auto ? null : resolve(discovery, role, selection, page);
+  const targets = auto ? candidates(discovery, role, page) : exact ? [exact] : [];
+  const head = targets[0];
+  if (!head) {
+    const { message, retry } = unresolvedReason(discovery, role, selection, page);
     throw new CheckError(message, retry);
   }
-  return selection.kind === "auto" ? candidates(discovery, role, context.page) : [requested];
-}
-
-/** Why Automatic passes over the target it prefers before trying any: the page's WebTransport throttle. */
-function passedOver(
-  context: CheckContext,
-  discovery: Discovery,
-  role: Role,
-  selection: Selection,
-): string | undefined {
-  if (selection.kind !== "auto" || context.page.webTransport !== "throttled") return undefined;
-  const head = resolve(discovery, role, selection, { ...context.page, webTransport: "available" });
-  return head?.transport.startsWith("webtransport") ? THROTTLED : undefined;
-}
-
-/** The first target that verifies, told why any before it did not; Automatic stops at a sign-in refusal, and the preferred target's failure says the most. */
-async function firstVerified<T extends ThroughputTarget | LatencyTarget, P>(
-  targets: readonly T[],
-  signal: AbortSignal,
-  passed: string | undefined,
-  verify: (target: T, signal: AbortSignal, fallback: string | undefined) => Promise<P>,
-): Promise<P> {
+  let fallback: string | undefined;
+  if (auto && page.webTransport === "throttled") {
+    const first = resolve(discovery, role, selection, { ...page, webTransport: "available" });
+    if (first?.transport.startsWith("webtransport")) fallback = THROTTLED;
+  }
   let failure: unknown;
   let incompatible: Incompatible | undefined;
   let retryable = false;
@@ -370,17 +317,19 @@ async function firstVerified<T extends ThroughputTarget | LatencyTarget, P>(
     // Sockets add their establishment to the HTTP/3 bootstrap's wall time; each inner bound keeps its margin.
     const sockets = target.transport === "fetch-stream" ? 0 : ESTABLISH_MS + ESTABLISH_MARGIN_MS;
     const budgetMs = H3_DEADLINE_MS + ESTABLISH_MARGIN_MS + sockets;
-    const fallback =
-      failure === undefined
-        ? passed
-        : failure instanceof CheckError
-          ? failure.message
-          : CHECK_FAILED;
     try {
-      return await withinBudget(signal, budgetMs, (bounded) => verify(target, bounded, fallback));
+      const path = await withinBudget(signal, budgetMs, (bounded) => verify(target, bounded));
+      return {
+        ...path,
+        generation: discovery.generation,
+        verifiedAt: context.now(),
+        verifiedFor: { selection: selectionText(selection), head: head.id, fallback },
+      };
     } catch (error) {
       signal.throwIfAborted();
       if (signsIn(error)) throw error;
+      if (failure === undefined)
+        fallback = error instanceof CheckError ? error.message : CHECK_FAILED;
       failure ??= error;
       if (error instanceof Incompatible) incompatible ??= error;
       retryable ||= !(error instanceof CheckError) || error.retry === "retryable";
@@ -402,27 +351,26 @@ export async function checkThroughput(
   signal: AbortSignal,
   start = false,
 ): Promise<ThroughputPath> {
-  const targets = targetsFor(context, discovery, "throughput", selection);
-  const verifiedFor = { selection: selectionText(selection), head: targets[0]!.id };
-  const passed = passedOver(context, discovery, "throughput", selection);
   // A start proves a session's path over HTTP alone, so a fetch that never reached HTTP/3 there rules the session out.
   const unreached = new Map<string, string>();
-  return firstVerified(targets, signal, passed, async (target, bounded, fallback) => {
-    const unproven = start && target.transport !== "fetch-stream" && unreached.get(target.origin);
-    if (unproven) throw new CheckError(unproven, "retryable");
-    try {
-      return {
-        ...(await verifyThroughput(context, discovery, target, bounded, start)),
-        generation: discovery.generation,
-        verifiedAt: context.now(),
-        verifiedFor: { ...verifiedFor, fallback },
-      };
-    } catch (error) {
-      if (error instanceof ProtocolUnproven && target.protocol === "http3")
-        unreached.set(target.origin, error.message);
-      throw error;
-    }
-  });
+  return firstVerified(
+    context,
+    discovery,
+    "throughput",
+    selection,
+    signal,
+    async (target, bounded) => {
+      const unproven = start && target.transport !== "fetch-stream" && unreached.get(target.origin);
+      if (unproven) throw new CheckError(unproven, "retryable");
+      try {
+        return await verifyThroughput(context, discovery, target, bounded, start);
+      } catch (error) {
+        if (error instanceof ProtocolUnproven && target.protocol === "http3")
+          unreached.set(target.origin, error.message);
+        throw error;
+      }
+    },
+  );
 }
 
 async function verifyThroughput(
@@ -483,38 +431,34 @@ async function verifySession(
   const datagrams = target.transport === "webtransport-datagram";
   const route = `${target.origin}${ROUTES.wtDownload}?bytes=${SESSION_CHECK_BYTES}${datagrams ? "&datagrams=1" : ""}`;
   const unhold = await lease.hold({ measurements: 1, sessions: 1 }, signal);
-  const url = lease.socket(route);
-  let session: WebTransport | null = null;
-  const close = () => {
-    try {
-      session?.close();
-    } catch {}
-  };
-  const deadline = setTimeout(close, ESTABLISH_MS);
-  signal.addEventListener("abort", close, { once: true });
+  let session: WebTransport | undefined;
   let established = false;
   try {
-    session = new WebTransport(url);
+    signal.throwIfAborted();
+    if (handshakes.throttled.peek()) throw new CheckError(THROTTLED, "needs-user");
+    session = new WebTransport(lease.socket(route));
     session.closed.catch(() => {});
-    await session.ready;
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(ESTABLISH_MS)]);
+    await abortable(session.ready, bounded);
     established = true;
     const carrier: ReadableStream<Uint8Array> | undefined = datagrams
       ? session.datagrams.readable
-      : (await session.incomingUnidirectionalStreams.getReader().read()).value;
-    const chunk = await carrier?.getReader().read();
-    if (!chunk?.value?.byteLength) throw new Error("the carrier delivered no bytes");
+      : (await abortable(session.incomingUnidirectionalStreams.getReader().read(), bounded)).value;
+    if (!carrier || !(await abortable(carrier.getReader().read(), bounded)).value?.length)
+      throw new Error("the carrier delivered no bytes");
   } catch (cause) {
     // Chrome counts a dial abandoned before it opened, and so does the page.
     if (session && !established) handshakes.failed();
+    if (cause instanceof CheckError || signsIn(cause)) throw cause;
     signal.throwIfAborted();
     const message = established
       ? "WebTransport session carried no bytes"
       : "WebTransport session did not establish";
     throw new CheckError(message, "retryable", { cause });
   } finally {
-    clearTimeout(deadline);
-    signal.removeEventListener("abort", close);
-    close();
+    try {
+      session?.close();
+    } catch {}
     unhold();
   }
 }
@@ -526,124 +470,93 @@ export async function checkLatency(
   selection: Selection,
   signal: AbortSignal,
 ): Promise<LatencyPath> {
-  const targets = targetsFor(context, discovery, "latency", selection);
-  const verifiedFor = { selection: selectionText(selection), head: targets[0]!.id };
-  const passed = passedOver(context, discovery, "latency", selection);
-  return firstVerified(targets, signal, passed, async (target, bounded, fallback) => {
-    // Either failing ends the other at once.
-    const both = new AbortController();
-    const linked = AbortSignal.any([bounded, both.signal]);
-    const collecting = context.lease.renew(linked).then(() => collectRtt(context, target, linked));
-    try {
-      const [{ probe }, { rttMs, channel }] = await Promise.all([
-        probeOrigin(target.origin, context.auth, linked),
-        collecting,
-      ]);
-      // The budget may have ended between the answers and here.
-      if (bounded.aborted) context.bus.dispose(channel);
-      else context.bus.park();
-      return {
-        target,
-        probe,
-        rttMs,
-        generation: discovery.generation,
-        verifiedAt: context.now(),
-        verifiedFor: { ...verifiedFor, fallback },
+  return firstVerified(
+    context,
+    discovery,
+    "latency",
+    selection,
+    signal,
+    async (target, bounded) => {
+      const { auth, bus, lease, entry } = context;
+      const owner = new AbortController();
+      const linked = AbortSignal.any([bounded, owner.signal]);
+      let channel: LatencyBus | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const rtts: number[] = [];
+      const collected = Promise.withResolvers<void>();
+      const dispose = () => {
+        if (channel) bus.dispose(channel);
       };
-    } catch (error) {
-      void collecting.then(
-        ({ channel }) => context.bus.dispose(channel),
-        () => {},
-      );
-      throw error;
-    } finally {
-      both.abort();
-    }
-  });
-}
-
-type Collected = { rttMs: number | null; channel: LatencyBus };
-
-/** Adopts or opens the bus at the preparation cadence and collects replies for a moment: their median or null, and the bus. */
-function collectRtt(
-  context: CheckContext,
-  target: LatencyTarget,
-  signal: AbortSignal,
-): Promise<Collected> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  const { promise, resolve, reject } = Promise.withResolvers<Collected>();
-  const rtts: number[] = [];
-  let channel: LatencyBus | null = null;
-  let collecting = false;
-  let done = false;
-  /** The median, once collected; handed over with the channel once that exists. */
-  let collected = null as { rttMs: number | null } | null;
-  const finish = (error?: unknown) => {
-    if (done) return;
-    done = true;
-    clearTimeout(timer);
-    signal.removeEventListener("abort", abort);
-    if (error !== undefined) {
-      if (channel) context.bus.dispose(channel);
-      return reject(error);
-    }
-    const sorted = rtts.toSorted((a, b) => a - b);
-    collected = {
-      rttMs: sorted.length ? midpointMedian(sorted.length, (rank) => sorted[rank]!) : null,
-    };
-    if (channel) resolve({ ...collected, channel });
-  };
-  const abort = () => finish(signal.reason);
-  let timer = setTimeout(
-    () => finish(new CheckError("Latency channel did not become ready", "retryable")),
-    ESTABLISH_MS + ESTABLISH_MARGIN_MS,
+      linked.addEventListener("abort", dispose, { once: true });
+      const events: ProbeChannelEvents = {
+        ready() {
+          clearTimeout(timer);
+          timer = setTimeout(collected.resolve, COLLECT_MS);
+        },
+        outcomes(batch) {
+          if (rtts.length >= PREPARATION_RTTS) return;
+          for (const outcome of batch) if (!outcome.timedOut) rtts.push(outcome.rttMs);
+          if (rtts.length >= PREPARATION_RTTS) collected.resolve();
+        },
+        interrupted() {},
+        resumed() {},
+        stalled: (detail) =>
+          owner.abort(new CheckError(`Latency channel failed: ${detail}`, "retryable")),
+        signInRequired: () => owner.abort(new SignInRequired(identityOf(entry))),
+      };
+      const collect = async () => {
+        await lease.renew(linked);
+        linked.throwIfAborted();
+        timer = setTimeout(
+          () =>
+            collected.reject(new CheckError("Latency channel did not become ready", "retryable")),
+          ESTABLISH_MS + ESTABLISH_MARGIN_MS,
+        );
+        try {
+          channel = bus.take(
+            {
+              target,
+              auth: lease,
+              control: entry.url,
+              intervalMs: PREPARATION_INTERVAL_MS,
+              maxInFlight: 2,
+            },
+            events,
+          );
+        } catch (cause) {
+          throw new CheckError("Latency channel did not open", "retryable", { cause });
+        }
+        // An adopted bus can report its stall synchronously, before take returns.
+        if (linked.aborted) {
+          dispose();
+          throw linked.reason;
+        }
+        channel.measure();
+        return collected.promise;
+      };
+      try {
+        const [{ probe }] = await abortable(
+          Promise.all([probeOrigin(target.origin, auth, linked), collect()]),
+          linked,
+        );
+        linked.throwIfAborted();
+        linked.removeEventListener("abort", dispose);
+        bus.park();
+        rtts.sort((a, b) => a - b);
+        const rttMs = rtts.length ? midpointMedian(rtts.length, (rank) => rtts[rank]!) : null;
+        return { target, probe, rttMs };
+      } catch (error) {
+        if (
+          error === owner.signal.reason &&
+          error instanceof CheckError &&
+          (await auth.ended(bounded).catch(() => false))
+        )
+          throw new SignInRequired(identityOf(entry));
+        throw error;
+      } finally {
+        clearTimeout(timer);
+        owner.abort();
+      }
+    },
   );
-  signal.addEventListener("abort", abort, { once: true });
-  const { entry, lease } = context;
-  const events: ProbeChannelEvents = {
-    ready() {
-      if (done || collecting) return;
-      collecting = true;
-      clearTimeout(timer);
-      timer = setTimeout(finish, COLLECT_MS);
-    },
-    outcomes(batch) {
-      for (const outcome of batch) if (!outcome.timedOut) rtts.push(outcome.rttMs);
-      if (rtts.length >= PREPARATION_RTTS) finish();
-    },
-    interrupted() {},
-    stalled(detail) {
-      if (channel) context.bus.dispose(channel);
-      void context.auth.ended(signal).then(
-        (ended) =>
-          finish(
-            ended
-              ? new SignInRequired(identityOf(entry))
-              : new CheckError(`Latency channel failed: ${detail}`, "retryable"),
-          ),
-        () => finish(new CheckError(`Latency channel failed: ${detail}`, "retryable")),
-      );
-    },
-    resumed() {},
-    signInRequired: () => finish(new SignInRequired(identityOf(entry))),
-  };
-  try {
-    channel = context.bus.take(
-      {
-        target,
-        auth: lease,
-        control: entry.url,
-        intervalMs: PREPARATION_INTERVAL_MS,
-        maxInFlight: 2,
-      },
-      events,
-    );
-  } catch (error) {
-    finish(new CheckError("Latency channel did not open", "retryable", { cause: error }));
-    return promise;
-  }
-  if (collected) resolve({ ...collected, channel });
-  else if (done) context.bus.dispose(channel);
-  else channel.measure();
-  return promise;
 }

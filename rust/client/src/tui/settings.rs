@@ -22,10 +22,11 @@ use unicode_width::UnicodeWidthChar;
 const MAX_TEXT: usize = 4096;
 
 impl App {
-    /// Reacts to `action` on the focused row; a change to what a check depends on rechecks the paths.
-    pub(super) fn settings_key(&mut self, action: Action, key: Key) -> Vec<Effect> {
-        let (row, step) = (self.row(), key.step());
-        let resetting = self.resetting(false);
+    pub(super) fn change_setting(&mut self, row: Row, action: Action, step: isize) -> Vec<Effect> {
+        let resetting = matches!(self.overlay, Overlay::Resetting);
+        if resetting {
+            self.overlay = Overlay::Settings;
+        }
         let before = self.config.key();
         match action {
             Action::Move => self.move_focus(step),
@@ -52,10 +53,10 @@ impl App {
     pub(super) fn click_row(&mut self, index: usize) -> Vec<Effect> {
         if self.setup.row != index {
             self.setup.row = index;
-            self.resetting(false);
+            self.overlay = Overlay::Settings;
             return Vec::new();
         }
-        self.settings_key(Action::Toggle, Key::Code(KeyCode::Null))
+        self.change_setting(self.row(), Action::Toggle, 1)
     }
 
     /// Checks the paths once the settings rest; without a server there are none to check.
@@ -63,8 +64,7 @@ impl App {
         self.recheck = self.config.url.as_ref().map(|_| self.now + RECHECK);
     }
 
-    pub(super) fn set_flag(&mut self, row: Row, on: bool) {
-        let before = self.config.key();
+    fn set_flag(&mut self, row: Row, on: bool) {
         match row {
             Row::Stage(stage) => {
                 self.config.stages.retain(|kept| *kept != stage);
@@ -77,9 +77,6 @@ impl App {
             }
             Row::Insecure => self.config.insecure = on,
             _ => {}
-        }
-        if self.config.key() != before {
-            self.recheck_soon();
         }
     }
 
@@ -102,7 +99,7 @@ impl App {
                     self.palette.muted,
                 ));
             }
-            Row::Reset => _ = self.resetting(true),
+            Row::Reset => self.overlay = Overlay::Resetting,
             Row::Stage(_) | Row::Warmup => {
                 let value = span(&mut self.config, row).map(|(value, _)| duration::format(*value));
                 self.edit(row, &value.unwrap_or_default());
@@ -201,10 +198,8 @@ impl App {
         }
     }
 
-    pub(super) fn edit(&mut self, row: Row, value: &str) {
-        if let Overlay::Settings { editor, .. } = &mut self.overlay {
-            *editor = Some(Editor::new(row, value));
-        }
+    fn edit(&mut self, row: Row, value: &str) {
+        self.overlay = Overlay::Editing(Editor::new(row, value));
     }
 
     /// A key while typing: enter applies, esc cancels, others edit the text.
@@ -213,24 +208,20 @@ impl App {
         if connecting && key == Key::Code(KeyCode::Tab) {
             return self.remember(!self.remembering);
         }
-        let Some(editor) = self.editor_mut() else {
+        let Some(editor) = self.overlay.editor_mut() else {
             return Vec::new();
         };
         match keys::find(keys::EDIT, key, |_| true) {
             Some(Action::Abort) => return self.interrupt(),
             Some(Action::Cancel) if connecting => self.overlay = Overlay::None,
-            Some(Action::Cancel) => self.overlay = Overlay::SETTINGS,
+            Some(Action::Cancel) => self.overlay = Overlay::Settings,
             Some(Action::Apply) => {
-                let (row, text, before) = (editor.row, editor.text(), self.config.key());
-                match self.parse(row, text.trim()) {
+                let before = self.config.key();
+                match Self::parse(&mut self.config, editor.row, editor.text().trim()) {
                     // The address being connected stays open while its check runs, and closes once it prepared.
                     Ok(()) if connecting => self.recheck = Some(self.now),
-                    Ok(()) => self.overlay = Overlay::SETTINGS,
-                    Err(error) => {
-                        if let Some(editor) = self.editor_mut() {
-                            editor.error = Some(error);
-                        }
-                    }
+                    Ok(()) => self.overlay = Overlay::Settings,
+                    Err(error) => editor.error = Some(error),
                 }
                 if self.config.key() != before && !connecting {
                     self.recheck_soon();
@@ -241,8 +232,7 @@ impl App {
         Vec::new()
     }
 
-    fn parse(&mut self, row: Row, raw: &str) -> Result<(), String> {
-        let config = &mut self.config;
+    fn parse(config: &mut Config, row: Row, raw: &str) -> Result<(), String> {
         if row == Row::Address {
             let url = server_origin(raw)?;
             if config.url.as_ref() != Some(&url) {
@@ -310,10 +300,6 @@ impl Editor {
 
     pub fn text(&self) -> String {
         self.text.iter().collect()
-    }
-
-    pub fn clear(&mut self) {
-        (self.text, self.cursor, self.error) = (Vec::new(), 0, None);
     }
 
     /// Inserts `text` at the cursor while room is left; tabs and line breaks become spaces.

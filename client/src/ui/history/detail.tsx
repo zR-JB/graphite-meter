@@ -1,12 +1,13 @@
 // One saved result as the console showed it, then each server's path, probe outcomes and builds.
 import type { App } from "../../app/app";
+import { readPlots } from "../../app/history/plots";
 import type { HistoryRecord } from "../../app/history/records";
 import type { LatencySummary } from "../../engine/measure/latency";
 import { grid, movedBytes, type ServerMeasurementSummary } from "../../engine/run/result";
 import { STAGES } from "../../engine/run/schedule";
 import type { Role, ServerIdentity } from "../../engine/types";
 import { For, Show } from "../../lib/dom";
-import { computed, effect, signal, untrack } from "../../lib/signal";
+import { batch, computed, signal } from "../../lib/signal";
 import { fmtBytes, fmtCount, fmtCounted, fmtDuration } from "../../view/format";
 import { throughputScales } from "../../view/scales";
 import {
@@ -23,7 +24,7 @@ import { tipGroup } from "../kit/rove";
 import { ServerScope } from "../kit/scope";
 import { tip } from "../kit/tip";
 import { LatencyProfileView, ResultSummary, ServerResults, type LaneInput } from "../measure";
-import { accountingNotice } from "../measure/lanes-model";
+import { accountingNotice, accounting as probeAccounting } from "../measure/lanes-model";
 
 export const TITLE = new Intl.DateTimeFormat(undefined, {
   weekday: "short",
@@ -46,7 +47,7 @@ function path(role: Role, transport: string, protocol?: string, browserProtocol?
   return {
     value: transportLabel(transport, role) ?? "Not recorded",
     aside:
-      observed && server && observed !== server && protocol !== "negotiated"
+      observed && server && observed !== server
         ? `${observed}, server ${server}`
         : observed || server || "",
   };
@@ -54,32 +55,19 @@ function path(role: Role, transport: string, protocol?: string, browserProtocol?
 const UNMEASURED = { value: "Not measured", aside: "" };
 
 /** Replies, then what else became of the probes; older records may not know their timeouts. */
-function probeCounts(summary: LatencySummary): { shown: string; spoken: string } {
+function probeCounts(summary: LatencySummary): string {
   const { probeCount, timeoutCount, unresolvedCount, sendFailureCount } = summary;
   const known = timeoutCount != null;
-  const shown = [
+  return [
     known
       ? fmtCounted(probeCount - timeoutCount, "reply", "replies")
       : `${fmtCount(probeCount)} resolved`,
     timeoutCount > 0 && fmtCounted(timeoutCount, "timeout"),
     unresolvedCount > 0 && `${fmtCount(unresolvedCount)} unresolved`,
     sendFailureCount > 0 && fmtCounted(sendFailureCount, "send failure"),
-  ].filter(Boolean);
-  const counts = [
-    `${fmtCount(probeCount)} resolved`,
-    known && `${fmtCount(timeoutCount)} timeouts`,
-    unresolvedCount != null && `${fmtCount(unresolvedCount)} unresolved`,
-    sendFailureCount != null && `${fmtCount(sendFailureCount)} send failures`,
   ]
     .filter(Boolean)
-    .join(" · ");
-  return {
-    shown: shown.join(", "),
-    spoken:
-      summary.accountingComplete === false
-        ? `Known: ${counts}. Additional outcomes unknown.`
-        : counts,
-  };
+    .join(", ");
 }
 
 export function ResultDetail(props: {
@@ -96,13 +84,23 @@ export function ResultDetail(props: {
   const multiple = run.selection.length > 1;
   /** "" shows every server together; each result opens on all of them. */
   const lens = signal("");
-  // One tier for the whole result, the one its own results set, as the console read it when it finished.
-  const units = computed(() => {
-    const base = app.preferences.unitBase();
-    const kind = app.preferences.unitKind();
+  const plots = readPlots(record.plots);
+  const lane = Math.max(
+    0,
+    ...Object.values(plots).flatMap((plot) => plot.samples.map((s) => s.bytesPerSec)),
+  );
+  const scale = computed(() => {
+    const units = app.units();
     const maximum = app.preferences.config().visualization.throughputMaxBytesPerSec;
-    return { base, kind, tier: throughputScales(result, null, maximum, { base, kind }).tier };
+    const { tier, chartBytesPerSec } = throughputScales(
+      result,
+      { lane, combined: lane, running: false },
+      maximum,
+      units,
+    );
+    return { units: { ...units, tier }, chartBytesPerSec };
   });
+  const units = computed(() => scale().units);
   // Latency follows the chosen server when it measured latency, else the run's latency server.
   const latencyServer = computed(
     () =>
@@ -151,37 +149,24 @@ export function ResultDetail(props: {
   };
   const transferred = movedBytes(run);
   const table = grid(result);
-  const title = `result-${record.id}-title`;
+  const title = `result-${encodeURIComponent(record.id)}-title`;
 
-  const fact = (label: string, value: Node | string | (() => string), aside = "") => (
+  const fact = (label: string, value: string, aside = "", hint?: string) => (
     <div>
-      <dt>{label}</dt>
+      <dt ref={hint ? tip(hint) : undefined}>{label}</dt>
       <dd>
         {value}
         {aside && <span class="aside">{aside}</span>}
       </dd>
     </div>
   );
-  const pathFact = (role: Role, { value, aside }: { value: string; aside: string }) => (
-    <div>
-      <dt ref={tip(() => PATH_TIP[role])}>{PATH[role]}</dt>
-      <dd>
-        {value}
-        {aside && <span class="aside">{aside}</span>}
-      </dd>
-    </div>
-  );
+  const pathFact = (role: Role, { value, aside }: typeof UNMEASURED) =>
+    fact(PATH[role], value, aside, PATH_TIP[role]);
 
-  // The facts follow the lens, or the latency server, until another server is picked here.
-  const followed = computed(() => lens() || run.latencyFocus);
-  const inspected = signal<string | null>(null);
-  effect(() => {
-    followed();
-    untrack(() => inspected.set(null));
-  });
+  const inspected = signal("");
   const shown = computed(() => {
-    const find = (id: string | null) => run.selection.find((server) => server.id === id);
-    return find(inspected()) ?? find(followed()) ?? run.selection[0];
+    const id = inspected() || lens() || run.latencyFocus;
+    return run.selection.find((server) => server.id === id) ?? run.selection[0];
   });
   const measured = computed(() => run.servers.find(({ server }) => server.id === shown()?.id));
   const serverFacts = (server: ServerIdentity, entry: ServerMeasurementSummary | undefined) => {
@@ -220,7 +205,7 @@ export function ResultDetail(props: {
         <button
           class="btn btn-quiet back"
           type="button"
-          ref={tip(() => "Back to results")}
+          ref={tip("Back to results")}
           onclick={props.onClose}
         >
           <Icon name="chevron" />
@@ -231,7 +216,7 @@ export function ResultDetail(props: {
           class="btn btn-icon btn-quiet fold"
           type="button"
           aria-label="Close result"
-          ref={tip(() => CLOSE_TIP)}
+          ref={tip(CLOSE_TIP)}
           onclick={props.onClose}
         >
           <Icon name="chevrons" />
@@ -257,6 +242,20 @@ export function ResultDetail(props: {
               <dt>Transferred</dt>
               <dd>{() => fmtBytes(transferred, app.preferences.unitBase())}</dd>
             </div>
+            {Object.keys(plots).length > 0 &&
+              (() =>
+                !lens() && (
+                  <div>
+                    <dt
+                      ref={tip(
+                        "Charts group nearby readings to save space. Result figures use the original measurements.",
+                      )}
+                    >
+                      Charts
+                    </dt>
+                    <dd>Sampled</dd>
+                  </div>
+                ))}
           </dl>
         </div>
         <div class="head-actions">
@@ -266,7 +265,14 @@ export function ResultDetail(props: {
               label="Servers shown in this result"
               servers={() => run.selection}
               value={lens}
-              onChange={(id) => guard(() => lens.set(id))}
+              onChange={(id) =>
+                guard(() =>
+                  batch(() => {
+                    lens.set(id);
+                    inspected.set("");
+                  }),
+                )
+              }
               aggregate={() =>
                 allServersLabel(run.selection.length, run.participants.length, run.servers.length)
               }
@@ -281,7 +287,7 @@ export function ResultDetail(props: {
             class="btn btn-icon btn-quiet"
             type="button"
             aria-label="Delete this result"
-            ref={tip(() => "Delete this result")}
+            ref={tip("Delete this result")}
             onclick={(event) => props.onDelete(event.currentTarget)}
           >
             <Icon name="trash" />
@@ -293,6 +299,8 @@ export function ResultDetail(props: {
           result={result}
           table={table}
           lens={lens}
+          plots={plots}
+          ceiling={() => scale().chartBytesPerSec}
           units={units}
           showWire={app.preferences.showWireEstimates}
         />
@@ -304,7 +312,7 @@ export function ResultDetail(props: {
                   lanes={lanes}
                   variant="compact"
                   label="Saved latency distributions"
-                  added={() => latencyServer()?.addedLatency ?? result.addedLatency}
+                  added={() => (latencyServer() ?? result).addedLatency}
                   head={() =>
                     multiple && latencyServer()
                       ? { kind: "source", text: latencyServer()!.server.name }
@@ -353,21 +361,20 @@ export function ResultDetail(props: {
                 <dl class="kv">
                   <For each={accounting} by={({ stage }) => stage}>
                     {(row) => {
-                      const counts = computed(() => probeCounts(row().summary));
                       // The visible counts leave out zeros; the spoken ones name every outcome.
                       return (
                         <div data-tone={row().stage}>
                           <dt>{POPULATION[row().stage]}</dt>
                           <dd>
                             <span aria-hidden="true">
-                              {() => counts().shown}
+                              {() => probeCounts(row().summary)}
                               {() =>
                                 row().summary.accountingComplete === false && (
                                   <span class="aside">{UNKNOWN}</span>
                                 )
                               }
                             </span>
-                            <span class="sr-only">{() => counts().spoken}</span>
+                            <span class="sr-only">{() => probeAccounting(row().summary)}</span>
                           </dd>
                         </div>
                       );

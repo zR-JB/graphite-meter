@@ -15,7 +15,9 @@ import {
   fmtDuration,
   speedChange,
   fmtCount,
+  fmtCounted,
   quietDuration,
+  fmtLatency,
   fmtLatencyRange,
   fmtMs,
   fmtPercent,
@@ -35,25 +37,15 @@ import {
   reasonLabel,
   STAGE,
   STAGE_STATE,
-  TIP,
   type StageState,
   type Word,
 } from "../../view/words";
-import { CARDS, FACT, type FactKey } from "./copy";
-
-type CardStatus =
-  "pending" | "not-run" | "active" | "recovering" | "stopped" | "complete" | "partial" | "failed";
-
-interface Fact {
-  key: FactKey;
-  label: string;
-  value: string;
-  tip: string;
-}
+import { fmtTimeouts, timeoutShare } from "./lanes-model";
+import { CARDS, type FactKey } from "./copy";
 
 export interface CardModel {
   stage: Stage;
-  status: CardStatus;
+  status: (typeof LOOK)[StageState];
   /** The word sits at the name's end; its dot shows the tone unless it is neutral. */
   word: Word | null;
   /** Nothing is measured yet, or the stage did not run, so the card shows a soft dash and no unit. */
@@ -69,7 +61,7 @@ export interface CardModel {
   wire: { value: string; overhead: string; tip: string } | null;
   jitter: string | null;
   noData: string | null;
-  facts: Fact[];
+  facts: Partial<Record<FactKey, string>>;
   /** A screen reader hears this unanimated live value in the headline's place. */
   spoken: string | null;
 }
@@ -80,8 +72,7 @@ type Transfer = ThroughputResult & { wire?: WireModel | null };
 export interface Evidence {
   /** As the result grid judges each stage. */
   status: Partial<Record<Stage, CellStatus>>;
-  /** Stages every server that took part measured in full, however many did not: their stability and wire rate stand. */
-  whole: ReadonlySet<Stage>;
+  aggregate?: Grid | null;
   download: Transfer | null;
   upload: Transfer | null;
   bidirectional: {
@@ -94,50 +85,6 @@ export interface Evidence {
   idle: LatencySummary | null;
 }
 
-/** The stages a judged result measured in full, or one server of it did. */
-function wholeStages(table: Grid, id = ""): Set<Stage> {
-  const rows = id ? table.rows.filter((row) => row.server.id === id) : table.rows;
-  return new Set(
-    STAGES.filter(
-      (stage) =>
-        table.columns[stage] !== "skipped" &&
-        rows.some((row) => row.cells[stage].status === "complete") &&
-        rows.every(({ cells }) =>
-          ["complete", "unreached", "skipped"].includes(cells[stage].status),
-        ),
-    ),
-  );
-}
-
-/** One server's share of a run, each stage as its cell reads; a server dropped at Start measured nothing. */
-function serverEvidence(table: Grid, details: MultiServerResult, id: string): Evidence {
-  const row = table.rows.find((entry) => entry.server.id === id);
-  const status = row
-    ? Object.fromEntries(STAGES.map((stage) => [stage, row.cells[stage].status]))
-    : {};
-  const whole = wholeStages(table, id);
-  const server = details.servers.find((entry) => entry.server.id === id);
-  if (!server)
-    return {
-      status,
-      whole,
-      download: null,
-      upload: null,
-      bidirectional: null,
-      latency: null,
-      idle: null,
-    };
-  return {
-    status,
-    whole,
-    download: server.download,
-    upload: server.upload,
-    bidirectional: server.bidirectional,
-    latency: server.latency,
-    idle: server.latencyByStage.latency,
-  };
-}
-
 /** What the cards read: the lens's server, or all together; latency reads only its shown server so figures never mix
  *  servers. */
 export function shownEvidence(view: {
@@ -145,33 +92,45 @@ export function shownEvidence(view: {
   details: MultiServerResult | null;
   lens: string;
   focus: string | null;
-  run: Omit<Evidence, "idle" | "whole">;
+  run: Omit<Evidence, "idle">;
   /** The focus's live replies stand in while it has no result. */
   idle: LatencySummary | null;
 }): Evidence {
   const { table, details, lens, focus, run } = view;
-  if (table && details && lens) return serverEvidence(table, details, lens);
-  const evidence = { ...run, whole: table ? wholeStages(table) : new Set<Stage>() };
-  const focused = details?.servers.find((entry) => entry.server.id === focus);
+  const id = lens || focus;
+  const focused = details?.servers.find((entry) => entry.server.id === id);
+  const cells = table?.rows.find((row) => row.server.id === id)?.cells;
+  if (table && details && lens)
+    return {
+      status: cells ? Object.fromEntries(STAGES.map((stage) => [stage, cells[stage].status])) : {},
+      download: focused?.download ?? null,
+      upload: focused?.upload ?? null,
+      bidirectional: focused?.bidirectional ?? null,
+      latency: focused?.latency ?? null,
+      idle: focused?.latencyByStage.latency ?? null,
+    };
   if (!focus || !details || !run.status.latency || run.status.latency === "skipped")
-    return { ...evidence, idle: view.idle };
-  const cell = table?.rows.find((row) => row.server.id === focus)?.cells.latency.status;
+    return { ...run, aggregate: table, idle: view.idle };
   const own = focused?.stages.latency;
-  const status = cell ?? (own && own !== "not-run" ? own : "unreached");
+  const status = cells?.latency.status ?? (own && own !== "not-run" ? own : "unreached");
   return {
-    ...evidence,
+    ...run,
+    aggregate: table,
     status: { ...run.status, latency: status },
     latency: focused?.latency ?? null,
     idle: focused?.latencyByStage.latency ?? null,
   };
 }
 
-const SETTLED = new Set<StageState>(["complete", "partial", "failed"]);
 export const settled = (
   status: StageState | null | undefined,
-): status is "complete" | "partial" | "failed" => !!status && SETTLED.has(status);
+): status is "complete" | "partial" | "failed" =>
+  status === "complete" || status === "partial" || status === "failed";
 
-const LOOK: Record<StageState, CardStatus> = {
+export const runningStage = (state: StageState) =>
+  state === "warmup" || state === "running" || state === "recovering";
+
+const LOOK = {
   skipped: "not-run",
   unreached: "not-run",
   upcoming: "pending",
@@ -182,38 +141,23 @@ const LOOK: Record<StageState, CardStatus> = {
   complete: "complete",
   partial: "partial",
   failed: "failed",
-};
-const QUIET = new Set<CardStatus>(["pending", "not-run"]);
-
-/** A card names its state in the words chips and History use; an upcoming or complete stage needs none. */
-const wordOf = (state: StageState): Word | null =>
-  state === "upcoming" || state === "complete" ? null : STAGE_STATE[state];
-
+} as const satisfies Record<StageState, string>;
 const TRANSFER_FACTS: readonly FactKey[] = ["peak", "stability", "transferred"];
-const FACTS: Record<Stage, readonly FactKey[]> = {
+export const FACTS: Record<Stage, readonly FactKey[]> = {
   latency: ["stability", "range", "replies", "timeouts"],
   download: TRANSFER_FACTS,
   upload: TRANSFER_FACTS,
   bidirectional: ["stability", "combined", "transferred"],
 };
-type Known = Partial<Record<FactKey, string>>;
 
-function facts(stage: Stage, known: Known): Fact[] {
-  return FACTS[stage].map((key) => ({
-    key,
-    label: FACT[key].label,
-    value: known[key] ?? MISSING,
-    tip: stage === "latency" && key === "stability" ? TIP.latencyStability : FACT[key].tip,
-  }));
+function latencyFacts(card: CardModel, idle: LatencySummary | null, jitter?: number | null) {
+  if (jitter != null) card.jitter = fmtLatency(jitter);
+  if (!idle) return;
+  card.facts.range = fmtLatencyRange(idle.minMs, idle.maxMs);
+  if (idle.probeCount && idle.timeoutCount != null)
+    card.facts.replies = fmtCount(idle.probeCount - idle.timeoutCount);
+  card.facts.timeouts = fmtTimeouts(timeoutShare(idle));
 }
-
-const percent = (pct: number | null | undefined) => (pct == null ? undefined : fmtPercent(pct));
-
-const idleFacts = (idle: LatencySummary | null): Known => ({
-  range: idle ? fmtLatencyRange(idle.minMs, idle.maxMs) : undefined,
-  replies: idle?.probeCount ? fmtCount(idle.probeCount - idle.timeoutCount) : undefined,
-  timeouts: idle?.probeCount ? fmtPercent((100 * idle.timeoutCount) / idle.probeCount) : undefined,
-});
 
 const STACK = ["application-framing", "tls-records", "transport", "ip", "ethernet"];
 
@@ -231,12 +175,12 @@ function wire(
         STACK.indexOf(a.key) - STACK.indexOf(b.key) || b.contributionPct - a.contributionPct,
     );
   const split = new Set(shown.map((factor) => factor.key)).size < shown.length;
-  const extra = (model.totalMultiplier - 1) * 100;
+  const overhead = `+${fmtPercent((model.totalMultiplier - 1) * 100)}`;
   return {
     value: fmtRate(bytesPerSec * model.totalMultiplier, units),
-    overhead: `+${fmtPercent(extra)}`,
+    overhead,
     tip: [
-      `${CARDS.wire} +${fmtPercent(extra)} over payload`,
+      `${CARDS.wire} ${overhead} over payload`,
       ...shown.map((factor) => `${factor.label}\t+${fmtPercent(factor.contributionPct)}`),
       ...(split ? ["Each server's headers, weighted by its bytes"] : []),
       `Estimated at a ${fmtCount(model.mtuBytes)} B MTU`,
@@ -244,23 +188,13 @@ function wire(
   };
 }
 
-/** Puts both lanes in one tier and one unit, so a single surviving lane still reads with its unit. */
-function pairOf(down: number | null, up: number | null, units: RateUnits) {
-  const reference = down !== null && up !== null ? down + up : (down ?? up);
-  if (reference === null) return null;
-  const tier = units.tier ?? rateTier(reference, units);
-  const figure = (value: number | null) =>
-    value === null ? MISSING : fmtSpeed(toRateUnit(value, units, tier));
-  return { pair: { down: figure(down), up: figure(up) }, unit: rateUnit(units, tier) };
-}
-
-const blank = (stage: Stage, state: StageState): CardModel => {
+export const blankCard = (stage: Stage, state: StageState): CardModel => {
   const status = LOOK[state];
   return {
     stage,
     status,
-    word: wordOf(state),
-    quiet: QUIET.has(status),
+    word: state === "upcoming" || state === "complete" ? null : STAGE_STATE[state],
+    quiet: status === "pending" || status === "not-run",
     warming: state === "warmup",
     figure: MISSING,
     unit: "",
@@ -269,7 +203,7 @@ const blank = (stage: Stage, state: StageState): CardModel => {
     wire: null,
     jitter: null,
     noData: null,
-    facts: facts(stage, {}),
+    facts: {},
     spoken: null,
   };
 };
@@ -281,61 +215,60 @@ export function settledCard(
   units: RateUnits,
   showWire: boolean,
 ): CardModel {
-  const card = blank(stage, status);
-  const complete = status === "complete" || evidence.whole.has(stage);
+  const card = blankCard(stage, status);
   if (stage === "latency") {
-    const latency = evidence.latency;
-    const idle = idleFacts(evidence.idle);
-    if (!latency) return { ...card, facts: facts(stage, idle) };
-    return {
-      ...card,
-      figure: fmtMs(latency.reportedMs),
-      unit: "ms",
-      jitter: latency.jitterMs === null ? null : `${fmtMs(latency.jitterMs)} ms`,
-      facts: facts(stage, { stability: percent(latency.stabilityPct), ...idle }),
-    };
+    const { latency, idle } = evidence;
+    latencyFacts(card, idle, latency?.jitterMs);
+    if (latency) {
+      card.figure = fmtMs(latency.reportedMs);
+      card.unit = "ms";
+      card.facts.stability = fmtPercent(latency.stabilityPct);
+    }
+    return card;
   }
+  // An absent server doesn't invalidate stability or wire rate for a whole window.
+  const rows = evidence.aggregate?.rows;
+  const complete =
+    status === "complete" ||
+    (rows?.some(({ cells }) => cells[stage].status === "complete") &&
+      rows.every(({ cells }) => !["partial", "failed"].includes(cells[stage].status)));
   if (stage === "bidirectional") {
     const lanes = evidence.bidirectional;
-    const down = lanes?.down?.reportedBytesPerSec ?? null;
-    const up = lanes?.up?.reportedBytesPerSec ?? null;
-    const shown = pairOf(down, up, units);
-    if (!shown) return card;
-    const combined = down !== null && up !== null ? down + up : null;
+    const down = lanes?.down?.reportedBytesPerSec;
+    const up = lanes?.up?.reportedBytesPerSec;
+    if (down == null && up == null) return card;
+    const tier = units.tier ?? rateTier((down ?? 0) + (up ?? 0), units);
+    const figure = (rate?: number) =>
+      rate == null ? MISSING : fmtSpeed(toRateUnit(rate, units, tier));
+    card.unit = rateUnit(units, tier);
+    card.pair = { down: figure(down), up: figure(up) };
+    if (lanes?.down && lanes.up) {
+      const combined = lanes.down.reportedBytesPerSec + lanes.up.reportedBytesPerSec;
+      card.figure = figure(combined);
+      card.facts.combined = `${card.figure} ${card.unit}`;
+      if (complete) {
+        card.facts.stability = fmtPercent(Math.min(lanes.down.stabilityPct, lanes.up.stabilityPct));
+        if (showWire) card.wire = wire(lanes.wire, combined, units);
+      }
+    }
     const moved = (lanes?.down?.totalBytes ?? 0) + (lanes?.up?.totalBytes ?? 0);
-    const reading = rateReading(combined, units);
-    return {
-      ...card,
-      figure: reading.figure,
-      unit: shown.unit,
-      pair: shown.pair,
-      wire: showWire && complete && combined !== null ? wire(lanes?.wire, combined, units) : null,
-      noData: quietDuration(Math.max(lanes?.down?.quietTotalMs ?? 0, lanes?.up?.quietTotalMs ?? 0)),
-      facts: facts(stage, {
-        stability:
-          complete && lanes?.down && lanes.up
-            ? percent(Math.min(lanes.down.stabilityPct, lanes.up.stabilityPct))
-            : undefined,
-        combined: combined === null ? undefined : fmtRate(combined, units),
-        transferred: moved ? fmtBytes(moved, units.base) : undefined,
-      }),
-    };
+    if (moved) card.facts.transferred = fmtBytes(moved, units.base);
+    card.noData = quietDuration(
+      Math.max(lanes?.down?.quietTotalMs ?? 0, lanes?.up?.quietTotalMs ?? 0),
+    );
+    return card;
   }
   const result = evidence[stage];
   if (!result) return card;
-  const reading = rateReading(result.reportedBytesPerSec, units);
-  return {
-    ...card,
-    figure: reading.figure,
-    unit: reading.unit,
-    wire: showWire && complete ? wire(result.wire, result.reportedBytesPerSec, units) : null,
-    noData: quietDuration(result.quietTotalMs),
-    facts: facts(stage, {
-      peak: fmtRate(result.peakBytesPerSec, units),
-      stability: complete ? percent(result.stabilityPct) : undefined,
-      transferred: fmtBytes(result.totalBytes, units.base),
-    }),
-  };
+  Object.assign(card, rateReading(result.reportedBytesPerSec, units));
+  card.noData = quietDuration(result.quietTotalMs);
+  card.facts.peak = fmtRate(result.peakBytesPerSec, units);
+  card.facts.transferred = fmtBytes(result.totalBytes, units.base);
+  if (complete) {
+    card.facts.stability = fmtPercent(result.stabilityPct);
+    if (showWire) card.wire = wire(result.wire, result.reportedBytesPerSec, units);
+  }
+  return card;
 }
 
 /** A stage that has not settled shows this, read from the run as it goes. */
@@ -360,80 +293,48 @@ export function liveCard(
   live: LiveEvidence,
   units: RateUnits,
 ): CardModel {
-  const card = blank(stage, state);
-  const running = card.status === "active" || card.status === "recovering";
-  const stopped = card.status === "stopped";
-  const reading = (value: number | null) =>
-    value === null
-      ? { figure: MISSING, unit: "" }
-      : stage === "latency"
-        ? { figure: fmtMs(value), unit: "ms" }
-        : rateReading(value, units);
-  const spoken = !running
-    ? null
-    : stage === "latency" && live.lost
-      ? CARDS.probeTimeout
-      : spokenOf(reading(live.spoken));
-  if (!(running && live.own) && !stopped) return { ...card, spoken };
-  if (stage === "latency") {
-    const idle = live.idle;
-    const timeout = running && live.lost;
-    return {
-      ...card,
-      ...(stopped ? reading(live.held) : { figure: MISSING, unit: timeout ? CARDS.timeout : "ms" }),
-      live: stopped || timeout ? null : "rtt",
-      jitter: idle?.jitterMs == null ? null : `${fmtMs(idle.jitterMs)} ms`,
-      facts: facts(stage, idleFacts(idle)),
-      spoken,
-    };
+  const card = blankCard(stage, state);
+  const stopped = state === "stopped";
+  const timeout = !stopped && stage === "latency" && live.lost;
+  if (!stopped) {
+    if (!runningStage(state)) return card;
+    if (timeout) card.spoken = CARDS.probeTimeout;
+    else if (live.spoken !== null)
+      card.spoken = stage === "latency" ? fmtLatency(live.spoken) : fmtRate(live.spoken, units);
+    if (!live.own) return card;
+    card.unit =
+      stage === "latency" ? (timeout ? CARDS.timeout : "ms") : rateUnit(units, units.tier ?? 0);
+    if (stage === "latency") card.live = timeout ? null : "rtt";
+    else if (stage === "bidirectional") {
+      card.pair = { down: MISSING, up: MISSING };
+      card.live = "pair";
+    } else card.live = "rate";
+  } else if (live.held !== null) {
+    if (stage === "latency") {
+      card.figure = fmtMs(live.held);
+      card.unit = "ms";
+    } else Object.assign(card, rateReading(live.held, units));
   }
-  const known: Known = {
-    // A warmup moves bytes nothing counts, so the fact waits for the window.
-    transferred: card.warming ? undefined : fmtBytes(live.bytes, units.base),
-    stability: percent(live.shape?.stability),
-  };
-  if (stage !== "bidirectional")
-    known.peak = live.shape ? fmtRate(live.shape.peak, units) : undefined;
-  const held = stopped
-    ? reading(live.held)
-    : { figure: MISSING, unit: rateUnit(units, units.tier ?? 0) };
-  return {
-    ...card,
-    ...held,
-    pair: stage === "bidirectional" && !stopped ? { down: MISSING, up: MISSING } : null,
-    live: stopped ? null : stage === "bidirectional" ? "pair" : "rate",
-    facts: facts(stage, known),
-    spoken,
-  };
-}
-
-const spokenOf = ({ figure, unit }: { figure: string; unit: string }) =>
-  figure === MISSING ? null : `${figure} ${unit}`;
-
-export interface Issue {
-  server: string;
-  stages: string;
-  reason: string;
-}
-
-/** The causes in a grid, one line per server and reason; `scope` narrows to one server. */
-export function serverIssues(table: Grid, scope = ""): Issue[] {
-  const lines = new Map<string, Issue & { places: string[] }>();
-  for (const { server, causes } of table.rows) {
-    if (scope && server.id !== scope) continue;
-    for (const cause of causes) {
-      const key = `${server.id} ${cause.reason}`;
-      const line = lines.get(key) ?? {
-        server: server.name,
-        stages: "",
-        reason: reasonLabel(cause.reason),
-        places: [],
-      };
-      lines.set(key, line);
-      line.places.push(causePlace(cause));
+  if (stage === "latency") latencyFacts(card, live.idle, live.idle?.jitterMs);
+  else {
+    if (!card.warming) card.facts.transferred = fmtBytes(live.bytes, units.base);
+    if (live.shape) {
+      card.facts.stability = fmtPercent(live.shape.stability);
+      if (stage !== "bidirectional") card.facts.peak = fmtRate(live.shape.peak, units);
     }
   }
-  return [...lines.values()].map(({ places, ...line }) => ({ ...line, stages: places.join(", ") }));
+  return card;
+}
+
+export function serverIssues(table: Grid, scope = "") {
+  return table.rows.flatMap(({ server, causes }) => {
+    if (scope && server.id !== scope) return [];
+    return [...Map.groupBy(causes, (cause) => cause.reason)].map(([reason, group]) => ({
+      server: server.name,
+      stages: group.map(causePlace).join(", "),
+      reason: reasonLabel(reason),
+    }));
+  });
 }
 
 export const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
@@ -449,17 +350,14 @@ export const causePlace = (cause: Cause) =>
 
 /** Causes of one reason mid-sentence: "connection lost in Latency and Download", "server at capacity at Start". */
 export function causeAt(...causes: Cause[]): string {
-  const places = [
-    ...new Set(
-      causes.map((cause) => (loaded(cause) ? lower(causePlace(cause)) : causePlace(cause))),
-    ),
-  ];
-  const stages = places.filter((place) => place !== "Start");
-  const where = [
-    ...(places.includes("Start") ? ["at Start"] : []),
-    ...(stages.length ? [`in ${listed(stages)}`] : []),
-  ];
-  return `${lower(reasonLabel(causes[0]!.reason))} ${where.join(" and ")}`;
+  const stages = new Set<string>();
+  let start = false;
+  for (const cause of causes) {
+    if (cause.stage === "start") start = true;
+    else stages.add(loaded(cause) ? lower(causePlace(cause)) : causePlace(cause));
+  }
+  const where = [start && "at Start", stages.size > 0 && `in ${listed([...stages])}`];
+  return `${lower(reasonLabel(causes[0]!.reason))} ${where.filter(Boolean).join(" and ")}`;
 }
 
 /** Where a server left the run, and why: "Left in Download: connection lost". */
@@ -467,17 +365,12 @@ export const leftLine = (cause: Cause) =>
   `${cause.stage === "start" ? "Left at Start" : `Left in ${STAGE[cause.stage].label}`}: ${lower(reasonLabel(cause.reason))}`;
 
 export function cardLine(table: Grid, stage: Stage, lens = ""): string {
-  if (!lens && table.rows.length > 1) return "";
-  const rows = lens ? table.rows.filter((row) => row.server.id === lens) : table.rows;
-  const lines: string[] = [];
-  for (const { cells } of rows) {
-    const { status, cause } = cells[stage];
-    if (status === "unreached") {
-      if (cause) lines.push(leftLine(cause));
-    } else if ((status === "partial" || status === "failed") && cause)
-      lines.push(reasonLabel(cause.reason));
-  }
-  return lines.join("; ");
+  if (!lens && table.rows.length !== 1) return "";
+  const row = lens ? table.rows.find((row) => row.server.id === lens) : table.rows[0];
+  const cell = row?.cells[stage];
+  if (!cell?.cause) return "";
+  if (cell.status === "unreached") return leftLine(cell.cause);
+  return reasonLabel(cell.cause.reason);
 }
 
 /** A card's speed changes, each server's as its live rate confirmed them; several servers are named, and the
@@ -490,7 +383,8 @@ export function changeLine(
 ): { label: string; tip: string } | null {
   if (stage === "latency" || !details) return null;
   const named = !lens && details.servers.length > 1;
-  const lines = details.servers.flatMap(({ server, ...own }) => {
+  const lines = details.servers.flatMap((own) => {
+    const { server } = own;
     if (lens && server.id !== lens) return [];
     const lanes =
       stage === "bidirectional"
@@ -503,7 +397,7 @@ export function changeLine(
       (result?.changes ?? []).map((change) => {
         const text = speedChange(change, units);
         const said = stage === "bidirectional" ? `${STAGE[lane].label} ${lower(text)}` : text;
-        return { change, text: named ? `${server.name}: ${lower(said)}` : said };
+        return { change, lane, text: named ? `${server.name}: ${lower(said)}` : said };
       }),
     );
   });
@@ -511,10 +405,12 @@ export function changeLine(
   if (!first) return null;
   const { atMs, fromBytesPerSec: from, toBytesPerSec: to } = first.change;
   const delta = Math.round((to / from - 1) * 100);
+  const split = stage === "bidirectional";
+  const subject = split ? STAGE[first.lane].label : "Speed";
   const label =
-    lines.length > 1
-      ? `${lines.length} speed changes`
-      : `Speed ${Number.isFinite(delta) ? `${delta > 0 ? "+" : ""}${delta}%` : "changed"} at ${fmtDuration(atMs)}`;
+    lines.length > 1 || named
+      ? fmtCounted(lines.length, "speed change")
+      : `${subject} ${Number.isFinite(delta) ? `${delta > 0 ? "+" : ""}${delta}%` : "changed"} at ${fmtDuration(atMs)}`;
   const interval = Array.isArray(details.intervals)
     ? details.intervals.findLast(
         (entry) => entry?.stage === stage && entry.complete && entry.headline,
@@ -528,7 +424,13 @@ export function changeLine(
   const average = steady
     ? "The result averages the steady part at the end."
     : "The result averages the measured interval, including speed changes.";
-  return { label, tip: [label, ...lines.map(({ text }) => text), average].join("\n") };
+  const context = named
+    ? "Individual servers can change while their sum stays steady."
+    : split
+      ? "Upload is above zero, download below. Both use the same scale."
+      : average;
+  const title = split ? "Bidirectional · steady rates" : "Steady rates during the stage";
+  return { label, tip: [title, ...lines.map(({ text }) => text), context].join("\n") };
 }
 
 /** Speaks a completed run once in card order, with each headline, its status if not complete and latency's jitter. */
@@ -545,66 +447,46 @@ export function resultSentence(cards: readonly CardModel[]): string {
     .join("; ");
 }
 
-export interface GridCell {
-  stage: Stage;
-  /** The server's own value, or the cell's word when it has none. */
-  text: string;
-  measured: boolean;
-  /** Partial and Failed carry a dot of their tone; Complete and Not reached none. */
-  word: Word | null;
-  tip: string;
-}
-export interface GridNote {
-  tone: "err" | "warn";
-  text: string;
-  tip: string;
-}
-export interface GridView {
-  stages: Stage[];
-  /** Each column's unit, shared by its cells. */
-  units: Partial<Record<Stage, string>>;
-  rows: { id: string; name: string; word: Word | null; cells: GridCell[]; notes: GridNote[] }[];
-}
+export type GridView = ReturnType<typeof gridView>;
 
 /** The result grid in words: every server's value or word per planned stage, then each cause and what it cost. */
-export function gridView(result: RunResult, table: Grid, units: RateUnits): GridView {
+export function gridView(result: RunResult, table: Grid, units: RateUnits) {
   const stages = STAGES.filter((stage) => table.columns[stage] !== "skipped");
   const tier = units.tier ?? 0;
-  const value = (stage: Stage, id: string): string => {
-    const server = result.multiServer.servers.find((entry) => entry.server.id === id);
-    if (stage === "latency") return server?.latency ? fmtMs(server.latency.reportedMs) : MISSING;
-    const lanes =
-      stage === "bidirectional"
-        ? [server?.bidirectional?.down, server?.bidirectional?.up]
-        : [server?.[stage]];
-    if (!lanes.every(Boolean)) return MISSING;
-    const bytesPerSec = lanes.reduce((sum, lane) => sum + lane!.reportedBytesPerSec, 0);
-    return fmtSpeed(toRateUnit(bytesPerSec, units, tier));
+  const value = (stage: Stage, id: string) => {
+    const own = result.multiServer.servers.find((entry) => entry.server.id === id);
+    if (!own) return MISSING;
+    if (stage === "latency") return fmtMs(own.latency?.reportedMs);
+    const { down, up } = own.bidirectional ?? {};
+    const rate =
+      stage !== "bidirectional"
+        ? own[stage]?.reportedBytesPerSec
+        : down && up
+          ? down.reportedBytesPerSec + up.reportedBytesPerSec
+          : null;
+    return rate == null ? MISSING : fmtSpeed(toRateUnit(rate, units, tier));
   };
   const rows = table.rows.map(({ server, cells, outcome, causes }) => ({
-    id: server.id,
     name: server.name,
     word: outcome === "complete" ? null : OUTCOME[outcome],
-    cells: stages.map((stage): GridCell => {
+    cells: stages.map((stage) => {
       const { status, cause } = cells[stage];
-      const shown = status === "complete" || status === "partial";
+      const measured = status === "complete" || status === "partial";
       const word = status === "complete" ? null : STAGE_STATE[status];
-      // A server that left says where; one that failed here says what happened.
-      const why = !cause ? [] : status === "unreached" ? [leftLine(cause)] : [cause.message];
+      const why = cause && (status === "unreached" ? leftLine(cause) : cause.message);
       return {
-        stage,
-        text: shown
+        text: measured
           ? value(stage, server.id)
-          : status === "unreached" || status === "skipped"
-            ? MISSING
-            : word!.label,
-        measured: shown,
+          : status === "failed"
+            ? STAGE_STATE.failed.label
+            : MISSING,
+        measured,
         word: status === "unreached" ? null : word,
-        tip: [word?.label, ...why].filter(Boolean).join("\n"),
+        tip: [word?.label, why].filter(Boolean).join("\n"),
       };
     }),
     notes: causes
-      .map((cause): GridNote => {
+      .map((cause) => {
         const failed = stages.some(
           (stage) => cells[stage].status === "failed" && cells[stage].cause === cause,
         );

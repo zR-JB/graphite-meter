@@ -178,14 +178,17 @@ export const openStage: OpenStage = ({ activity, events, now: runMs }) => {
           every(PROBE_MS, () => {
             owed += perTick;
             const outcomes: ProbeOutcome[] = [];
-            for (let i = 0; i < Math.floor(owed); i++)
+            for (let i = 0; i < Math.floor(owed); i++) {
+              const rttMs = rtt();
               outcomes.push({
-                rttMs: rtt(),
+                rttMs,
+                sentAt: Math.max(started, now - rttMs),
                 timedOut: false,
                 handlingMs: null,
                 observedAt: now,
                 inWindow: true,
               });
+            }
             owed -= outcomes.length;
             if (outcomes.length) events.probes(outcomes);
           }),
@@ -213,8 +216,16 @@ export const openProbeChannel: OpenProbeChannel = ({ target, intervalMs }, event
   let timer = setTimeout(function reply() {
     if (!answered) events.ready();
     answered = true;
+    const observedAt = performance.now();
     events.outcomes([
-      { rttMs, timedOut: false, handlingMs: null, observedAt: performance.now(), inWindow: true },
+      {
+        rttMs,
+        timedOut: false,
+        handlingMs: null,
+        sentAt: observedAt - rttMs,
+        observedAt,
+        inWindow: true,
+      },
     ]);
     timer = setTimeout(reply, interval);
   }, rttMs);

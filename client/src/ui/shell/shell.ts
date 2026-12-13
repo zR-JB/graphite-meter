@@ -5,6 +5,7 @@ import { batch, computed, effect, onCleanup, signal, untrack, type Signal } from
 import { runAction } from "../../view/words";
 import { flip } from "../flip";
 import { activeModal, canFocus, hasFocus, isEditable } from "../kit/focus";
+import { createLive } from "../measure/live";
 import type { Shell } from "./api";
 import { command, type Command, type KeyFacts } from "./keys";
 import { DOCK, resolveDocks, type Layout, type Mode, type Side } from "./layout";
@@ -14,7 +15,7 @@ import {
   fitPanels,
   openPanel,
   parseRoute,
-  serializeRoute,
+  type Focus,
   withLegal,
   withWorkspace,
   type Panel,
@@ -25,7 +26,6 @@ const PANELS = ["settings", "details"] as const satisfies readonly Panel[];
 export const SIDE: Record<Panel, Side> = { settings: "left", details: "right" };
 const MEASUREMENT = { kind: "measurement" } as const;
 
-type Focus = HTMLElement | "workspace" | "keep";
 type Workspace = KeyFacts["workspace"];
 
 // A focused control that acts on Space keeps it.
@@ -43,7 +43,7 @@ const resultOf = (route: Route) =>
   route.kind === "app" && route.workspace.kind === "history" ? (route.workspace.id ?? "") : null;
 
 /** What a route change moves on the spring: the stage and sheets as one surface, or the History panes; null when it applies in place. */
-export function moves(
+function moves(
   current: Route,
   next: Route,
   docked: boolean,
@@ -104,6 +104,21 @@ export function createShell(app: App, layout: Layout) {
     ]),
   ) as Record<Panel, Signal<boolean>>;
 
+  effect(() => {
+    if (visited.settings() || app.run.running() || app.run.preparing()) return;
+    let idle: number | undefined;
+    const timer = setTimeout(() => {
+      const build = () => {
+        if (!document.hidden) visited.settings.set(true);
+      };
+      if (window.requestIdleCallback) idle = window.requestIdleCallback(build);
+      else build();
+    }, 500);
+    onCleanup(() => {
+      clearTimeout(timer);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+    });
+  });
   const workspace = computed(() => workspaceOf(route()));
   /** The visible panels, the last opened last: one where only one fits. */
   const visible = (current: Route, mode: Mode): readonly Panel[] =>
@@ -143,7 +158,6 @@ export function createShell(app: App, layout: Layout) {
   /** Who opened each surface: focus goes back there when it closes, if it still can take it. */
   const invokers = new Map<Panel | "history", HTMLElement>();
   let legalInvoker: HTMLElement | null = null;
-  let intent: Focus | undefined;
 
   const holding = (target: EventTarget | null): Panel | null =>
     target instanceof Node
@@ -191,38 +205,21 @@ export function createShell(app: App, layout: Layout) {
       );
   }
 
-  function commit(next: Route, fromHistory: boolean): void {
-    const wanted = intent;
-    intent = undefined;
+  function commit(next: Route, fromHistory: boolean, wanted?: Focus): void {
     const update = () => apply(next, fromHistory, wanted);
     const keys = moves(route.peek(), next, docked.peek(), multiple());
     if (!keys) return update();
     flip(update, keys);
   }
 
-  const navigator = createNavigator({
-    location,
-    history,
-    target: window,
-    multiple,
-    current: () => route.peek(),
-    commit,
-  });
-  onCleanup(navigator.dispose);
-  // Narrowed below two docks, the first-opened panel closes and the URL follows without a new entry.
+  const { navigate, start } = createNavigator(route.peek, multiple, commit);
   effect(() => {
     layout.mode();
-    untrack(navigator.refit);
+    untrack(() => {
+      const current = route.peek();
+      if (fitPanels(current, multiple()) !== current) navigate(current, "replace");
+    });
   });
-  const navigate = (next: Route, how: "push" | "replace" | "close", focusAfter?: Focus) => {
-    if (serializeRoute(fitPanels(next, multiple())) === serializeRoute(route.peek())) return;
-    intent = focusAfter;
-    try {
-      navigator[how](next);
-    } finally {
-      intent = undefined;
-    }
-  };
 
   function open(panel: Panel, invoker?: HTMLElement | null): void {
     const last = panels.peek().at(-1);
@@ -417,6 +414,8 @@ export function createShell(app: App, layout: Layout) {
   });
 
   const shell: Shell = {
+    live: createLive(app),
+    away: computed(() => workspace() !== "measurement"),
     route,
     layout,
     shown,
@@ -428,6 +427,7 @@ export function createShell(app: App, layout: Layout) {
     legal: (invoker) => untrack(() => legal(invoker)),
     startOver: () => untrack(startOver),
     toggleRun: () => untrack(toggleRun),
+    customDuration: signal(false),
     runWord: computed(() =>
       runAction(
         lingering() || app.run.queued(),
@@ -461,7 +461,7 @@ export function createShell(app: App, layout: Layout) {
     /** Renders the location the page loaded with, a named panel taking focus; call once the console is in the page. */
     start: () =>
       untrack(() => {
-        navigator.start();
+        start();
         const last = panels.peek().at(-1);
         if (last && !legalOpen.peek()) title(last)?.focus({ preventScroll: true });
       }),

@@ -32,6 +32,9 @@ jobs:
     outputs:
       code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
       full: ${{ (github.event_name != 'pull_request' || steps.filter.outputs.code == 'true') && !github.event.pull_request.draft }}
+      native: ${{ github.event_name != 'pull_request' || steps.filter.outputs.native != 'false' }}
+      packages: ${{ github.event_name != 'pull_request' || steps.filter.outputs.packages != 'false' }}
+      groups: ${{ github.event_name == 'pull_request' && steps.filter.outputs.network == 'false' && '["browser"]' || '["browser","network"]' }}
       chrome: ${{ steps.browsers.outputs.chrome }}
       firefox: ${{ steps.browsers.outputs.firefox }}
       firefox_sha256: ${{ steps.browsers.outputs.firefox_sha256 }}
@@ -120,7 +123,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     needs: plan
-    if: needs.plan.outputs.full == 'true'
+    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.native == 'true'
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,7 +139,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     needs: plan
-    if: needs.plan.outputs.full == 'true'
+    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.native == 'true'
     env:
       CARGO_INCREMENTAL: '0'
     steps:
@@ -187,7 +190,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 30
     needs: plan
-    if: needs.plan.outputs.full == 'true'
+    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.native == 'true'
     defaults:
       run: {shell: bash}
     env:
@@ -264,7 +267,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     needs: plan
-    if: needs.plan.outputs.full == 'true'
+    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.packages == 'true'
     env:
       VERSION: 0.0.0-ci
       GM_CLIENT_REVISION: source
@@ -317,7 +320,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     needs: plan
-    if: needs.plan.outputs.full == 'true'
+    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.packages == 'true'
     # One runner per TUI platform of rust/Cargo.toml; staging refuses a missing or extra archive.
     strategy:
       matrix:
@@ -360,7 +363,7 @@ jobs:
     runs-on: windows-11-arm
     timeout-minutes: 15
     needs: [plan, tui]
-    if: needs.plan.outputs.full == 'true'
+    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.packages == 'true'
     defaults:
       run: {shell: bash}
     env:
@@ -389,7 +392,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     needs: [plan, image, tui]
-    if: needs.plan.outputs.full == 'true'
+    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.packages == 'true'
     env:
       VERSION: 0.0.0-ci
     steps:
@@ -426,28 +429,14 @@ jobs:
   e2e:
     name: Browser E2E (${{ matrix.browser }}, ${{ matrix.group }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     needs: [plan, server]
     if: needs.plan.outputs.full == 'true'
-    # The surface-reversal file runs its widths serially under CPU throttling, so it takes a Chrome runner of its own;
-    # tests that need the DevTools Protocol run in Chrome only. The network group runs one test at a time.
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {browser: chrome, group: reversals}
-          - {browser: chrome, group: heavy}
-          - {browser: chrome, group: rest-1}
-          - {browser: chrome, group: rest-2}
-          - {browser: firefox, group: heavy}
-          - {browser: firefox, group: rest-1}
-          - {browser: firefox, group: rest-2}
-          - {browser: chrome, group: network-1}
-          - {browser: chrome, group: network-2}
-          - {browser: chrome, group: network-3}
-          - {browser: firefox, group: network-1}
-          - {browser: firefox, group: network-2}
-          - {browser: firefox, group: network-3}
+        browser: [chrome, firefox]
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -474,7 +463,7 @@ jobs:
         run: chmod +x "$RUNNER_TEMP/image/graphite-meter-server"
       # Chrome for Testing is an unpacked archive without a setuid sandbox; the script runs it with --no-sandbox.
       - name: Check Chromium's HTTP/3, WebTransport and session close codes against the image's sharded server
-        if: matrix.browser == 'chrome' && matrix.group == 'heavy'
+        if: matrix.browser == 'chrome' && matrix.group == 'browser'
         env:
           TMPDIR: ${{ runner.temp }}
         run: python3 rust/interop/browser.py --server image
@@ -490,7 +479,7 @@ jobs:
           GM_EXPECTED_FIREFOX_VERSION: ${{ matrix.browser == 'firefox' && needs.plan.outputs.firefox || '' }}
           GROUP: ${{ matrix.group }}
           # The runner refuses users a network namespace; the network group shapes this throwaway machine's loopback.
-          GM_E2E_HOST_LOOPBACK: ${{ startsWith(matrix.group, 'network') && '1' || '' }}
+          GM_E2E_HOST_LOOPBACK: ${{ matrix.group == 'network' && '1' || '' }}
         run: mise run e2e "$RUNNER_TEMP/image/graphite-meter-server" "$GROUP"
       - name: Upload E2E failure diagnostics
         if: failure()

@@ -623,37 +623,24 @@ impl PacedSendSock {
                     Some(cap) => len.min(cap as usize),
                     None => len,
                 };
-                let res = rustix::fs::sendfile(tok, &fd, Some(&mut pos), write_len)
-                    .map_err(io::Error::from);
-                match res {
-                    Ok(0) => Ok(SendOutcome::Closed),
-                    Ok(n) => {
-                        self.burst = self.burst.saturating_add(n as u64);
-                        if self.notsent_cap.is_some() {
-                            // Clear Tokio's cached edge-triggered readiness *before* calling
-                            // `poll(POLLOUT, 0)`. In Linux `tcp_poll()`, when `notsent >= lowat`,
-                            // the kernel atomically sets `SOCK_NOSPACE` (with a full memory
-                            // barrier) and returns 0, guaranteeing `tcp_write_space()` delivers a
-                            // fresh `EPOLLOUT` edge to Tokio's epoll once `notsent < lowat / 2`.
-                            let _ = tok.try_io(Interest::WRITABLE, || {
-                                Err::<(), _>(io::ErrorKind::WouldBlock.into())
-                            });
-                            let zero = Timespec {
-                                tv_sec: 0,
-                                tv_nsec: 0,
-                            };
-                            let mut fds = [PollFd::new(tok, PollFlags::OUT)];
-                            if matches!(poll(&mut fds, Some(&zero)), Ok(0)) {
-                                return self.on_tokio_pause(n, remaining.saturating_sub(n as u64));
-                            }
+                // Snapshot readiness before sendfile so a concurrent drain cannot lose its wakeup.
+                let mut wrote = 0;
+                let ready = tok.try_io(Interest::WRITABLE, || {
+                    wrote = rustix::fs::sendfile(tok, fd, Some(&mut pos), write_len)?;
+                    if self.notsent_cap.is_some() && wrote > 0 {
+                        let mut fds = [PollFd::new(tok, PollFlags::OUT)];
+                        if matches!(poll(&mut fds, Some(&Timespec::default())), Ok(0)) {
+                            return Err(io::ErrorKind::WouldBlock.into());
                         }
-                        Ok(SendOutcome::Wrote(n))
                     }
+                    Ok(())
+                });
+                self.burst = self.burst.saturating_add(wrote as u64);
+                match ready {
+                    Ok(()) if wrote == 0 => Ok(SendOutcome::Closed),
+                    Ok(()) => Ok(SendOutcome::Wrote(wrote)),
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                        let _ = tok.try_io(Interest::WRITABLE, || {
-                            Err::<(), _>(io::ErrorKind::WouldBlock.into())
-                        });
-                        self.on_tokio_pause(0, remaining)
+                        self.on_tokio_pause(wrote, remaining.saturating_sub(wrote as u64))
                     }
                     Err(err) => Err(err),
                 }
@@ -970,17 +957,19 @@ mod tests {
         getrandom::fill(&mut tile).unwrap();
         file.write_all(&tile).unwrap();
 
-        for wan in [false, true] {
+        for (wan, cap) in [(false, None), (false, Some(32 << 10)), (true, None)] {
             let (writer, mut reader) = loopback_pair().await;
-            let mut paced = PacedSendSock::new(writer, wan, None);
+            let socket = socket2::SockRef::from(&writer);
+            socket.set_send_buffer_size(128 << 10).unwrap();
+            if let Some(bytes) = cap {
+                socket.set_tcp_notsent_lowat(bytes).unwrap();
+            }
+            let mut paced = PacedSendSock::new(writer, wan, cap);
             if wan {
                 // Loopback cannot naturally sustain WAN refill intervals.
                 let Some(SockState::Tokio(tok)) = paced.sock.take() else {
                     unreachable!()
                 };
-                socket2::SockRef::from(&tok)
-                    .set_send_buffer_size(128 << 10)
-                    .unwrap();
                 paced.sock = Some(SockState::Raw(tok.into_std().unwrap()));
             }
             let payload = tile.repeat(24);

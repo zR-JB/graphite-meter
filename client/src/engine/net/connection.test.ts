@@ -4,12 +4,28 @@ import type { CatalogEntry } from "../../protocol/documents";
 import type { ProbeOutcome, ServerAuth } from "../types";
 import { grantAuth } from "./auth";
 import { createConnection, type ConnectionEnv } from "./connection";
-import { FakeBuses, fakeNet, h, page, preflight, PROBE, publicAuth, ws } from "./fakes.testutil";
+import {
+  FakeBuses,
+  fakeNet,
+  h,
+  http1,
+  page,
+  preflight,
+  PROBE,
+  publicAuth,
+  ws,
+} from "./fakes.testutil";
 import { createLimiter } from "./limiter";
 import { createPageSession } from "./page";
 import { parseSelection } from "./paths";
 
 const self: CatalogEntry = { id: "self", url: page.origin, name: "Meter", additionalOrigins: [] };
+const peer: CatalogEntry = {
+  id: "peer",
+  url: "https://peer.example",
+  name: "Peer",
+  additionalOrigins: [],
+};
 let net: ReturnType<typeof fakeNet>;
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -62,19 +78,7 @@ function connect(
 
 test("a failed discovery is read again each minute, resume makes it due, and a grant's end waits for the user", async () => {
   let up = false;
-  net = fakeNet((url) =>
-    !up
-      ? "unreachable"
-      : url.pathname === "/preflight"
-        ? { body: preflight([h(".", "http1")]) }
-        : { body: PROBE, hop: "http/1.1" },
-  );
-  const peer: CatalogEntry = {
-    id: "peer",
-    url: "https://peer.example",
-    name: "Peer",
-    additionalOrigins: [],
-  };
+  net = fakeNet((url) => (up ? http1(url) : "unreachable"));
   const grant = {
     token: "t".repeat(43),
     deadline: 120_000,
@@ -107,20 +111,8 @@ test("a failed discovery is read again each minute, resume makes it due, and a g
 
 test("a device that says it is offline still checks its servers, and says offline only when a check fails", async () => {
   let reachable = true;
-  net = fakeNet((url) =>
-    !reachable
-      ? "unreachable"
-      : url.pathname === "/preflight"
-        ? { body: preflight([h(".", "http1")]) }
-        : { body: PROBE, hop: "http/1.1" },
-  );
+  net = fakeNet((url) => (reachable ? http1(url) : "unreachable"));
   // A lab link without a gateway: the browser reports offline, the server answers.
-  const peer: CatalogEntry = {
-    id: "peer",
-    url: "https://peer.example",
-    name: "Peer",
-    additionalOrigins: [],
-  };
   const { connection, env } = connect(peer);
   env.online.set(false);
   await net.advance(1_000);
@@ -173,13 +165,7 @@ test("a selected server re-reads discovery each minute without a checking flash 
 
 test("a timer that fires before a coarse page clock reaches its time still re-reads, so a dead peer fails", async () => {
   let alive = true;
-  net = fakeNet((url) =>
-    !alive
-      ? "unreachable"
-      : url.pathname === "/preflight"
-        ? { body: preflight([h(".", "http1")]) }
-        : { body: PROBE, hop: "http/1.1" },
-  );
+  net = fakeNet((url) => (alive ? http1(url) : "unreachable"));
   // Firefox's page clock may read up to a millisecond ahead of the timer that wakes it.
   let aheadMs = 0.5;
   const { connection } = connect(self, { now: () => net.now() + aheadMs });
@@ -192,11 +178,7 @@ test("a timer that fires before a coarse page clock reaches its time still re-re
 });
 
 test("a server selected again keeps evidence up to 2 min old and proves older evidence again", async () => {
-  net = fakeNet((url) =>
-    url.pathname === "/preflight"
-      ? { body: preflight([h(".", "http1")]) }
-      : { body: PROBE, hop: "http/1.1" },
-  );
+  net = fakeNet(http1);
   const { connection, selected } = connect(self);
   await net.advance(1_000);
   for (const [awayMs, preflights, probes] of [
@@ -216,11 +198,7 @@ test("a server selected again keeps evidence up to 2 min old and proves older ev
 });
 
 test("the bus that proved the shown server's latency monitors it, gives way to a new check's after a stall, and stays once not shown", async () => {
-  net = fakeNet((url) =>
-    url.pathname === "/preflight"
-      ? { body: preflight([h(".", "http1")], [ws(".")]) }
-      : { body: PROBE, hop: "http/1.1" },
-  );
+  net = fakeNet(http1);
   const { connection, env, buses, idle } = connect(self, { latency: true });
   await net.advance(30_000);
   // One bus served the check at its 120 ms cadence, then the idle console at 1 s, in place of liveness reads.
@@ -288,11 +266,7 @@ test("a monitored server re-reads its discovery each minute, quietly, and a new 
 });
 
 test("a latency check's bus stays with its server, unshown too, and closes when the check is cut short or the server goes", async () => {
-  net = fakeNet((url) =>
-    url.pathname === "/preflight"
-      ? { body: preflight([h(".", "http1")], [ws(".")]) }
-      : { body: PROBE, hop: "http/1.1" },
-  );
+  net = fakeNet(http1);
   const unshown = connect(self, { latency: true, shown: false });
   await net.advance(1_000);
   expect(unshown.connection.view.peek().readiness).toBe("verified");
@@ -309,13 +283,7 @@ test("a latency check's bus stays with its server, unshown too, and closes when 
 
 test("a failed path check waits for a reason to check again, never for a timer", async () => {
   let probing = false;
-  net = fakeNet((url) =>
-    url.pathname === "/preflight"
-      ? { body: preflight([h(".", "http1")]) }
-      : probing
-        ? { body: PROBE, hop: "http/1.1" }
-        : "unreachable",
-  );
+  net = fakeNet((url) => (url.pathname === "/probe" && !probing ? "unreachable" : http1(url)));
   const { connection } = connect(self);
   await net.advance(300_000);
   expect(net.sent("/probe")).toEqual([0]);
@@ -327,11 +295,7 @@ test("a failed path check waits for a reason to check again, never for a timer",
 });
 
 test("a path a run failed on is proved again at the next start, not at once", async () => {
-  net = fakeNet((url) =>
-    url.pathname === "/preflight"
-      ? { body: preflight([h(".", "http1")]) }
-      : { body: PROBE, hop: "http/1.1" },
-  );
+  net = fakeNet(http1);
   const { connection } = connect(self);
   await net.advance(1_000);
   connection.invalidate(["throughput"], true);
@@ -346,12 +310,11 @@ test("a path a run failed on is proved again at the next start, not at once", as
 test("Start retries a transient path check once and stops retrying when cancelled", async () => {
   let failures = 0;
   net = fakeNet((url) => {
-    if (url.pathname === "/preflight") return { body: preflight([h(".", "http1")]) };
-    if (failures > 0) {
+    if (url.pathname === "/probe" && failures > 0) {
       failures--;
       return "unreachable";
     }
-    return { body: PROBE, hop: "http/1.1" };
+    return http1(url);
   });
   const { connection } = connect(self);
   await net.advance(1_000);
@@ -384,12 +347,11 @@ test("Start retries a transient path check once and stops retrying when cancelle
 test("Start retries after a path probe times out within the start deadline", async () => {
   let hang = false;
   net = fakeNet((url) => {
-    if (url.pathname === "/preflight") return { body: preflight([h(".", "http1")]) };
-    if (hang) {
+    if (url.pathname === "/probe" && hang) {
       hang = false;
       return "hang";
     }
-    return { body: PROBE, hop: "http/1.1" };
+    return http1(url);
   });
   const { connection } = connect(self);
   await net.advance(1_000);
@@ -407,11 +369,7 @@ test("Start retries after a path probe times out within the start deadline", asy
 });
 
 test("Start retries when its queued path check exhausts the role budget", async () => {
-  net = fakeNet((url) =>
-    url.pathname === "/preflight"
-      ? { body: preflight([h(".", "http1")]) }
-      : { body: PROBE, hop: "http/1.1" },
-  );
+  net = fakeNet(http1);
   const { connection, env } = connect(self);
   await net.advance(1_000);
   const owner = new AbortController();
@@ -429,11 +387,7 @@ test("Start retries when its queued path check exhausts the role budget", async 
 });
 
 test("a parked bus that went quiet while a run held the checks is proved again once checks may run", async () => {
-  net = fakeNet((url) =>
-    url.pathname === "/preflight"
-      ? { body: preflight([h(".", "http1")], [ws(".")]) }
-      : { body: PROBE, hop: "http/1.1" },
-  );
+  net = fakeNet(http1);
   const { env, buses } = connect(self, { latency: true });
   await net.advance(1_000);
   env.active.set(false);
@@ -448,11 +402,7 @@ test("a parked bus that went quiet while a run held the checks is proved again o
 });
 
 test("transfer workers no run took between two timed discovery reads end at the second", async () => {
-  net = fakeNet((url) =>
-    url.pathname === "/preflight"
-      ? { body: preflight([h(".", "http1")]) }
-      : { body: PROBE, hop: "http/1.1" },
-  );
+  net = fakeNet(http1);
   const terminated: string[] = [];
   const Real = globalThis.Worker;
   globalThis.Worker = class {
@@ -462,7 +412,7 @@ test("transfer workers no run took between two timed discovery reads end at the 
     }
   } as unknown as typeof Worker;
   try {
-    const { connection } = connect(self);
+    const { connection, selected } = connect(self);
     await net.advance(1_000);
     const { workers } = connection.link;
     workers.give("lane", workers.take("lane"));
@@ -470,6 +420,10 @@ test("transfer workers no run took between two timed discovery reads end at the 
     expect(terminated).toEqual([]);
     await net.advance(60_000);
     expect(terminated).toHaveLength(1);
+    const late = workers.take("lane");
+    selected.set(false);
+    workers.give("lane", late);
+    expect(terminated).toHaveLength(2);
   } finally {
     globalThis.Worker = Real;
   }

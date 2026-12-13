@@ -2,7 +2,6 @@ import type { HistoryRecord } from "../src/app/history/records";
 import { grid, incoherence, type StagePlans } from "../src/engine/run/result";
 import type { TestConfig as RunnerConfig } from "../src/engine/types";
 import { planned, STAGES } from "../src/engine/run/schedule";
-import { STAGE } from "../src/view/words";
 import { describe, launch, type Server } from "./servers";
 import { expect, settled, type Locator, type Page } from "./webview";
 
@@ -76,7 +75,11 @@ export const downloadOnly = {
 
 export interface Seed {
   servers?: Pick<Server, "id" | "url">[];
-  config?: Partial<Record<keyof RunnerConfig, unknown>>;
+  config?: Partial<Omit<RunnerConfig, "duration" | "stages" | "transports">> & {
+    duration?: Partial<RunnerConfig["duration"]>;
+    stages?: Partial<RunnerConfig["stages"]>;
+    transports?: Partial<RunnerConfig["transports"]>;
+  };
 }
 
 /** The plan each stage ran under, as far as saved settings tell: an adaptive run may have finished any stage early. */
@@ -95,7 +98,8 @@ export const plansOf = (
   ) as StagePlans;
 
 export async function open(page: Page, origin = home.url, seed: Seed = {}) {
-  await page.clearStorage(fleet.flatMap((server) => [server.http, server.url]));
+  if (fleet.length) await page.clearStorage(fleet.flatMap(({ http, url }) => [http, url]));
+  const { config, servers } = seed;
   await page.addInitScript(
     ({ servers, config }) => {
       if (localStorage.getItem("graphite-meter:v1")) return;
@@ -107,18 +111,33 @@ export async function open(page: Page, origin = home.url, seed: Seed = {}) {
       );
     },
     {
-      servers: seed.servers?.map(({ id, url }) => ({ id, url })),
-      config: { ...baseConfig, ...seed.config },
+      servers: servers?.map(({ id, url }) => ({ id, url })),
+      config: {
+        ...baseConfig,
+        ...config,
+        stages: { ...baseConfig.stages, ...config?.stages },
+        duration: { ...baseConfig.duration, ...config?.duration },
+        transports: { ...baseConfig.transports, ...config?.transports },
+      },
     },
   );
   await page.goto(origin);
 }
 
+export async function openGroup(page: Page, config: Seed["config"], ...peers: Server[]) {
+  const local = page.resources.use(await spawnPeer("Home", catalog(...peers)));
+  const { url } = local.server;
+  await open(page, url, { servers: [{ id: "self", url }, ...peers], config });
+  await ready(page);
+  return local;
+}
+
+const settingsPanel = (page: Page) => page.locator('dialog[aria-label="Settings"]:not([inert])');
+
 export async function openSettings(page: Page) {
-  const panel = page.locator('dialog[aria-label="Settings"]');
-  if (await panel.all((els) => els.every((el) => el.inert)))
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect.poll(() => panel.all((els) => els.some((el) => !el.inert))).toBe(true);
+  const panel = settingsPanel(page);
+  if (!(await panel.count())) await page.button("Settings").click();
+  await expect(panel).toHaveCount(1);
   // The sheet slides in with its column; a pointer aimed mid-slide misses its row.
   await page.evaluate(settled);
   return panel;
@@ -131,24 +150,18 @@ export async function choosePath(
   name: RegExp,
 ) {
   const group = settings.getByRole("group", { name: picker });
-  const others = group.getByRole("button", { name: "Other paths", exact: true });
+  const others = group.button("Other paths");
   if ((await others.getAttribute("aria-expanded")) === "false") {
     await others.click();
-    // A row clicked while it unfolds is not yet where it is drawn.
-    await group.evaluate((el: HTMLElement) =>
-      Promise.all(
-        el.getAnimations({ subtree: true }).map(({ finished }) => finished.catch(() => {})),
-      ),
-    );
+    await settings.page.evaluate(settled);
   }
   await group.getByRole("radio", { name }).click();
 }
 
 export async function closeSettings(page: Page) {
-  const panel = page.locator('dialog[aria-label="Settings"]');
-  await panel.getByRole("button", { name: "Close Settings" }).click();
-  // The close transition must finish, or a reopen sees a panel that is still open.
-  await expect.poll(() => panel.all((els) => els.every((el) => el.inert))).toBe(true);
+  const panel = settingsPanel(page);
+  await panel.button("Close Settings").click();
+  await expect(panel).toHaveCount(0);
   // The stage slides back with the column; a pointer aimed mid-slide misses its control.
   await page.evaluate(settled);
 }
@@ -159,6 +172,39 @@ export async function ready(page: Page, timeout = 15_000) {
   await closeSettings(page);
 }
 
+export function countWorkers(handshakes = false) {
+  const workers = { total: 0, active: 0 };
+  Object.assign(window, { workers });
+  let failed = 0;
+  if (handshakes) {
+    Object.defineProperty(window, "__gmFailedHandshakes", { get: () => failed });
+    if (window.WebTransport)
+      window.WebTransport = class extends WebTransport {
+        constructor(...args: ConstructorParameters<typeof WebTransport>) {
+          super(...args);
+          this.ready.catch(() => failed++);
+        }
+      };
+  }
+  const NativeWorker = window.Worker;
+  window.Worker = class extends NativeWorker {
+    constructor(...args: ConstructorParameters<typeof Worker>) {
+      super(...args);
+      workers.total++;
+      workers.active++;
+      if (handshakes)
+        this.addEventListener("message", ({ data }) => {
+          if (data?.type === "handshake" && !data.opened) failed++;
+        });
+    }
+    override terminate() {
+      this.terminate = NativeWorker.prototype.terminate;
+      workers.active--;
+      super.terminate();
+    }
+  };
+}
+
 export async function countSaves(page: Page) {
   await page.evaluate(() => {
     Object.assign(window, { saves: 0 });
@@ -167,8 +213,7 @@ export async function countSaves(page: Page) {
   return () => page.evaluate<number>(() => (window as any).saves);
 }
 
-export const runButton = (page: Page, name: string | RegExp) =>
-  page.getByRole("button", { name, exact: true });
+export const runButton = (page: Page, name: string | RegExp) => page.button(name);
 
 export const phase = (page: Page, name: string) => page.locator(`#console[data-phase="${name}"]`);
 
@@ -197,31 +242,37 @@ export async function savedResult(page: Page, after = 0, timeout = 10_000) {
   expect(incoherence(record!.result, plansOf(config))).toEqual([]);
   // History views have no stage track; the live view must show what was saved, as the grid judges it.
   const { columns } = grid(record!.result);
-  for (const stage of STAGES) {
-    const status = columns[stage];
-    const name = new RegExp(`^${STAGE[stage].label} stage`);
-    const track = page.getByRole("switch", { name });
-    const look = status === "unreached" ? "pending" : status;
-    if (status !== "skipped" && (await track.state()).length)
-      await expect(track).toHaveAttribute("class", new RegExp(`\\bchip--${look}\\b`));
-  }
+  const switches = page.getByRole("switch", { name: / stage/ });
+  await expect
+    .poll(async () => {
+      const chips = await switches.all((items: HTMLElement[]) =>
+        Object.fromEntries(items.map((item) => [item.dataset.tone, [...item.classList]])),
+      );
+      return STAGES.filter((stage) => {
+        const status = columns[stage];
+        return (
+          status !== "skipped" &&
+          chips[stage] &&
+          !chips[stage].includes(`chip--${status === "unreached" ? "pending" : status}`)
+        );
+      });
+    })
+    .toEqual([]);
   return record!;
 }
 
 export async function readLatest(schema: typeof HISTORY_DB) {
-  const names = (await indexedDB.databases()).map((db) => db.name);
-  if (!names.includes(schema.name)) return undefined;
+  if (!(await indexedDB.databases()).some((db) => db.name === schema.name)) return undefined;
   return new Promise<HistoryRecord | undefined>((resolve, reject) => {
     const request = indexedDB.open(schema.name);
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const db = request.result;
-      const all = db.transaction(schema.resultsStore).objectStore(schema.resultsStore).getAll();
-      all.onsuccess = () => {
-        db.close();
-        resolve(all.result.sort((a, b) => b.completedAt - a.completedAt)[0]);
-      };
-      all.onerror = () => reject(all.error);
+      const store = db.transaction(schema.resultsStore).objectStore(schema.resultsStore);
+      const latest = store.index(schema.completedAtIndex).openCursor(null, "prev");
+      latest.onsuccess = () => resolve(latest.result?.value);
+      latest.onerror = () => reject(latest.error);
+      db.close();
     };
   });
 }

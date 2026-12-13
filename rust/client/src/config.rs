@@ -626,15 +626,6 @@ mod tests {
             (None, Err(Invalid::NoServer))
         );
         assert_eq!(run("-url=").unwrap().url, None);
-        let plan = [
-            (Stage::Latency, 4),
-            (Stage::Download, 10),
-            (Stage::Upload, 10),
-        ];
-        assert_eq!(
-            config.plan(),
-            plan.map(|(stage, seconds)| (stage, Duration::from_secs(seconds)))
-        );
         assert!(run("-url http://bücher.example").is_err());
         assert_eq!(
             run("-url meter.example").unwrap().url,

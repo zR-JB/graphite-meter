@@ -26,39 +26,40 @@ export function openProbeChannel(
   const websocket = target.transport === "websocket";
   const route = websocket ? ROUTES.ping : ROUTES.wtPing;
   const released = new AbortController();
-  /** A window is open or draining, so cutting the bus off leaves its population incomplete. */
-  let measured = false;
+  let population: "idle" | "measuring" | "draining" = "idle";
   let drain: { promise: Promise<void>; acknowledged: AbortController } | null = null;
-  let remeasured = false;
   let stops = 0;
   /** A new owner is told at once that the bus answers on its connection, or why it stalled. */
   let answering = false;
   let stall: string | null = null;
   /** Each owner may redial a stalled bus once, after the server answered over HTTP. */
-  let redials = 1;
+  let mayRedial = true;
   let waiting = false;
   /** A WebTransport dial is out, so ending the channel now abandons it, which Chrome counts as a failure. */
   let dialing = false;
   const worker = new Worker(workerScript(WORKERS.probe), { type: "module" });
 
+  const throttled = () => !websocket && handshakes.throttled.peek();
   const redial = async () => {
-    if (!websocket && handshakes.throttled.peek()) {
-      stall = THROTTLED;
-      return events.stalled(THROTTLED);
+    if (released.signal.aborted || waiting || !mayRedial) return;
+    mayRedial = false;
+    if (!throttled()) {
+      waiting = true;
+      await answered(control, auth, released.signal);
+      waiting = false;
     }
-    if (!redials || waiting) return;
-    redials--;
-    waiting = true;
-    // Asking over HTTP dials nothing, so a restarting server is asked until it answers.
-    await answered(control, auth, released.signal);
-    waiting = false;
     if (stall !== null && !released.signal.aborted) {
+      if (throttled()) {
+        stall = THROTTLED;
+        return events.stalled(stall);
+      }
       dialing = !websocket;
       worker.postMessage({ type: "dial" } satisfies ProbeCommand);
     }
   };
 
   const release = () => {
+    if (released.signal.aborted) return;
     if (dialing) handshakes.failed();
     dialing = false;
     released.abort();
@@ -67,7 +68,7 @@ export function openProbeChannel(
   };
   // Outcomes went down with the worker, so the population can no longer be complete.
   const cutOff = () => {
-    if (measured) events.incomplete?.();
+    if (population !== "idle") events.incomplete?.();
     release();
   };
   const signedOut = () => {
@@ -82,16 +83,20 @@ export function openProbeChannel(
         answering = true;
         return events.ready();
       case "outcomes":
-        for (const outcome of data.outcomes) outcome.observedAt = fromEpoch(outcome.observedAt);
+        for (const outcome of data.outcomes) {
+          outcome.sentAt = fromEpoch(outcome.sentAt);
+          outcome.observedAt = fromEpoch(outcome.observedAt);
+        }
         return events.outcomes(data.outcomes);
       case "unmeasured":
         return events.unmeasured?.(data.rtts);
       case "interrupted":
-        return events.interrupted(data.count, data.reason);
+        return events.interrupted(data.sentAt.map(fromEpoch), data.reason);
       case "stalled":
         answering = false;
         stall = data.detail;
         events.stalled(data.detail, data.stopped);
+        if (released.signal.aborted || data.stopped) return;
         void redial();
         // A refused WebSocket upgrade looks like any break, so each outage asks whether the sign-in ended.
         return void auth.ended(released.signal).then(
@@ -111,7 +116,7 @@ export function openProbeChannel(
         return data.opened || handshakes.failed();
       case "drained":
         if (data.id !== stops) return;
-        if (!remeasured) measured = false;
+        if (population === "draining") population = "idle";
         return drain?.acknowledged.abort();
       case "renewing":
         answering = false;
@@ -125,18 +130,21 @@ export function openProbeChannel(
   };
 
   try {
-    if (!websocket && handshakes.throttled.peek()) throw new Error(THROTTLED);
+    if (throttled()) throw new Error(THROTTLED);
     const url = `${websocket ? target.origin.replace(/^http/, "ws") : target.origin}${route}`;
     const socketUrl = auth.socket(url);
     const sameOrigin = typeof location !== "undefined" && target.origin === location.origin;
     const probeAuth =
       websocket && sameOrigin ? auth.request(`${target.origin}${ROUTES.probe}`, "HEAD") : null;
-    const sameOriginProbe = probeAuth !== null && !("Authorization" in probeAuth.headers);
+    const probeCredentials =
+      probeAuth && !new Headers(probeAuth.headers).has("Authorization")
+        ? probeAuth.credentials
+        : undefined;
     dialing = !websocket;
     worker.postMessage({
       type: "start",
       url: socketUrl,
-      ...(sameOriginProbe ? { sameOriginProbe: true } : {}),
+      ...(probeCredentials && { probeCredentials }),
       ...(httpProbe ? { httpProbe: true } : {}),
       transport: target.transport,
       intervalMs,
@@ -151,8 +159,7 @@ export function openProbeChannel(
   return {
     measure() {
       if (released.signal.aborted) return;
-      measured = true;
-      remeasured = drain !== null;
+      population = "measuring";
       worker.postMessage({ type: "measure" } satisfies ProbeCommand);
     },
     warm() {
@@ -169,9 +176,9 @@ export function openProbeChannel(
     },
     stop() {
       if (released.signal.aborted) return Promise.resolve();
-      if (drain && !remeasured) return drain.promise;
+      if (drain && population !== "measuring") return drain.promise;
       drain?.acknowledged.abort();
-      remeasured = false;
+      if (population === "measuring") population = "draining";
       worker.postMessage({ type: "stop", id: ++stops } satisfies ProbeCommand);
       const acknowledged = new AbortController();
       const bound = AbortSignal.any([released.signal, acknowledged.signal]);
@@ -190,7 +197,7 @@ export function openProbeChannel(
     adopt(next) {
       if (released.signal.aborted) return false;
       events = next;
-      redials = 1;
+      mayRedial = true;
       if (stall !== null) {
         next.stalled(stall);
         void redial();
@@ -207,7 +214,8 @@ export function createBusSlot(open: OpenProbeChannel, parked: ProbeChannelEvents
   const slot: BusSlot = {
     adopt(target, events) {
       if (held?.target.id !== target.id) return null;
-      if (held.bus.adopt(events)) return held.bus;
+      const { bus } = held;
+      if (bus.adopt(events)) return held?.bus === bus ? bus : null;
       held = null;
       return null;
     },

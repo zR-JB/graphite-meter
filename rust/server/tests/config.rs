@@ -6,7 +6,7 @@ fn load(env: &[(&str, &str)], args: &[&str]) -> (Result<Loaded, String>, String)
     let mut usage = Vec::new();
     let lookup = |name: &str| {
         env.iter()
-            .find(|(key, _)| *key == name)
+            .rfind(|(key, _)| *key == name)
             .map(|(_, value)| OsString::from(value))
     };
     let loaded = config::load(lookup, args.iter().map(OsString::from), &mut usage);
@@ -327,7 +327,6 @@ fn authentication_settings_are_complete_and_canonical() {
         ("GM_AUTH_OIDC_CLIENT_SECRET", "s3cret"),
         ("GM_AUTH_OIDC_ALLOWED_GROUPS", "ops, admins"),
     ]);
-    let env = dedupe(env);
     let auth = config(&env, &[]).auth.unwrap();
     let oidc = auth.methods.oidc.as_ref().unwrap();
     assert_eq!(
@@ -341,22 +340,8 @@ fn authentication_settings_are_complete_and_canonical() {
     );
 }
 
-fn dedupe<'a>(env: Vec<(&'a str, &'a str)>) -> Vec<(&'a str, &'a str)> {
-    let mut kept: Vec<(&str, &str)> = Vec::new();
-    for (name, value) in env {
-        kept.retain(|(other, _)| *other != name);
-        kept.push((name, value));
-    }
-    kept
-}
-
 #[test]
 fn authentication_refusals_name_the_setting() {
-    let with = |changes: &[(&'static str, &'static str)]| {
-        let mut env = password_auth();
-        env.extend_from_slice(changes);
-        error(&dedupe(env), &[])
-    };
     assert_eq!(
         error(&[("GM_AUTH_PUBLIC_URL", "https://meter.example")], &[]),
         "authentication settings require GM_AUTH_MODE to be enabled"
@@ -365,46 +350,48 @@ fn authentication_refusals_name_the_setting() {
         config(&[("GM_AUTH_PUBLIC_URL", "")], &[]).auth.is_none(),
         "an empty value is unset"
     );
-    assert_eq!(
-        with(&[("GM_AUTH_MODE", "ldap")]),
-        "GM_AUTH_MODE must be off, password, oidc, or hybrid"
-    );
-    for (changes, message) in [
+    for (change, message) in [
         (
-            &[("GM_AUTH_PUBLIC_URL", "https://meter.example/ui")][..],
+            ("GM_AUTH_MODE", "ldap"),
+            "GM_AUTH_MODE must be off, password, oidc, or hybrid",
+        ),
+        (
+            ("GM_AUTH_PUBLIC_URL", "https://meter.example/ui"),
             "GM_AUTH_PUBLIC_URL must be an HTTPS origin with no path, query, or fragment",
         ),
         (
-            &[("GM_AUTH_PUBLIC_URL", "https://meter.example:443")],
+            ("GM_AUTH_PUBLIC_URL", "https://meter.example:443"),
             "GM_AUTH_PUBLIC_URL must omit the default HTTPS port",
         ),
         (
-            &[("GM_AUTH_PASSWORD_HASH", "$argon2id$")],
+            ("GM_AUTH_PASSWORD_HASH", "$argon2id$"),
             "GM_AUTH_PASSWORD_HASH and GM_AUTH_PASSWORD_HASH_FILE are mutually exclusive",
         ),
         (
-            &[("GM_AUTH_MODE", "oidc")],
+            ("GM_AUTH_MODE", "oidc"),
             "password hash configured while password authentication is disabled",
         ),
         (
-            &[("GM_AUTH_OIDC_CLIENT_ID", "meter")],
+            ("GM_AUTH_OIDC_CLIENT_ID", "meter"),
             "OIDC settings configured while OIDC authentication is disabled",
         ),
         (
-            &[("GM_AUTH_MODE", "hybrid")],
+            ("GM_AUTH_MODE", "hybrid"),
             "OIDC authentication requires issuer, client ID, one client secret source, and allowed groups",
         ),
         (
-            &[("GM_ADVERTISED_NATIVE_ENDPOINTS", "all")],
+            ("GM_ADVERTISED_NATIVE_ENDPOINTS", "all"),
             "clear HTTP/1.1 advertised with sign-in enabled: GM_ADVERTISED_NATIVE_ENDPOINTS includes http1-clear or \
              is unset; list only TLS endpoints, such as http1-tls,http2,http3",
         ),
         (
-            &[("GM_PUBLIC_ORIGINS", "self,https://other.example")],
+            ("GM_PUBLIC_ORIGINS", "self,https://other.example"),
             "GM_PUBLIC_ORIGINS must use HTTPS and the canonical authentication hostname",
         ),
     ] {
-        assert_eq!(with(changes), message, "{changes:?}");
+        let mut env = password_auth();
+        env.push(change);
+        assert_eq!(error(&env, &[]), message, "{change:?}");
     }
     let oidc = [
         ("GM_AUTH_MODE", "hybrid"),
@@ -428,7 +415,7 @@ fn authentication_refusals_name_the_setting() {
         let mut env: Vec<(&str, &str)> = password_auth();
         env.extend(oidc);
         env.push(change);
-        assert_eq!(error(&dedupe(env), &[]), message, "{change:?}");
+        assert_eq!(error(&env, &[]), message, "{change:?}");
     }
 }
 

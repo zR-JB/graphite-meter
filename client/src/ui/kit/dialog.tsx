@@ -37,19 +37,10 @@ export function Dialog(props: {
       onclose={(event) => {
         if (props.open.peek() && !event.currentTarget.open) cancel();
       }}
-      onclick={(event) => {
-        if (!props.lightDismiss || event.target !== event.currentTarget) return;
-        const box = event.currentTarget.getBoundingClientRect();
-        const inside =
-          event.clientX >= box.left &&
-          event.clientX <= box.right &&
-          event.clientY >= box.top &&
-          event.clientY <= box.bottom;
-        if (!inside) cancel();
-      }}
+      closedby={props.lightDismiss ? "any" : "closerequest"}
     >
       {props.children}
-      <Announcements />
+      <Announcements modal />
     </dialog>
   ) as HTMLDialogElement;
   effect(() => {
@@ -59,7 +50,7 @@ export function Dialog(props: {
       const opener = props.invoker?.() ?? document.activeElement;
       // A dialog built open is shown once it is in the page.
       const show = () => {
-        if (!props.open.peek() || dialog.open) return;
+        if (!dialog.isConnected || !props.open.peek() || dialog.open) return;
         dialog.showModal();
       };
       if (dialog.isConnected) show();
@@ -83,6 +74,7 @@ export function ConfirmDialog(props: {
   description: Child;
   confirm: Child;
   cancel?: Child;
+  alternative?: Child;
   invoker?: () => HTMLElement | null;
   onConfirm: () => void;
   onCancel: () => void;
@@ -106,6 +98,7 @@ export function ConfirmDialog(props: {
           <button class="btn btn-danger btn-solid" type="button" onclick={props.onConfirm}>
             {props.confirm}
           </button>
+          {props.alternative}
         </div>
       </div>
     </Dialog>

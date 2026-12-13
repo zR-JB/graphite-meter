@@ -1,5 +1,7 @@
 import {
+  amsterdam,
   closeSettings,
+  countWorkers,
   fleet,
   frankfurt,
   helsinki,
@@ -7,89 +9,71 @@ import {
   locked,
   open,
   openSettings,
+  ready,
+  run,
 } from "./fleet";
 import { expect, test, type Page } from "./webview";
 
-interface Activity {
-  requests: string[];
-  catalogs: string[];
-  inFlight: number;
-  discovering: number;
-  peak: number;
-  probes: number;
-  workers: number;
-  activeWorkers: number;
-  hold: string[];
-  aborted: number;
-  nowOffset: number;
-}
-
-async function observe(page: Page, hold: string[] = []) {
-  await page.addInitScript(
-    (activity: Activity) => {
-      Object.assign(window, { activity });
-      // Both clocks move: freshness is judged on page time, the record on the wall clock.
-      const now = Date.now.bind(Date);
-      Date.now = () => now() + activity.nowOffset;
-      const page = performance.now.bind(performance);
-      performance.now = () => page() + activity.nowOffset;
-      const original = window.fetch.bind(window);
-      window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(String(input), location.href);
-        if (url.pathname === "/probe") activity.probes++;
-        if (url.pathname === "/servers") activity.catalogs.push(url.origin);
-        if (url.pathname !== "/preflight") return original(input, init);
-        activity.requests.push(url.origin);
-        // The selected page server's own check may overlap; it is not settings discovery.
-        const discovery = url.origin !== location.origin;
-        activity.inFlight++;
-        if (discovery) activity.peak = Math.max(activity.peak, ++activity.discovering);
-        try {
-          if (activity.hold.includes(url.origin))
-            await new Promise((_resolve, reject) => {
-              init?.signal?.addEventListener("abort", () => {
+async function observe(page: Page, hold: string[] = [], failed: string[] = []) {
+  const initial = {
+    requests: [] as string[],
+    catalogs: [] as string[],
+    inFlight: 0,
+    discovering: 0,
+    peak: 0,
+    probes: 0,
+    hold,
+    failed,
+    aborted: 0,
+    nowOffset: 0,
+  };
+  type Activity = typeof initial;
+  await page.addInitScript(countWorkers);
+  await page.addInitScript((activity: Activity) => {
+    Object.assign(window, { activity });
+    // Both clocks move: freshness is judged on page time, the record on the wall clock.
+    const now = Date.now.bind(Date);
+    Date.now = () => now() + activity.nowOffset;
+    const page = performance.now.bind(performance);
+    performance.now = () => page() + activity.nowOffset;
+    const original = window.fetch.bind(window);
+    window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      if (url.pathname === "/probe") activity.probes++;
+      if (url.pathname === "/servers") activity.catalogs.push(url.origin);
+      if (url.pathname !== "/preflight") return original(input, init);
+      activity.requests.push(url.origin);
+      if (activity.failed.includes(url.origin)) throw new TypeError("Failed to fetch");
+      // The selected page server's own check may overlap; it is not settings discovery.
+      const discovery = url.origin !== location.origin;
+      activity.inFlight++;
+      if (discovery) activity.peak = Math.max(activity.peak, ++activity.discovering);
+      try {
+        if (activity.hold.includes(url.origin))
+          await new Promise((_resolve, reject) => {
+            const signal = init!.signal!;
+            signal.throwIfAborted();
+            signal.addEventListener(
+              "abort",
+              () => {
                 activity.aborted++;
-                reject(init.signal!.reason);
-              });
-            });
-          return await original(input, init);
-        } finally {
-          activity.inFlight--;
-          if (discovery) activity.discovering--;
-        }
-      }) as typeof fetch;
-      window.Worker = new Proxy(window.Worker, {
-        construct(target, args) {
-          activity.workers++;
-          activity.activeWorkers++;
-          const worker = Reflect.construct(target, args) as Worker;
-          const terminate = worker.terminate.bind(worker);
-          let active = true;
-          worker.terminate = () => {
-            if (active) activity.activeWorkers--;
-            active = false;
-            terminate();
-          };
-          return worker;
-        },
-      });
-    },
-    {
-      requests: [],
-      catalogs: [],
-      inFlight: 0,
-      discovering: 0,
-      peak: 0,
-      probes: 0,
-      workers: 0,
-      activeWorkers: 0,
-      hold,
-      aborted: 0,
-      nowOffset: 0,
-    },
-  );
+                reject(signal.reason);
+              },
+              { once: true },
+            );
+          });
+        return await original(input, init);
+      } finally {
+        activity.inFlight--;
+        if (discovery) activity.discovering--;
+      }
+    }) as typeof fetch;
+  }, initial);
   return {
-    read: () => page.evaluate<Activity>(() => (window as any).activity),
+    read: () =>
+      page.evaluate<Activity & { total: number; active: number }>(
+        "({...window.activity, ...window.workers})",
+      ),
     set: (change: Partial<Activity>) =>
       page.evaluate((next) => {
         const activity = (window as any).activity as Activity;
@@ -112,25 +96,25 @@ test.chrome("settings discovery is bounded, reused and canceled on close", async
   });
   const settings = await openSettings(page);
   const choices = settings.getByRole("group", { name: "Test servers" });
-  const ready = settings.locator('[data-readiness="verified"]');
-  await expect(ready).toBeVisible({ timeout: 15_000 });
+  const verified = settings.locator('[data-readiness="verified"]');
+  await expect(verified).toBeVisible({ timeout: 15_000 });
   await expect(choices.locator(".server-preflight")).toHaveCount(4);
   await expect(choices).toHaveAttribute("aria-busy", "false");
   const first = await activity.read();
   expect(first.requests).toEqual(fleet.map((server) => server.url));
   expect(first.peak).toBeLessThanOrEqual(4);
-  expect([first.probes, first.workers, first.activeWorkers]).toEqual([2, 2, 2]);
+  expect([first.probes, first.total, first.active]).toEqual([2, 2, 2]);
   await closeSettings(page);
   await openSettings(page);
   expect(await activity.read()).toEqual(first);
 
   const peer = choices.getByRole("checkbox", { name: /^Frankfurt/ });
   await peer.click();
-  await expect(ready).toBeVisible({ timeout: 15_000 });
-  await expect.poll(async () => (await activity.read()).activeWorkers).toBe(3);
+  await expect(verified).toBeVisible({ timeout: 15_000 });
+  await expect.poll(async () => (await activity.read()).active).toBe(3);
   const selected = await activity.read();
   expect(selected.requests).toEqual(first.requests);
-  expect([selected.probes, selected.workers]).toEqual([4, 3]);
+  expect([selected.probes, selected.total]).toEqual([4, 3]);
   await peer.click();
   await closeSettings(page);
 
@@ -139,9 +123,8 @@ test.chrome("settings discovery is bounded, reused and canceled on close", async
   await expect.poll(async () => (await activity.read()).requests.length).toBe(8);
   await expect(choices).toHaveAttribute("aria-busy", "false");
   const refreshed = await activity.read();
-  const signIn = refreshed.requests.filter((origin) => origin === locked.url);
-  expect(signIn).toHaveLength(1);
-  expect([refreshed.probes, refreshed.workers]).toEqual([4, 3]);
+  expect(refreshed.requests.filter((origin) => origin === locked.url)).toHaveLength(1);
+  expect([refreshed.probes, refreshed.total]).toEqual([4, 3]);
   expect(refreshed.peak).toBeLessThanOrEqual(4);
 
   await closeSettings(page);
@@ -154,20 +137,18 @@ test.chrome("settings discovery is bounded, reused and canceled on close", async
 });
 
 test("metadata timeouts wait for the next read without starving later servers", async (page) => {
-  const activity = await observe(page, [frankfurt.url, fleet[2]!.url]);
+  const activity = await observe(page, [frankfurt.url, amsterdam.url]);
   await open(page);
   const settings = await openSettings(page);
   const choices = settings.getByRole("group", { name: "Test servers" });
-  const status = (name: string) =>
-    choices.locator("label", { hasText: name }).locator(".server-status");
+  const row = (hasText: string) => choices.locator("label", { hasText });
+  const status = (name: string) => row(name).locator(".server-status");
   await expect(choices).toHaveAttribute("aria-busy", "true");
-  await expect(
-    choices.locator("label", { hasText: "Helsinki" }).locator(".server-preflight"),
-  ).toHaveCount(1, {
+  await expect(row("Helsinki").locator(".server-preflight")).toHaveCount(1, {
     timeout: 15_000,
   });
   await expect(status("Private")).toHaveText("Sign in", { timeout: 15_000 });
-  for (const held of [frankfurt.name, fleet[2]!.name])
+  for (const held of [frankfurt.name, amsterdam.name])
     await expect(status(held)).toHaveText("Failed", { timeout: 30_000 });
   const urls = fleet.map((server) => server.url);
   expect((await activity.read()).requests).toEqual(urls);
@@ -190,4 +171,72 @@ test("an origin-only catalog discovers peer identity without traversal", async (
   await choices.locator("label", { hasText: "Frankfurt" }).hover();
   await expect(page.getByRole("tooltip")).toContainText("Loopback fixture");
   expect((await activity.read()).catalogs).toEqual([helsinki.url]);
+});
+
+const selection = (page: Page) =>
+  page.evaluate(() =>
+    JSON.parse(localStorage.getItem("graphite-meter:server-selection:v1")!).map(
+      (server: { id: string }) => server.id,
+    ),
+  );
+const http1 = {
+  transports: { throughputTarget: "protocol:http1" },
+};
+
+test("failed and hanging unselected peers do not hold a selected pair", async (page) => {
+  const activity = await observe(page, [helsinki.url], [amsterdam.url]);
+  await open(page, home.url, { servers: [home, frankfurt], config: http1 });
+  await ready(page);
+  const saved = await run(page);
+  expect(saved.result.outcome).toBe("complete");
+  expect(saved.result.multiServer.participants).toEqual(["self", "server-1"]);
+
+  const settings = await openSettings(page);
+  const choices = settings.getByRole("group", { name: "Test servers" });
+  await expect(choices.getByRole("checkbox")).toHaveCount(5);
+  await expect(choices).toHaveAttribute("aria-busy", "true");
+  await expect(choices).toHaveAttribute("aria-busy", "false", {
+    timeout: 10_000,
+  });
+  const peers = async () =>
+    (await activity.read()).requests.filter((url) => url !== home.url && url !== frankfurt.url);
+  const settled = await peers();
+  await closeSettings(page);
+  await openSettings(page);
+  await expect(choices).toHaveAttribute("aria-busy", "false");
+  expect(await peers()).toEqual(settled);
+  expect((await activity.read()).catalogs).toEqual([home.url]);
+  expect(await selection(page)).toEqual(["self", "server-1"]);
+});
+
+test("a saved unreachable peer stays selected through cancel and retry", async (page) => {
+  const activity = await observe(page, [frankfurt.url]);
+  await open(page, home.url, { servers: [home, frankfurt], config: http1 });
+  await expect.poll(async () => (await activity.read()).requests).toContain(frankfurt.url);
+  await page.button("Start test").click();
+  await page.button("Cancel").click();
+  await expect(page.button("Start test")).toBeVisible();
+  await expect(page.locator(".gauge-status.error")).toHaveCount(0);
+  expect(await selection(page)).toEqual(["self", "server-1"]);
+
+  await activity.set({ hold: [], failed: [frankfurt.url] });
+  const { multiServer } = (await run(page)).result;
+  expect(multiServer.participants).toEqual(["self"]);
+  expect(multiServer.failures).toMatchObject([{ serverId: "server-1", reason: "path-failed" }]);
+  const settings = await openSettings(page);
+  const retry = settings.getByRole("button", { name: "Retry Frankfurt" });
+  await expect(settings.locator(".server-feedback")).toContainText(
+    /timed out|Could not reach this test server/,
+  );
+  await expect(settings.button(/Sign in/)).toHaveCount(0);
+  const attempts = async () =>
+    (await activity.read()).requests.filter((url) => url === frankfurt.url).length;
+  const before = await attempts();
+  await retry.click();
+  await expect.poll(attempts).toBeGreaterThan(before);
+  expect(await selection(page)).toEqual(["self", "server-1"]);
+  await settings.getByRole("checkbox", { name: /^Frankfurt/ }).click();
+  await ready(page);
+  expect(await selection(page)).toEqual(["self"]);
+  expect((await run(page)).result.multiServer.participants).toEqual(["self"]);
 });

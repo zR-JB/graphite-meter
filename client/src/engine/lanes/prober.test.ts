@@ -8,7 +8,7 @@ type Fate = number | "lost" | "unsent" | "unconfirmed" | { confirmed: number; re
 
 /** Builds a bus on a fake clock. At one instant replies run before the timer. */
 function bus(intervalMs: number | null, maxInFlight: number, fate: (id: number) => Fate) {
-  const clock = { now: 0, due: null as number | null, dials: 0, wakes: 0 };
+  const clock = { now: 0, due: null as number | null, wakes: 0 };
   const sent: number[] = [];
   const replies: { id: number; at: number }[] = [];
   const confirms: { at: number; confirm(): void }[] = [];
@@ -23,9 +23,7 @@ function bus(intervalMs: number | null, maxInFlight: number, fate: (id: number) 
       disarm: () => (clock.due = null),
     },
     {
-      dial: () => clock.dials++,
-      send(text) {
-        const id = Number(text.slice("PING,".length));
+      send(id) {
         sent.push(clock.now);
         const kind = fate(id);
         if (kind === "unsent") throw new Error("not open");
@@ -41,7 +39,6 @@ function bus(intervalMs: number | null, maxInFlight: number, fate: (id: number) 
         if (kind !== "lost") replies.push({ id, at: clock.now + kind });
         return;
       },
-      hangUp() {},
       post(report) {
         reports.push(report);
         stamps.push([clock.now, report.type]);
@@ -89,7 +86,6 @@ const pick = ({ rttMs, timedOut, observedAt, inWindow }: ProbeOutcome) => ({
 });
 
 function opened(b: ReturnType<typeof bus>) {
-  b.prober.start();
   b.prober.measure();
   b.prober.opened();
   return b;
@@ -134,13 +130,7 @@ test("a reply-driven chain steps on its latest probe, its backup covers a late r
   expect(late.sent).toEqual([0, 10, 40, 50, 60, 70, 80, 90, 100, 110]);
   late.run(180);
   expect(late.outcomes().map(({ rttMs }) => rttMs)).toEqual([
-    10,
-    10,
-    10,
-    10,
-    10,
-    10,
-    10,
+    ...Array(7).fill(10),
     100,
     ...Array(8).fill(10),
   ]);
@@ -154,6 +144,26 @@ test("a reply-driven chain steps on its latest probe, its backup covers a late r
     { rttMs: 250, timedOut: true, observedAt: 260, inWindow: true },
     { rttMs: 250, timedOut: true, observedAt: 290, inWindow: true },
   ]);
+});
+
+test("losing the latest probe in a full reply-driven window restarts the backup", () => {
+  for (const freeze of [false, true]) {
+    const b = opened(bus(null, 4, (id) => (id > 0 && id <= 4 ? "lost" : 10)));
+    b.run(140);
+    expect(b.sent).toEqual([0, 10, 40, 70, 100]);
+    if (freeze) b.clock.now = b.clock.due = 3_000;
+    else b.prober.failed(4);
+    b.run(b.clock.now + 100);
+    expect(b.of("interrupted")).toEqual([
+      {
+        type: "interrupted",
+        sentAt: freeze ? [10, 40, 70, 100] : [100],
+        reason: freeze ? "unresolved" : "send-failed",
+      },
+    ]);
+    expect(b.outcomes().length).toBeGreaterThan(1);
+    expect(b.outcomes().every(({ rttMs, timedOut }) => !timedOut && rttMs === 10)).toBe(true);
+  }
 });
 
 test("a reply-driven chain below a 1 ms RTT steps on the first whole millisecond past 1 ms, and every reply resolves", () => {
@@ -201,7 +211,9 @@ test("a window's end drains its probes to their own deadlines outside it while t
     { rttMs: 250, timedOut: true, observedAt: 290, inWindow: false },
   ]);
   // A write still unconfirmed at its deadline never left, so it is a send failure, not a timeout.
-  expect(b.of("interrupted")).toEqual([{ type: "interrupted", count: 1, reason: "send-failed" }]);
+  expect(b.of("interrupted")).toEqual([
+    { type: "interrupted", sentAt: [60], reason: "send-failed" },
+  ]);
   // Between windows the bus keeps its cadence, and nothing it sends enters a population.
   expect(b.sent.filter((at) => at > 65 && at <= 400)).toHaveLength(17);
   b.prober.measure();
@@ -236,10 +248,10 @@ test("a disconnect keeps passed deadlines as timeouts, interrupts the rest, stal
   b.prober.closed("websocket closed");
   expect(b.reports.map(({ type }) => type)).toEqual(["outcomes", "interrupted", "stalled"]);
   expect(b.outcomes()).toEqual([{ rttMs: 250, timedOut: true, observedAt: 250, inWindow: true }]);
-  expect(b.of("interrupted")).toEqual([{ type: "interrupted", count: 2, reason: "unresolved" }]);
-  const dials = b.clock.dials;
+  expect(b.of("interrupted")).toEqual([
+    { type: "interrupted", sentAt: [100, 200], reason: "unresolved" },
+  ]);
   b.run(60_000);
-  expect(b.clock.dials).toBe(dials);
   // The owner's dial answers.
   b.prober.opened();
   // Malformed and unknown replies establish nothing.
@@ -273,7 +285,9 @@ test("a freeze leaves the probes in flight across it unresolved, whether its lat
     b.clock.now = b.clock.due = 4_000;
     for (const reply of b.replies) reply.at = replyFirst ? 4_000 : 4_001;
     b.run(4_500);
-    expect(b.of("interrupted")).toEqual([{ type: "interrupted", count: 2, reason: "unresolved" }]);
+    expect(b.of("interrupted")).toEqual([
+      { type: "interrupted", sentAt: [880, 960], reason: "unresolved" },
+    ]);
     expect(b.outcomes().filter(({ timedOut }) => timedOut)).toEqual([]);
     expect(b.outcomes().length).toBeGreaterThan(answered);
   }
@@ -288,7 +302,9 @@ test("a send the browser could not make is interrupted after the replies already
     [50, "interrupted"],
     [155, "outcomes"],
   ]);
-  expect(b.of("interrupted")).toEqual([{ type: "interrupted", count: 1, reason: "send-failed" }]);
+  expect(b.of("interrupted")).toEqual([
+    { type: "interrupted", sentAt: [50], reason: "send-failed" },
+  ]);
   expect(b.outcomes().every(({ timedOut }) => !timedOut)).toBe(true);
   expect(b.sent).toEqual([0, 50, 100, 150, 200]);
 });
@@ -297,8 +313,8 @@ test("a write the browser never confirms gives up its place at its deadline as a
   const b = opened(bus(null, 2, (id) => (id < 2 ? "unconfirmed" : 5)));
   b.run(4_000);
   expect(b.of("interrupted")).toEqual([
-    { type: "interrupted", count: 1, reason: "send-failed" },
-    { type: "interrupted", count: 1, reason: "send-failed" },
+    { type: "interrupted", sentAt: [0], reason: "send-failed" },
+    { type: "interrupted", sentAt: [250], reason: "send-failed" },
   ]);
   expect(b.sent.slice(0, 3)).toEqual([0, 250, 500]);
   expect(b.outcomes().length).toBeGreaterThan(100);
@@ -342,7 +358,6 @@ test("outcomes cross in batches of at most 128 within 50 ms, and an idle bus wak
 test("a warming bus sends its replies before the window as unmeasured round trips, never as outcomes", () => {
   const b = bus(50, 4, (id) => 5 + id);
   const unmeasured = () => b.of("unmeasured").flatMap(({ rtts }) => rtts);
-  b.prober.start();
   b.prober.warm();
   b.prober.opened();
   b.run(170);
@@ -358,13 +373,16 @@ test("a warming bus sends its replies before the window as unmeasured round trip
   expect(unmeasured()).toEqual([5, 6, 7, 8]);
 });
 
-test("resolve records a network-stack RTT override while keeping deadline and window checks on clock time", () => {
-  const b = opened(bus(80, 4, () => "lost"));
-  b.clock.now = 20.4;
-  b.prober.resolve(0, 20.4, null, 20.05);
+test("send times survive network-stack RTTs and replies delivered after the deadline", () => {
+  const b = opened(bus(1_000, 4, () => "lost"));
+  b.clock.now = 20;
+  b.prober.resolve(0, 20, null, 4);
+  b.run(1_000);
+  b.clock.now = 1_300;
+  b.prober.resolve(1, 1_300, null);
   b.prober.stop();
-  b.run(100);
-  expect(b.outcomes()).toEqual([
-    { rttMs: 20.05, timedOut: false, observedAt: 20.4, inWindow: true },
+  expect(b.of("outcomes").flatMap(({ outcomes }) => outcomes)).toMatchObject([
+    { sentAt: 0, observedAt: 20, rttMs: 4, timedOut: false },
+    { sentAt: 1_000, observedAt: 1_250, rttMs: 250, timedOut: true },
   ]);
 });

@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test";
 import type { ThroughputResult } from "../../engine/measure/aggregate";
-import type { LatencyBucket } from "../../engine/measure/buckets";
-import type { LatencySummary } from "../../engine/measure/latency";
-import { grid, type MultiServerResult, type RunResult } from "../../engine/run/result";
+import type { PlotBucket, PlotRate } from "../../app/series";
+import { Population, type LatencySummary } from "../../engine/measure/latency";
+import {
+  grid,
+  type MultiServerResult,
+  type ServerMeasurementSummary,
+  type RunResult,
+} from "../../engine/run/result";
 import { MISSING } from "../../view/format";
-import { POPULATION, reasonLabel, STAGE, STAGE_STATE } from "../../view/words";
+import { POPULATION } from "../../view/words";
 import {
   cardLine,
   changeLine,
@@ -16,21 +21,19 @@ import {
   type Evidence,
   type LiveEvidence,
 } from "./cards-model";
-import { lanesAxisMs, nearestMetric, present, stepMetric, values } from "./lanes-model";
+import { endingHint } from "./dial-model";
+import { laneDescription, lanesAxisMs, nearestMetric, present, values } from "./lanes-model";
+import { stepIndex } from "./paint";
 import { Lane, monotoneTangents, replyBars, stripScale } from "./strip-model";
-import type { ThroughputSample } from "../../app/series";
 
-const bucket = (startT: number, lo: number, hi: number, median = (lo + hi) / 2): LatencyBucket => ({
+const bucket = (startT: number, lo: number, hi: number): PlotBucket => ({
   phase: "latency",
   continuityId: 0,
   startT,
   endT: startT + 200,
-  medianRttMs: median,
+  medianRttMs: (lo + hi) / 2,
   minRttMs: lo,
-  p95RttMs: hi,
   maxRttMs: hi,
-  pingCount: 2,
-  timeoutCount: 0,
 });
 
 test("a short stage uses its own axis and clamps the rounded tail to its last reading", () => {
@@ -49,7 +52,7 @@ test("reply bars join whole buckets to a bar's pitch, and a live bar only grows 
     bucket(1400, 12, 17),
     bucket(1600, 13, 16),
   ];
-  const bars = (list: LatencyBucket[]) =>
+  const bars = (list: PlotBucket[]) =>
     replyBars(list, "latency", 0, 40_000, 400).map(({ lo, hi, t0, t1 }) => [lo, hi, t0, t1]);
   expect(bars([...buckets, bucket(1800, 14, 18)])).toEqual([
     [10, 15, 1000, 1400],
@@ -69,11 +72,11 @@ test("reply bars join whole buckets to a bar's pitch, and a live bar only grows 
 });
 
 test("the strip's curve passes every bin and never overshoots a step", () => {
-  const x = [0, 10, 20, 30];
-  const y = [20, 20, 8, 8];
-  const tangents = new Float64Array(4);
-  monotoneTangents(x, y, 4, tangents);
-  for (let i = 0; i < 3; i++) {
+  const x = [0, 10, 20, 25, 30];
+  const y = [20, 20, 8, 6, 9];
+  const tangents = new Float64Array(x.length);
+  monotoneTangents(x, y, x.length, tangents);
+  for (let i = 0; i < x.length - 1; i++) {
     const third = (x[i + 1]! - x[i]!) / 3;
     const controls = [y[i]! + tangents[i]! * third, y[i + 1]! - tangents[i + 1]! * third];
     for (const control of controls) {
@@ -85,11 +88,10 @@ test("the strip's curve passes every bin and never overshoots a step", () => {
 
 test("a plot bin never averages across a recovery and its curves end at each continuity boundary", () => {
   const lane = new Lane();
-  const sample = (t: number, bytesPerSec: number, continuityId: number): ThroughputSample => ({
+  const sample = (t: number, bytesPerSec: number, continuityId: number): PlotRate => ({
     t,
     bytesPerSec,
     continuityId,
-    bytesCumulative: 0,
     stage: "download",
     dir: "down",
     ticks: 1,
@@ -136,10 +138,9 @@ const summary = (
 });
 
 test("the lanes' axis follows their P90s, and a reading walks the drawn marks along it", () => {
-  expect(lanesAxisMs([values(summary(5, 8, 12)), values(summary(20, 40, 70))])).toBe(100);
-  expect(lanesAxisMs([values(summary(0.2, 0.3, 0.5)), values(summary(1, 2, 3))])).toBe(4);
-  expect(lanesAxisMs([values({ ...summary(5, 30, 40), p90Ms: null })])).toBe(40);
-  expect(lanesAxisMs([])).toBe(20);
+  expect(lanesAxisMs([summary(5, 8, 12), summary(20, 40, 70)])).toBe(100);
+  expect(lanesAxisMs([summary(0.2, 0.3, 0.5), summary(1, 2, 3)])).toBe(4);
+  expect(lanesAxisMs([summary(5, 30, 40, { p90Ms: null })])).toBe(40);
   // The latest reply sits where its value is, and P95 has no mark to read.
   const row = values(summary(5, 8, 12), 6);
   expect(present(row)).toEqual(["min", "p10", "current", "center", "p90", "max"]);
@@ -147,10 +148,9 @@ test("the lanes' axis follows their P90s, and a reading walks the drawn marks al
   expect(nearestMetric(row, 13.9, 20)).toBe("p90");
   expect(nearestMetric(row, 19, 20)).toBe("max");
   expect(nearestMetric(values(null), 3, 20)).toBeNull();
-  expect(stepMetric(row, "current", "ArrowRight")).toBe("center");
-  expect(stepMetric(row, null, "ArrowLeft")).toBe("max");
-  expect(stepMetric(row, "min", "ArrowLeft")).toBe("min");
-  expect(stepMetric(row, "p10", "End")).toBe("max");
+  const marks = present(row);
+  expect(marks[stepIndex("ArrowRight", marks.indexOf("current"), marks.length)]).toBe("center");
+  expect(marks[stepIndex("ArrowLeft", -1, marks.length)]).toBe("max");
 });
 
 const BITS = { base: "base10", kind: "bits", tier: 2 } as const;
@@ -160,19 +160,19 @@ const transfer = (bytesPerSec: number): ThroughputResult => ({
   totalBytes: 373_800_000,
   reportedBytesPerSec: bytesPerSec,
 });
-const NOTHING: Evidence = {
-  status: {},
-  whole: new Set(),
-  download: null,
-  upload: null,
-  bidirectional: null,
-  latency: null,
-  idle: null,
-};
+const empty = { latency: null, download: null, upload: null, bidirectional: null };
+const NOTHING: Evidence = { ...empty, status: {}, idle: null };
 
-test("a card keeps the same facts from Start to its result, and a one-direction pair keeps its unit", () => {
-  const facts = (card: ReturnType<typeof settledCard>) =>
-    card.facts.map(({ key, value }) => `${key} ${value}`);
+test("probes interrupted before any reply count as unresolved, never as timeouts", () => {
+  const probes = new Population();
+  probes.interrupt(3, "unresolved");
+  const idle = probes.summary();
+  const card = settledCard("latency", "failed", { ...NOTHING, idle }, BITS, false);
+  expect(card.facts.timeouts).toBe(MISSING);
+  expect(laneDescription("Idle", idle, null)).toContain("3 unresolved");
+});
+
+test("partial transfers keep measured lanes and units without claiming stability", () => {
   const download = settledCard(
     "download",
     "partial",
@@ -180,61 +180,19 @@ test("a card keeps the same facts from Start to its result, and a one-direction 
     BITS,
     true,
   );
-  expect([download.figure, download.unit, download.wire]).toEqual(["400.0", "Mbit/s", null]);
-  expect(facts(download)).toEqual([
-    "peak 440.0 Mbit/s",
-    `stability ${MISSING}`,
-    "transferred 373.8 MB",
-  ]);
-  const pending = liveCard("download", "upcoming", { own: false } as LiveEvidence, BITS);
-  expect(facts(pending)).toEqual([
-    `peak ${MISSING}`,
-    `stability ${MISSING}`,
-    `transferred ${MISSING}`,
-  ]);
-  expect([pending.status, pending.quiet, pending.word]).toEqual(["pending", true, null]);
-  const lanes = { down: transfer(5e6), up: null, wire: null };
-  const oneWay = settledCard(
-    "bidirectional",
-    "failed",
-    { ...NOTHING, bidirectional: lanes },
-    BITS,
-    true,
-  );
-  expect([oneWay.figure, oneWay.pair, oneWay.unit]).toEqual([
-    MISSING,
-    { down: "40.00", up: MISSING },
-    "Mbit/s",
-  ]);
-  const latency = settledCard(
-    "latency",
-    "complete",
-    {
-      ...NOTHING,
-      latency: { reportedMs: 12.34, jitterMs: 0.8, stabilityPct: 93.6 },
-      idle: summary(9.6, 12, 31.2),
-    },
-    BITS,
-    true,
-  );
-  expect([latency.figure, latency.unit, latency.jitter]).toEqual(["12.3", "ms", "0.8 ms"]);
-  expect(facts(latency)).toEqual([
-    "stability 93.6%",
-    "range 8.6 to 61.2 ms",
-    "replies 38",
-    "timeouts 5.0%",
-  ]);
+  expect(download).toMatchObject({ figure: "400.0", unit: "Mbit/s", wire: null });
+  expect(download.facts).toEqual({ peak: "440.0 Mbit/s", transferred: "373.8 MB" });
+  const bidirectional = { down: transfer(5e6), up: null };
+  expect(
+    settledCard("bidirectional", "failed", { ...NOTHING, bidirectional }, BITS, true),
+  ).toMatchObject({ figure: MISSING, pair: { down: "40.00", up: MISSING }, unit: "Mbit/s" });
 });
 
 test("quiet intervals leave the measured rate intact and only sustained totals get a note", () => {
-  const result = (quietTotalMs: number) =>
-    settledCard(
-      "download",
-      "complete",
-      { ...NOTHING, download: { ...transfer(5e6), quietTotalMs } },
-      BITS,
-      true,
-    );
+  const result = (quietTotalMs: number) => {
+    const download = { ...transfer(5e6), quietTotalMs };
+    return settledCard("download", "complete", { ...NOTHING, download }, BITS, true);
+  };
   const brief = result(700);
   const longer = result(2_400);
   expect(brief.noData).toBeNull();
@@ -242,286 +200,141 @@ test("quiet intervals leave the measured rate intact and only sustained totals g
   expect(brief.figure).toBe(longer.figure);
 });
 
-test("a running card follows its own stage only, says when replies stop, and a stopped one keeps its last value", () => {
-  const evidence = (extra: Partial<LiveEvidence>): LiveEvidence => ({
+test("a running card follows its own stage and a stopped card keeps its last value", () => {
+  const live: LiveEvidence = {
     own: true,
     lost: false,
-    spoken: null,
-    held: null,
+    spoken: 12.5e6,
+    held: 25e6,
     idle: null,
     bytes: 1_000_000,
-    shape: null,
-    ...extra,
+    shape: { peak: 2e6, stability: null },
+  };
+  expect(liveCard("upload", "warmup", { ...live, own: false }, BITS).live).toBeNull();
+  expect(liveCard("upload", "warmup", live, BITS).facts.transferred).toBeUndefined();
+  expect(liveCard("upload", "running", live, BITS)).toMatchObject({
+    live: "rate",
+    spoken: "100.0 Mbit/s",
+    facts: { peak: "16.00 Mbit/s", transferred: "1.0 MB", stability: MISSING },
   });
-  const warming = liveCard("upload", "warmup", evidence({ own: false }), BITS);
-  expect([warming.status, warming.word, warming.figure, warming.live]).toEqual([
-    "active",
-    STAGE_STATE.warmup,
-    MISSING,
-    null,
-  ]);
-  const running = liveCard(
-    "upload",
-    "running",
-    evidence({ spoken: 12.5e6, shape: { peak: 2e6, stability: null } }),
-    BITS,
-  );
-  expect([running.live, running.unit, running.spoken]).toEqual(["rate", "Mbit/s", "100.0 Mbit/s"]);
-  expect(running.facts.map(({ value }) => value)).toEqual(["16.00 Mbit/s", MISSING, "1.0 MB"]);
-  // Unanswered probes leave no figure to follow and are spoken in its place.
-  const silent = liveCard("latency", "running", evidence({ lost: true }), BITS);
+  const silent = liveCard("latency", "running", { ...live, lost: true }, BITS);
   expect([silent.figure, silent.live, !!silent.spoken]).toEqual([MISSING, null, true]);
-  const stopped = liveCard("download", "stopped", evidence({ own: false, held: 25e6 }), BITS);
-  expect([stopped.status, stopped.figure, stopped.word]).toEqual([
-    "stopped",
-    "200.0",
-    STAGE_STATE.stopped,
-  ]);
-  const pair = liveCard("bidirectional", "recovering", evidence({}), BITS);
-  expect([pair.status, pair.live, pair.word]).toEqual([
-    "recovering",
-    "pair",
-    STAGE_STATE.recovering,
-  ]);
+  expect(liveCard("download", "stopped", live, BITS).figure).toBe("200.0");
+  expect(liveCard("bidirectional", "recovering", live, BITS).live).toBe("pair");
 });
 
-test("a server's issues name the stages each reason ended, a server dropped at Start by Start", () => {
-  const failure = (stage: string, scope: string, reason: string, serverId = "a") => ({
-    serverId,
-    stage,
-    scope,
-    reason,
-  });
-  const ran = {
-    latency: "partial",
-    download: "partial",
-    upload: "complete",
-    bidirectional: "not-run",
-  };
-  const table = grid({
-    latency: null,
-    download: null,
-    upload: null,
-    bidirectional: null,
-    stages: ran,
-    multiServer: {
-      selection: [
-        { id: "a", name: "Oslo" },
-        { id: "b", name: "Bergen" },
-      ],
-      servers: [{ server: { id: "a" }, latencyTarget: {}, stages: ran }],
-      failures: [
-        failure("download", "throughput", "timeout"),
-        failure("upload", "latency", "timeout"),
-        failure("latency", "latency", "connection-lost"),
-        // Charged to the first transfer stage, as every release saves a Start drop.
-        failure("download", "throughput", "server-capacity", "b"),
-      ],
-    },
-  } as unknown as RunResult);
-  expect(serverIssues(table, "a")).toEqual([
-    {
-      server: "Oslo",
-      stages: STAGE.latency.label,
-      reason: reasonLabel("connection-lost"),
-    },
-    {
-      server: "Oslo",
-      stages: `${STAGE.download.label}, ${POPULATION.upload}`,
-      reason: reasonLabel("timeout"),
-    },
-  ]);
-  expect(serverIssues(table, "b")).toEqual([
-    { server: "Bergen", stages: "Start", reason: reasonLabel("server-capacity") },
-  ]);
+const stages = {
+  latency: "not-run",
+  download: "complete",
+  upload: "complete",
+  bidirectional: "not-run",
+} as const;
+const frankfurt = { id: "f", name: "Frankfurt", url: "" };
+const oslo = { id: "o", name: "Oslo", url: "" };
+const bergen = { id: "b", name: "Bergen", url: "" };
+const server = (server: typeof oslo): ServerMeasurementSummary => ({
+  server,
+  stages,
+  latency: null,
+  latencyByStage: empty,
+  addedLatency: null,
+  totalBytes: { down: 0, up: 0 },
+  throughput: { origin: "", transport: "fetch", protocol: "http2" },
+  latencyTarget: { origin: "", transport: "websocket" },
+  download: transfer(2e6),
+  upload: transfer(1e6),
+  bidirectional: null,
 });
-
-test("shown together, the latency card reads the server latency is shown for, headline and spread alike", () => {
-  const summary = (p50Ms: number, probeCount: number) =>
-    ({ p50Ms, minMs: p50Ms, maxMs: p50Ms, probeCount }) as LatencySummary;
-  const entry = (id: string, p50Ms: number, probes: number) => ({
-    server: { id },
-    stages: { latency: "complete" },
-    latency: { medianMs: p50Ms },
-    latencyByStage: { latency: summary(p50Ms, probes) },
-  });
-  const [near, far] = [entry("near", 16, 12), entry("far", 121, 9)];
-  const details = { servers: [near, far] } as unknown as MultiServerResult;
-  const run = {
-    status: { latency: "complete" as const, download: "complete" as const },
-    latency: { medianMs: 16 },
-    download: null,
-    upload: null,
-    bidirectional: null,
-  } as unknown as Omit<Evidence, "idle" | "whole">;
-  const result = {
-    ...run,
-    stages: {
-      latency: "complete",
-      download: "not-run",
-      upload: "not-run",
-      bidirectional: "not-run",
+const details: MultiServerResult = {
+  selection: [frankfurt, oslo, bergen],
+  participants: ["f"],
+  latencyFocus: "f",
+  servers: [
+    server(frankfurt),
+    {
+      ...server(oslo),
+      download: transfer(5e5),
+      upload: null,
+      stages: { ...stages, download: "partial", upload: "not-run" },
     },
-    multiServer: { ...details, selection: [near.server, far.server], failures: [] },
-  } as unknown as RunResult;
-  const live = summary(121, 40);
+  ],
+  failures: [
+    {
+      serverId: "o",
+      stage: "download",
+      scope: "throughput",
+      reason: "connection-lost",
+      atMs: 42,
+      message: "Download from Oslo lost its connection.",
+    },
+    {
+      serverId: "b",
+      stage: "download",
+      scope: "throughput",
+      reason: "server-capacity",
+      atMs: 0,
+      message: "Bergen had no room for another test when this one started.",
+    },
+  ],
+  intervals: [],
+  omittedIntervals: 0,
+};
+const result: RunResult = {
+  ...empty,
+  multiServer: details,
+  download: { ...transfer(2.5e6), wire: null },
+  upload: { ...transfer(1e6), wire: null },
+  latencyByStage: empty,
+  addedLatency: null,
+  stages: { ...stages, download: "partial", upload: "partial" },
+  outcome: "partial",
+  startedAt: 0,
+  durationMs: 10_000,
+};
+
+test("a latency headline, spread and counts all follow the focused server or lens", () => {
+  const entry = (
+    id: typeof oslo,
+    reportedMs: number,
+    probeCount: number,
+  ): ServerMeasurementSummary => ({
+    ...server(id),
+    stages: { ...stages, latency: "complete" },
+    latency: { reportedMs, jitterMs: 0.8, stabilityPct: 93.6 },
+    latencyByStage: { ...empty, latency: summary(9.6, reportedMs, 131.2, { probeCount }) },
+  });
+  const near = entry(frankfurt, 16, 12);
+  const far = entry(oslo, 121, 40);
+  const multiServer = { ...details, servers: [near, far] };
+  const run = { ...result, latency: near.latency, status: { latency: "complete" as const } };
+  const table = grid({ ...result, latency: near.latency, multiServer, stages: near.stages });
+  const idle = near.latencyByStage.latency;
   const shown = (focus: string, lens = "") =>
-    shownEvidence({ table: lens ? grid(result) : null, details, lens, focus, run, idle: live });
-  // Latency shown for the far server reads its result and its own replies, never the run's near headline.
-  expect([shown("far").latency, shown("far").idle?.probeCount]).toEqual([far.latency as never, 9]);
-  expect(shown("far").status).toEqual({ latency: "complete", download: "complete" });
-  expect([shown("near").latency, shown("near").idle?.probeCount]).toEqual([
-    near.latency as never,
-    12,
-  ]);
-  // A lens on one server reads that server alone; with no result yet, the run's own and the live replies.
-  expect(shown("near", "far").latency).toBe(far.latency as never);
-  const missing = shown("unreached");
-  expect([missing.status.latency, missing.latency, missing.idle]).toEqual([
-    "unreached",
-    null,
-    null,
-  ]);
-  expect(
-    shownEvidence({ table: null, details: null, lens: "", focus: "far", run, idle: live }).idle,
-  ).toBe(live);
+    shownEvidence({ table, details: multiServer, lens, focus, run, idle });
+  expect(settledCard("latency", "complete", shown("o"), BITS, false)).toMatchObject({
+    figure: "121",
+    jitter: "0.8 ms",
+    facts: { range: "8.6 to 161 ms", replies: "38", timeouts: "5.0%", stability: "93.6%" },
+  });
+  expect(shown("o", "f").latency).toBe(near.latency);
+  expect(shown("b")).toMatchObject({ status: { latency: "unreached" }, latency: null, idle: null });
+  expect(shownEvidence({ table: null, details: null, lens: "", focus: "f", run, idle }).idle).toBe(
+    idle,
+  );
 });
 
-test("aggregate cards leave server causes to their rows; a server lens keeps its cause", () => {
-  const frankfurt = { id: "f", name: "Frankfurt", url: "" };
-  const oslo = { id: "o", name: "Oslo", url: "" };
-  const bergen = { id: "b", name: "Bergen", url: "" };
-  const all = {
-    latency: "not-run",
-    download: "complete",
-    upload: "complete",
-    bidirectional: "not-run",
-  };
-  const failure = (serverId: string, reason: string) => ({
-    serverId,
-    stage: "download",
-    atMs: 0,
-    scope: "throughput",
-    reason,
-    message: "",
-  });
-  const table = grid({
-    latency: null,
-    download: transfer(1e6),
-    upload: transfer(1e6),
-    bidirectional: null,
-    stages: { ...all, download: "partial", upload: "partial" },
-    multiServer: {
-      selection: [frankfurt, oslo, bergen],
-      servers: [
-        { server: frankfurt, stages: all },
-        { server: oslo, stages: { ...all, download: "partial", upload: "not-run" } },
-      ],
-      failures: [failure("o", "connection-lost"), failure("b", "server-capacity")],
-    },
-  } as unknown as RunResult);
+test("the server grid, issue list and cards agree on a partial server and a Start refusal", () => {
+  const table = grid(result);
+  expect(endingHint(table)).toContain("2 servers");
   expect(cardLine(table, "download")).toBe("");
-  expect(cardLine(table, "upload")).toBe("");
   expect(cardLine(table, "download", "o")).toBe("Connection lost");
   expect(cardLine(table, "upload", "o")).toBe("Left in Download: connection lost");
   expect(cardLine(table, "upload", "b")).toBe("Left at Start: server at capacity");
-  expect(cardLine(table, "upload", "f")).toBe("");
-  const both = grid({
-    latency: null,
-    download: null,
-    upload: null,
-    bidirectional: null,
-    stages: { ...all, download: "failed", upload: "not-run" },
-    multiServer: {
-      selection: [frankfurt, oslo],
-      servers: [
-        { server: frankfurt, stages: { ...all, download: "failed", upload: "not-run" } },
-        { server: oslo, stages: { ...all, download: "failed", upload: "not-run" } },
-      ],
-      failures: [failure("f", "connection-lost"), failure("o", "connection-lost")],
-    },
-  } as unknown as RunResult);
-  expect(cardLine(both, "download")).toBe("");
-});
-
-test("a card says each confirmed speed change, naming its server when several ran and its lane when both ran", () => {
-  const drop = { atMs: 130_000, fromBytesPerSec: 112.5e6, toBytesPerSec: 62.5e6 };
-  const rise = { atMs: 2_250, fromBytesPerSec: 12.5e6, toBytesPerSec: 25e6 };
-  const own = (changes: object[]) => ({ ...transfer(1e7), changes });
-  const details = {
-    servers: [
-      {
-        server: { id: "f", name: "Frankfurt" },
-        download: own([drop, rise]),
-        bidirectional: { down: own([]), up: own([rise]) },
-      },
-      { server: { id: "o", name: "Oslo" }, download: own([drop]), bidirectional: null },
-    ],
-  } as unknown as MultiServerResult;
-  const units = { base: "base10", kind: "bits" } as const;
-  const ownChanges = changeLine(details, "download", "f", units)!;
-  expect(ownChanges.label).toBe("2 speed changes");
-  expect(ownChanges.tip).toContain("Dropped from 900.0 to 500.0 Mbit/s at 2 min 10 s");
-  const combined = changeLine(details, "download", "", units)!;
-  expect(combined.tip).toContain("Frankfurt: rose from 100.0 to 200.0 Mbit/s at 2.3 s");
-  expect(combined.tip).toContain("Oslo: dropped from 900.0 to 500.0 Mbit/s");
-  expect(changeLine(details, "bidirectional", "f", units)?.tip).toContain(
-    "Upload rose from 100.0 to 200.0 Mbit/s at 2.3 s",
-  );
-  expect(changeLine(details, "upload", "", units)).toBeNull();
-});
-
-test("the server grid reads each server's value or word per planned stage, then each cause and what it cost", () => {
-  const frankfurt = { id: "f", name: "Frankfurt", url: "" };
-  const oslo = { id: "o", name: "Oslo", url: "" };
-  const bergen = { id: "b", name: "Bergen", url: "" };
-  const ran = {
-    latency: "not-run",
-    download: "complete",
-    upload: "complete",
-    bidirectional: "not-run",
-  };
-  const failure = (serverId: string, stage: string, reason: string, message = "") => ({
-    serverId,
-    stage,
-    atMs: 0,
-    scope: "throughput",
-    reason,
-    message,
-  });
-  const result = {
-    latency: null,
-    download: transfer(2.5e6),
-    upload: transfer(1e6),
-    bidirectional: null,
-    stages: { ...ran, download: "partial", upload: "partial" },
-    outcome: "partial",
-    multiServer: {
-      selection: [frankfurt, oslo, bergen],
-      servers: [
-        { server: frankfurt, download: transfer(2e6), upload: transfer(1e6), stages: ran },
-        {
-          server: oslo,
-          download: transfer(5e5),
-          upload: null,
-          stages: { ...ran, download: "partial", upload: "not-run" },
-        },
-      ],
-      failures: [
-        failure("o", "download", "connection-lost", "Download from Oslo lost its connection."),
-        failure(
-          "b",
-          "download",
-          "server-capacity",
-          "Bergen had no room for another test when this one started.",
-        ),
-      ],
-    },
-  } as unknown as RunResult;
-  const view = gridView(result, grid(result), BITS);
+  expect(serverIssues(table, "b")).toEqual([
+    { server: "Bergen", stages: "Start", reason: "Server at capacity" },
+  ]);
+  const view = gridView(result, table, BITS);
   expect(view.stages).toEqual(["download", "upload"]);
-  expect(view.rows[1]!.cells.map(({ measured }) => measured)).toEqual([true, false]);
-  expect(view.rows[1]!.cells[1]!.tip).toBe("Not reached\nLeft in Download: connection lost");
   expect(view.units).toEqual({ download: "Mbit/s", upload: "Mbit/s" });
   expect(
     view.rows.map(({ name, word, cells }) => [
@@ -534,29 +347,86 @@ test("the server grid reads each server's value or word per planned stage, then 
     ["Oslo", "Incomplete", "4.00 warn", MISSING],
     ["Bergen", "Incomplete", MISSING, MISSING],
   ]);
-  expect(view.rows[1]!.cells[0]!.tip).toBe("Partial\nDownload from Oslo lost its connection.");
+  expect(view.rows[1]!.cells).toMatchObject([
+    { measured: true, tip: "Partial\nDownload from Oslo lost its connection." },
+    { measured: false, tip: "Not reached\nLeft in Download: connection lost" },
+  ]);
   expect(view.rows.map((row) => row.notes.length)).toEqual([0, 1, 1]);
+  const evidence = shownEvidence({
+    table,
+    details,
+    lens: "",
+    focus: "f",
+    run: { ...result, status: table.columns },
+    idle: null,
+  });
+  expect(settledCard("download", "partial", evidence, BITS, true).facts.stability).toBeUndefined();
+  expect(settledCard("upload", "partial", evidence, BITS, true).facts.stability).toBe("91.7%");
+});
 
-  // A server that failed where it ran is the error; one left short is a warning.
-  const porto = { id: "p", name: "Porto", url: "" };
-  const failed = {
+test("failed stages group a shared reason by server and identify a lost probe path separately", () => {
+  const selection = [frankfurt, oslo];
+  const failed: RunResult = {
+    ...result,
+    download: null,
+    upload: null,
+    stages: { ...stages, download: "failed", upload: "not-run" },
+    multiServer: {
+      ...details,
+      selection,
+      servers: selection.map((id) => ({
+        ...server(id),
+        download: null,
+        upload: null,
+        stages: { ...stages, download: "failed", upload: "not-run" },
+      })),
+      failures: selection.map(({ id }) => ({ ...details.failures[0]!, serverId: id })),
+    },
+  };
+  const table = grid(failed);
+  expect(endingHint(table)).toContain("Frankfurt and Oslo");
+  expect(cardLine(table, "download")).toBe("");
+  expect(gridView(failed, table, BITS).rows[1]).toMatchObject({
+    cells: [{ text: "Failed", measured: false }],
+    notes: [{ tone: "err" }],
+  });
+  const path = { ...details.failures[0]!, scope: "latency" as const, serverId: "f" };
+  const lost = grid({
     ...result,
     multiServer: {
-      ...result.multiServer,
-      selection: [frankfurt, porto],
-      servers: [
-        result.multiServer.servers[0],
-        {
-          server: porto,
-          download: null,
-          upload: transfer(1e6),
-          stages: { ...ran, download: "failed" },
-        },
-      ],
-      failures: [failure("p", "download", "timeout", "Porto stopped delivering download data.")],
+      ...details,
+      failures: [...details.failures, path, { ...path, stage: "upload" }],
     },
-  } as unknown as RunResult;
-  const failedView = gridView(failed, grid(failed), BITS);
-  expect(failedView.rows[1]!.cells[0]).toMatchObject({ text: "Failed", measured: false });
-  expect(failedView.rows[1]!.notes[0]?.tone).toBe("err");
+  });
+  expect(serverIssues(lost, "f")[0]?.stages).toBe(`${POPULATION.download}, ${POPULATION.upload}`);
+  expect(lost.rows[0]!.cells.upload.status).toBe("complete");
+});
+
+test("a card says each confirmed speed change, naming its server when several ran and its lane when both ran", () => {
+  const drop = { atMs: 130_000, fromBytesPerSec: 112.5e6, toBytesPerSec: 62.5e6 };
+  const rise = { atMs: 2_250, fromBytesPerSec: 12.5e6, toBytesPerSec: 25e6 };
+  const own = (changes: (typeof drop)[]) => ({ ...transfer(1e7), changes });
+  const changed: MultiServerResult = {
+    ...details,
+    servers: [
+      {
+        ...server(frankfurt),
+        download: own([drop, rise]),
+        bidirectional: { down: own([]), up: own([rise]) },
+      },
+      { ...server(oslo), download: own([drop]), bidirectional: null },
+    ],
+  };
+  const units = { base: "base10", kind: "bits" } as const;
+  const ownChanges = changeLine(changed, "download", "f", units)!;
+  expect(ownChanges.label).toBe("2 speed changes");
+  expect(ownChanges.tip).toContain("Dropped from 900.0 to 500.0 Mbit/s at 2 min 10 s");
+  const combined = changeLine(changed, "download", "", units)!;
+  expect(combined.tip).toContain("Frankfurt: rose from 100.0 to 200.0 Mbit/s at 2.3 s");
+  expect(combined.tip).toContain("Oslo: dropped from 900.0 to 500.0 Mbit/s");
+  const upload = changeLine(changed, "bidirectional", "f", units)!;
+  expect(upload.label).toContain("Upload +100%");
+  expect(upload.tip).toContain("Upload rose from 100.0 to 200.0 Mbit/s at 2.3 s");
+  expect(changeLine(changed, "bidirectional", "", units)?.label).not.toContain("+100%");
+  expect(changeLine(changed, "upload", "", units)).toBeNull();
 });

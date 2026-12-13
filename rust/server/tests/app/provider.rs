@@ -2,11 +2,12 @@
 
 use aws_lc_rs::{
     rand::SystemRandom,
+    rsa::KeySize,
     signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair},
 };
 use base64::{
     Engine as _,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64},
+    engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD as B64},
 };
 use bytes::Bytes;
 use graphite_meter_proto::approval::challenge;
@@ -16,20 +17,18 @@ use http::{Request, Response, header};
 use http_body_util::{BodyExt, Full};
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
-use rustls::pki_types::{PrivateKeyDer, pem::PemObject};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    process::Command,
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     net::TcpListener,
-    sync::{mpsc, oneshot},
+    sync::{Semaphore, mpsc, oneshot},
 };
 use tokio_rustls::TlsAcceptor;
 
@@ -50,11 +49,10 @@ pub(super) struct Twist {
 
 struct Shared {
     issuer: String,
-    keys: Signers,
     codes: Mutex<HashMap<String, (String, String)>>,
     twist: Mutex<Twist>,
     key_sets: AtomicUsize,
-    discoveries: AtomicUsize,
+    discoveries: Semaphore,
     /// Where token and user information requests announce themselves while held.
     held: Mutex<Option<Held>>,
 }
@@ -62,11 +60,18 @@ struct Shared {
 type Held = mpsc::UnboundedSender<(String, oneshot::Sender<()>)>;
 
 /// A provider, and the CA file and empty root directory a server trusts it through.
-pub(super) struct Provider(Arc<Shared>, Roots);
-
-struct Roots {
-    paths: [String; 2],
+pub(super) struct Provider {
+    shared: Arc<Shared>,
+    ca: String,
+    empty: String,
     _scratch: Scratch,
+    listener: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Provider {
+    fn drop(&mut self) {
+        self.listener.abort();
+    }
 }
 
 impl Provider {
@@ -79,37 +84,18 @@ impl Provider {
         );
         let (scratch, identity) = (Scratch::new().unwrap(), Identity::generate().unwrap());
         let ca = scratch.file("ca.pem", &identity.ca).unwrap();
-        let roots =
-            [ca, scratch.dir("none").unwrap()].map(|path| path.to_str().unwrap().to_owned());
-        Self(
-            Self::serve(listener, issuer, &identity),
-            Roots {
-                paths: roots,
-                _scratch: scratch,
-            },
-        )
-    }
-
-    pub fn trust(&self) -> [(&'static str, &str); 2] {
-        [
-            ("SSL_CERT_FILE", &self.1.paths[0]),
-            ("SSL_CERT_DIR", &self.1.paths[1]),
-        ]
-    }
-
-    fn serve(listener: TcpListener, issuer: String, identity: &Identity) -> Arc<Shared> {
+        let empty = scratch.dir("none").unwrap();
         let acceptor = TlsAcceptor::from(Arc::new(identity.server(&[])));
         let shared = Arc::new(Shared {
             issuer,
-            keys: Signers::new(),
             codes: Mutex::default(),
             twist: Mutex::default(),
             key_sets: AtomicUsize::new(0),
-            discoveries: AtomicUsize::new(0),
+            discoveries: Semaphore::new(0),
             held: Mutex::default(),
         });
         let serving = shared.clone();
-        tokio::spawn(async move {
+        let listener = tokio::spawn(async move {
             loop {
                 let (socket, _) = listener.accept().await.unwrap();
                 let (acceptor, shared) = (acceptor.clone(), serving.clone());
@@ -124,50 +110,53 @@ impl Provider {
                 });
             }
         });
-        shared
+        Self {
+            shared,
+            ca: ca.to_str().unwrap().to_owned(),
+            empty: empty.to_str().unwrap().to_owned(),
+            _scratch: scratch,
+            listener,
+        }
+    }
+
+    pub fn trust(&self) -> [(&'static str, &str); 2] {
+        [("SSL_CERT_FILE", &self.ca), ("SSL_CERT_DIR", &self.empty)]
     }
 
     pub fn issuer(&self) -> &str {
-        &self.0.issuer
+        &self.shared.issuer
     }
 
     pub fn twist(&self, twist: Twist) {
-        *self.0.twist.lock().unwrap() = twist;
+        *self.shared.twist.lock().unwrap() = twist;
     }
 
     /// From now on holds each token and user information answer until the test releases it.
     pub fn hold(&self) -> mpsc::UnboundedReceiver<(String, oneshot::Sender<()>)> {
         let (announce, held) = mpsc::unbounded_channel();
-        *self.0.held.lock().unwrap() = Some(announce);
+        *self.shared.held.lock().unwrap() = Some(announce);
         held
     }
 
-    pub fn discoveries(&self) -> usize {
-        self.0.discoveries.load(Ordering::Relaxed)
+    pub async fn wait_for_discoveries(&self, count: u32) {
+        self.shared
+            .discoveries
+            .acquire_many(count)
+            .await
+            .unwrap()
+            .forget();
     }
 
     pub fn key_sets(&self) -> usize {
-        self.0.key_sets.load(Ordering::Relaxed)
+        self.shared.key_sets.load(Ordering::Relaxed)
     }
 
     /// Signs in at the sign-in URL `location` sent the browser to, returning the callback's code and state.
     pub fn authorize(&self, location: &str) -> (String, String) {
         let (endpoint, query) = location.split_once('?').unwrap();
-        assert_eq!(endpoint, format!("{}/authorize", self.0.issuer));
-        let fields = query::form(query).unwrap();
-        let names: Vec<_> = fields.iter().map(|(name, _)| name.as_str()).collect();
-        let sorted = [
-            "client_id",
-            "code_challenge",
-            "code_challenge_method",
-            "nonce",
-            "redirect_uri",
-        ];
-        assert_eq!(
-            names,
-            [&sorted[..], &["response_type", "scope", "state"]].concat()
-        );
-        let fields: HashMap<_, _> = fields.into_iter().collect();
+        assert_eq!(endpoint, format!("{}/authorize", self.shared.issuer));
+        let fields: HashMap<_, _> = query::form(query).unwrap().into_iter().collect();
+        assert_eq!(fields.len(), 8);
         assert_eq!(fields["client_id"], CLIENT_ID);
         assert_eq!(fields["code_challenge_method"], "S256");
         assert_eq!(
@@ -180,7 +169,11 @@ impl Provider {
         );
         let code = format!("code-{}", fields["state"]);
         let bound = (fields["code_challenge"].clone(), fields["nonce"].clone());
-        self.0.codes.lock().unwrap().insert(code.clone(), bound);
+        self.shared
+            .codes
+            .lock()
+            .unwrap()
+            .insert(code.clone(), bound);
         (code, fields["state"].clone())
     }
 }
@@ -202,7 +195,7 @@ impl Shared {
         }
         let issuer = &self.issuer;
         if head.uri.path() == "/.well-known/openid-configuration" {
-            self.discoveries.fetch_add(1, Ordering::Relaxed);
+            self.discoveries.add_permits(1);
         }
         let (status, document) = match head.uri.path() {
             "/.well-known/openid-configuration" => (
@@ -225,7 +218,7 @@ impl Shared {
                 assert_eq!(head.headers[header::CACHE_CONTROL], "no-cache");
                 self.key_sets.fetch_add(1, Ordering::Relaxed);
                 let twist = self.twist.lock().unwrap();
-                let mut keys = self.keys.jwks(twist.padded_keys);
+                let mut keys = KEYS.jwks(twist.padded_keys);
                 keys["keys"][0] = merge(keys["keys"][0].take(), &twist.rsa_key);
                 if let Some(rewrite) = twist.key_set {
                     return answered(200, "application/json", rewrite(keys));
@@ -240,7 +233,7 @@ impl Shared {
                     json!({"sub": "operator", "name": "Example Operator", "groups": ["operators"]});
                 if twist.signed_userinfo {
                     let claims = merge(json!({"iss": issuer, "aud": CLIENT_ID}), &info);
-                    let token = self.keys.sign(
+                    let token = KEYS.sign(
                         &json!({"alg": "ES256", "kid": "p256"}),
                         &merge(claims, &twist.userinfo),
                     );
@@ -258,12 +251,8 @@ impl Shared {
         let basic = format!("Basic {}", STANDARD.encode("meter:s3cret~%2A"));
         assert_eq!(headers[header::AUTHORIZATION], basic);
         let form = query::form(std::str::from_utf8(body).unwrap()).unwrap();
-        let names: Vec<_> = form.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(
-            names,
-            ["code", "code_verifier", "grant_type", "redirect_uri"]
-        );
         let form: HashMap<_, _> = form.into_iter().collect();
+        assert_eq!(form.len(), 4);
         assert_eq!(form["grant_type"], "authorization_code");
         assert_eq!(
             form["redirect_uri"],
@@ -293,7 +282,7 @@ impl Shared {
         let at_hash = B64.encode(&digest.as_ref()[..digest.as_ref().len() / 2]);
         let claims = json!({"iss": self.issuer, "aud": CLIENT_ID, "sub": "operator", "iat": now, "exp": now + 300,
             "nonce": nonce, "at_hash": at_hash});
-        let id_token = self.keys.sign(&header, &merge(claims, &twist.claims));
+        let id_token = KEYS.sign(&header, &merge(claims, &twist.claims));
         (
             200,
             json!({"access_token": "access", "token_type": "Bearer", "id_token": id_token}),
@@ -330,61 +319,33 @@ struct Signers {
     random: SystemRandom,
 }
 
-impl Signers {
-    fn new() -> Self {
-        let random = SystemRandom::new();
-        let pem = Command::new("openssl")
-            .args(["genrsa", "-traditional", "2048"])
-            .output()
-            .unwrap();
-        let PrivateKeyDer::Pkcs1(der) = PrivateKeyDer::from_pem_slice(&pem.stdout).unwrap() else {
-            panic!("openssl writes PKCS#1");
-        };
-        let ec = |curve| {
-            let pkcs8 = EcdsaKeyPair::generate_pkcs8(curve, &random).unwrap();
-            EcdsaKeyPair::from_pkcs8(curve, pkcs8.as_ref()).unwrap()
-        };
-        let ed =
-            Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&random).unwrap().as_ref())
-                .unwrap();
-        Self {
-            rsa: RsaKeyPair::from_der(der.secret_pkcs1_der()).unwrap(),
-            p256: ec(&signature::ECDSA_P256_SHA256_FIXED_SIGNING),
-            ed,
-            stranger: ec(&signature::ECDSA_P256_SHA256_FIXED_SIGNING),
-            random,
-        }
+static KEYS: LazyLock<Signers> = LazyLock::new(|| {
+    let ec = || EcdsaKeyPair::generate(&signature::ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
+    Signers {
+        rsa: RsaKeyPair::generate(KeySize::Rsa2048).unwrap(),
+        p256: ec(),
+        ed: Ed25519KeyPair::generate().unwrap(),
+        stranger: ec(),
+        random: SystemRandom::new(),
     }
+});
 
+impl Signers {
     fn jwks(&self, padded: bool) -> Value {
         let public = self.rsa.public_key();
         let modulus = public.modulus().big_endian_without_leading_zero();
         let exponent = public.exponent().big_endian_without_leading_zero();
-        let point = |key: &EcdsaKeyPair, crv, kid| {
-            let point = key.public_key().as_ref();
-            let half = (point.len() - 1) / 2;
-            let (x, y) = (B64.encode(&point[1..=half]), B64.encode(&point[half + 1..]));
-            json!({"kty": "EC", "crv": crv, "kid": kid, "x": x, "y": y})
-        };
-        let ed = B64.encode(self.ed.public_key().as_ref());
-        let mut keys = json!({"keys": [
-            {"kty": "RSA", "kid": "rsa", "use": "sig", "n": B64.encode([&[0], modulus].concat()), "e": B64.encode(exponent)},
-            point(&self.p256, "P-256", "p256"),
+        let encoding = if padded { URL_SAFE } else { B64 };
+        let point = self.p256.public_key().as_ref();
+        let x = encoding.encode(&point[1..33]);
+        let y = encoding.encode(&point[33..]);
+        let ed = encoding.encode(self.ed.public_key().as_ref());
+        json!({"keys": [
+            {"kty": "RSA", "kid": "rsa", "use": "sig", "n": encoding.encode([&[0], modulus].concat()), "e": encoding.encode(exponent)},
+            {"kty": "EC", "crv": "P-256", "kid": "p256", "x": x, "y": y},
             {"kty": "OKP", "crv": "Ed25519", "kid": "ed", "x": ed},
             {"kty": "EC", "crv": "P-256", "kid": "encrypting", "use": "enc", "x": "AA", "y": "AA"},
-        ]});
-        let members = keys["keys"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .flat_map(|key| key.as_object_mut().unwrap());
-        for (_, value) in
-            members.filter(|(name, _)| padded && ["n", "e", "x", "y"].contains(&name.as_str()))
-        {
-            let text = value.as_str().unwrap();
-            *value = json!(format!("{text}{}", "=".repeat((4 - text.len() % 4) % 4)));
-        }
-        keys
+        ]})
     }
 
     /// A compact JWS of `claims` signed as `header` names; `none` and unknown algorithms sign nothing.

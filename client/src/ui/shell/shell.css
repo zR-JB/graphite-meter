@@ -161,7 +161,7 @@
     }
   }
 
-  /* The stage is the anchor the phase toast keeps to, clear of docked sheets; its layout moves shift it by offsets. */
+  /* The stage is the anchor the phase toast keeps to, clear of docked sheets. */
   .stage {
     position: relative;
     anchor-name: --stage;
@@ -257,7 +257,7 @@
   }
 
   @media (max-width: 520px), (max-height: 520px) and (pointer: coarse) {
-    #console:not(:has(.run-button.running)) {
+    #console:not(:has(.instrument:not(.ready) .run-button.running)) {
       grid-template-rows: var(--topbar-h) minmax(0, 1fr) env(safe-area-inset-bottom, 0px);
       & footer.status {
         display: none;
@@ -332,6 +332,12 @@
     &[data-rest] {
       content-visibility: hidden;
     }
+    &.left[data-rest] {
+      content-visibility: visible;
+      & > * {
+        visibility: hidden;
+      }
+    }
     /* Skipped content advances no transition, so a style read forced at rest applies at once. */
     &[data-rest] *,
     &[data-rest] *::before,
@@ -378,6 +384,9 @@
     inset: var(--topbar-h) var(--space-2) var(--space-2) auto;
     width: min(var(--sheet-w), 100vw - var(--space-6));
     transform: var(--closed);
+    &[data-rest] {
+      visibility: hidden;
+    }
     &:not([data-rest]) {
       transition: transform var(--dur-sheet) var(--ease-out);
     }
@@ -466,6 +475,9 @@
     background: var(--border-strong);
   }
   .panel-body {
+    display: grid;
+    align-content: start;
+    gap: var(--space-5);
     flex: 1 1 auto;
     touch-action: pan-y pinch-zoom;
   }

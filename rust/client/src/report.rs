@@ -6,14 +6,12 @@ use crate::{
         round_trip,
     },
     measure::latency::{Population, Summary, added},
-    model::{
-        Direction, Outcome, ServerFailure, Stage, StageResult, StageStatus, Throughput, selection,
-    },
+    model::{Direction, Outcome, ServerFailure, Stage, StageResult, StageStatus, Throughput},
     net::approval::EXPIRED,
     style::Palette,
     text::{self, Line, Style, wrap},
 };
-use graphite_meter_proto::{catalog::ServerId, reason::FailureReason};
+use graphite_meter_proto::reason::FailureReason;
 use std::time::Duration;
 
 pub const WIDTH: usize = 100;
@@ -29,13 +27,12 @@ pub fn report(view: &View, width: usize, palette: &Palette) -> Vec<Line> {
     let report = Report {
         view,
         run,
-        focus: run.focus.as_ref(),
         width,
         palette,
     };
     let focus = run.focus.as_ref().filter(|_| report.several());
     let heading = focus.map_or("Latency".to_owned(), |focus| {
-        format!("Latency to {}", report.name(focus))
+        format!("Latency to {}", view.name(Some(focus)))
     });
     let mut blocks = vec![vec![report.header()]];
     if let Some((latency, failures, added)) = report.results(&heading) {
@@ -69,7 +66,6 @@ pub fn unreported(view: &View) -> Option<String> {
 struct Report<'a> {
     view: &'a View,
     run: &'a Run,
-    focus: Option<&'a ServerId>,
     width: usize,
     palette: &'a Palette,
 }
@@ -79,27 +75,9 @@ impl Report<'_> {
         self.view.servers.len() > 1
     }
 
-    fn name(&self, id: &ServerId) -> String {
-        let server = self.view.servers.iter().find(|server| server.id == *id);
-        server.map_or_else(|| id.as_str().to_owned(), |server| server.name.clone())
-    }
-
-    fn result(&self, stage: Stage) -> Option<&StageResult> {
-        self.run
-            .results
-            .iter()
-            .rfind(|result| result.stage == stage)
-    }
-
-    fn status(&self, stage: Stage) -> Option<StageStatus> {
-        Some(
-            self.result(stage)?
-                .status(self.focus, &selection(&self.run.results)),
-        )
-    }
-
     fn unmeasured(&self, stage: Stage) -> &'static str {
-        self.status(stage)
+        self.run
+            .status(stage)
             .map_or(format::UNREACHED, |status| match status {
                 StageStatus::Complete => MISSING,
                 status => format::status_label(status),
@@ -107,12 +85,10 @@ impl Report<'_> {
     }
 
     fn population(&self, stage: Stage) -> Option<Population> {
-        let result = self.result(stage)?;
-        let server = result
-            .servers
-            .iter()
-            .find(|server| Some(&server.server) == self.focus);
-        server?.latency
+        self.run
+            .result(stage)?
+            .server(self.run.focus.as_ref()?)?
+            .latency
     }
 
     fn header(&self) -> Line {
@@ -147,6 +123,7 @@ impl Report<'_> {
                     .and(" ", Style::default())
                     .and(label(stage), palette.text);
                 let result = self
+                    .run
                     .result(stage)
                     .map(|result| (result, result.throughput[direction]));
                 let (value, facts) = match result {
@@ -169,8 +146,8 @@ impl Report<'_> {
                         Vec::new(),
                     ),
                 };
-                let partly =
-                    (self.status(stage) == Some(StageStatus::Partial)).then(|| partial.to_owned());
+                let partly = (self.run.status(stage) == Some(StageStatus::Partial))
+                    .then(|| partial.to_owned());
                 rows.push((named, value, [partly.into_iter().collect(), facts].concat()));
             }
         }
@@ -212,7 +189,7 @@ impl Report<'_> {
         let (mut rows, mut failures, mut added_shown, mut measured) =
             (Vec::new(), Vec::new(), false, false);
         for &(stage, _) in &self.run.plan {
-            let result = self.result(stage);
+            let result = self.run.result(stage);
             for &direction in stage.directions() {
                 measured |= result.is_some_and(|result| result.throughput[direction].is_some());
                 failures
@@ -280,7 +257,7 @@ impl Report<'_> {
         if result.stopped {
             return Some(Line::styled(format!("{label} stopped."), self.palette.warn));
         }
-        let focus = self.focus?;
+        let focus = self.run.focus.as_ref()?;
         let first = |failure: &&ServerFailure| {
             failure.server == *focus
                 && failure.failure.reason != FailureReason::InsufficientEvidence
@@ -299,7 +276,7 @@ impl Report<'_> {
             let Some(population) = self.population(stage) else {
                 continue;
             };
-            let (summary, result) = (population.summary, self.result(stage));
+            let (summary, result) = (population.summary, self.run.result(stage));
             let failed = result
                 .and_then(|result| self.latency_failure(result))
                 .is_some();
@@ -418,7 +395,8 @@ impl Report<'_> {
         };
         let combined = |&(stage, direction): &_| {
             rate(
-                self.result(stage)
+                self.run
+                    .result(stage)
                     .and_then(|result| result.throughput[direction]),
             )
         };
@@ -426,10 +404,7 @@ impl Report<'_> {
         let mut rates = vec![[vec![Line::plain("All test servers")], all.collect()].concat()];
         let mut medians = Vec::new();
         for server in self.view.servers.iter() {
-            let own = |stage: Stage| {
-                let servers = &self.result(stage)?.servers;
-                servers.iter().find(|own| own.server == server.id).cloned()
-            };
+            let own = |stage: Stage| self.run.result(stage)?.server(&server.id);
             let mark = if self.view.remains(&server.id) {
                 ""
             } else {
@@ -473,16 +448,16 @@ impl Report<'_> {
             Line::styled("Latency median by test server", palette.heading),
         ]);
         lines.extend(self.grid(&populations, medians));
-        if !run.issues.is_empty() {
+        if run.issues().next().is_some() {
             lines.extend([Line::default(), Line::styled("Issues", palette.heading)]);
         }
-        for (stage, issue) in &run.issues {
+        for (stage, issue) in run.issues() {
             let at = issue
                 .at
                 .saturating_duration_since(run.at.unwrap_or(issue.at));
             let (name, place, at) = (
-                self.name(&issue.server),
-                format::place(*stage, issue.scope),
+                self.view.name(Some(&issue.server)),
+                format::place(stage, issue.scope),
                 format::duration(at),
             );
             let reason = issue.failure.reason.label();
@@ -495,10 +470,7 @@ impl Report<'_> {
 
     fn notice(&self) -> String {
         let selected = self.view.servers.len();
-        let servers = self.view.servers.iter();
-        let remaining = servers
-            .filter(|server| self.view.remains(&server.id))
-            .count();
+        let remaining = self.view.participants().count();
         let outcome = outcome_label(self.run.outcome.unwrap_or(Outcome::Failed));
         match remaining < selected {
             true => format!("{outcome} · {remaining} of {selected} test servers"),

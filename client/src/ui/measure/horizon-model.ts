@@ -1,4 +1,4 @@
-import type { ThroughputSample } from "../../app/series";
+import type { PlotRate } from "../../app/series";
 import type { LatencyBucket } from "../../engine/measure/buckets";
 import type { TransferStage } from "../../engine/run/schedule";
 import { Lane } from "./strip-model";
@@ -6,52 +6,38 @@ import { Lane } from "./strip-model";
 export const COLUMN_MS = 250;
 const BASELINE = 8;
 const COLUMNS = 24 + BASELINE;
-export const RETREAT = 0.94;
-const X = Array.from({ length: COLUMNS }, (_, i) => 320 * RETREAT ** (COLUMNS - i - 1));
+export const STEP = 0.9;
+export const travelFrames = [-2, -1, 0, 1].map((n) => ({ transform: `scaleX(${STEP ** n})` }));
+const inward = Array.from({ length: COLUMNS }, (_, i) => 320 * STEP ** (COLUMNS - i - 1));
+const outward = inward.map((x) => 320 - x);
 
-const point = (x: number, y: number) => `${x.toFixed(1)} ${y.toFixed(1)}`;
+type Segment = [number, number] | [number, number, number, number, number, number];
 
 export class Contour {
-  #first = new Lane();
-  #second = new Lane();
+  #lane = new Lane();
   #values = new Float64Array(COLUMNS);
   #lines = new Float64Array(COLUMNS);
 
   rate(
-    samples: readonly ThroughputSample[],
+    samples: readonly PlotRate[],
     stage: TransferStage,
-    direction: TransferStage,
+    direction: "download" | "upload",
     end: number,
   ) {
     const span = COLUMN_MS * COLUMNS;
     const start = end - span;
-    const first = this.#first;
-    const second = this.#second;
-    first.fill(
-      samples,
-      stage,
-      direction === "upload" ? "up" : "down",
-      start,
-      span + COLUMN_MS,
-      COLUMNS + 1,
-    );
-    if (direction === "bidirectional")
-      second.fill(samples, stage, "up", start, span + COLUMN_MS, COLUMNS + 1);
+    const lane = this.#lane;
+    const upload = direction === "upload";
+    lane.fill(samples, stage, upload ? "up" : "down", start, span + COLUMN_MS, COLUMNS + 1);
     this.#values.fill(NaN);
-    for (let i = 0, j = 0; i < first.n; i++) {
-      const t = first.t[i]!;
+    for (let i = 0; i < lane.n; i++) {
+      const t = lane.t[i]!;
       if (t >= end) break;
-      let value = first.v[i]!;
-      if (direction === "bidirectional") {
-        while (j < second.n && second.t[j]! < t) j++;
-        if (j === second.n || second.t[j] !== t || second.line[j] !== first.line[i]) continue;
-        value += second.v[j]!;
-      }
       const column = Math.floor((t - start) / COLUMN_MS);
-      this.#values[column] = value;
-      this.#lines[column] = first.line[i]!;
+      this.#values[column] = lane.v[i]!;
+      this.#lines[column] = lane.line[i]!;
     }
-    return this.#ridge(end, COLUMN_MS, 24);
+    return this.#ridge(end, COLUMN_MS, 24, upload ? outward : inward);
   }
 
   latency(buckets: readonly LatencyBucket[]) {
@@ -71,10 +57,10 @@ export class Contour {
       newer = bucket;
     }
     if (!newest) return null;
-    return this.#ridge(newest.endT, newest.endT - newest.startT, 12);
+    return this.#ridge(newest.endT, newest.endT - newest.startT, 4, inward, 1);
   }
 
-  #ridge(time: number, interval: number, gain: number) {
+  #ridge(time: number, interval: number, gain: number, travel: readonly number[], floor = 0) {
     const values = this.#values;
     const lines = this.#lines;
     let lo = Infinity;
@@ -92,27 +78,32 @@ export class Contour {
         count++;
       }
       const mean = count ? total / count : value;
-      values[i] = 52 * Math.tanh((gain * (mean - value)) / (mean + value || 1));
+      values[i] = 52 * Math.tanh((gain * (mean - value)) / (mean + value + floor || 1));
     }
-    let path = "";
+    const path: Segment[] = [];
+    let connected = false;
     for (let i = BASELINE; i < COLUMNS; i++) {
-      const x = X[i]!;
+      const x = travel[i]!;
       const y = values[i]!;
       if (!Number.isFinite(y)) continue;
       const prev = values[i - 1]!;
       if (i === BASELINE || !Number.isFinite(prev) || lines[i] !== lines[i - 1]) {
-        path += `M${point(x, y)}`;
+        path.push([x, y]);
         continue;
       }
-      const left = X[i - 1]!;
+      const left = travel[i - 1]!;
       const next = values[i + 1]!;
-      path += `C${point((2 * left + x) / 3, (2 * prev + y) / 3)} `;
-      path += `${point((left + 2 * x) / 3, (prev + 2 * y) / 3)} `;
-      path +=
-        Number.isFinite(next) && lines[i] === lines[i + 1]
-          ? point((left + 4 * x + X[i + 1]!) / 6, (prev + 4 * y + next) / 6)
-          : point(x, y);
+      const joined = Number.isFinite(next) && lines[i] === lines[i + 1];
+      path.push([
+        (2 * left + x) / 3,
+        (2 * prev + y) / 3,
+        (left + 2 * x) / 3,
+        (prev + 2 * y) / 3,
+        joined ? (left + 4 * x + travel[i + 1]!) / 6 : x,
+        joined ? (prev + 4 * y + next) / 6 : y,
+      ]);
+      connected = true;
     }
-    return path.includes("C") ? { path, lo, hi, time, interval } : null;
+    return connected ? { path, lo, hi, time, interval } : null;
   }
 }

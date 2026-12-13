@@ -13,18 +13,16 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 pub const BLOCK_BYTES: usize = 256 << 10;
 /// Tile the block so a typical bulk refill fits in one `sendfile` without a larger page cache.
 #[cfg(target_os = "linux")]
-const SENDFILE_BYTES: usize = 1 << 20;
+const TILES: usize = 4;
+#[cfg(target_os = "linux")]
+pub(crate) const SENDFILE_BYTES: usize = TILES * BLOCK_BYTES;
 
 /// Read-only backing copy of the download block for zero-copy `sendfile` on plain TCP sockets.
 #[cfg(target_os = "linux")]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct Sendfile {
-    /// Retains the shared block allocation so `start..start + block_len` remains live as long as `Sendfile` exists.
-    _backing: Bytes,
-    start: usize,
-    block_len: usize,
-    file_len: usize,
-    file: Arc<OwnedFd>,
+    backing: Bytes,
+    pub file: OwnedFd,
 }
 
 #[cfg(target_os = "linux")]
@@ -34,32 +32,35 @@ impl Sendfile {
         if slice.is_empty() {
             return None;
         }
-        let offset = (slice.as_ptr() as usize).checked_sub(self.start)?;
-        (offset.checked_add(slice.len())? <= self.block_len).then_some((&self.file, offset as u64))
+        let offset = (slice.as_ptr() as usize).checked_sub(self.backing.as_ptr() as usize)?;
+        (offset.checked_add(slice.len())? <= self.backing.len())
+            .then_some((&self.file, offset as u64))
     }
+}
 
-    pub fn fd(&self) -> &OwnedFd {
-        &self.file
-    }
+#[cfg(target_os = "linux")]
+fn tile(fd: OwnedFd, bytes: &[u8]) -> Option<OwnedFd> {
+    use std::{fs::File, io::Write};
 
-    pub fn len(&self) -> usize {
-        self.file_len
+    let mut file = File::from(fd);
+    for _ in 0..TILES {
+        file.write_all(bytes).ok()?;
     }
+    Some(file.into())
 }
 
 /// Prefer an unlinked `O_TMPFILE` on a real filesystem (ext4/xfs/btrfs/overlayfs) so the kernel
 /// backs `sendfile` with large page-cache folios even when `transparent_hugepage/shmem_enabled`
 /// is `never`. Fall back to a sealed `memfd` on read-only containers or tmpfs-only systems.
 #[cfg(target_os = "linux")]
-fn create_tmpfile(bytes: &[u8], repeats: usize) -> Option<(Arc<OwnedFd>, usize)> {
+fn create_tmpfile(bytes: &[u8]) -> Option<OwnedFd> {
     use rustix::fs::{Advice, FsWord, Mode, OFlags, fadvise, open, statfs};
-    use std::{fs::File, io::Write, num::NonZeroU64};
+    use std::num::NonZeroU64;
 
     // Linux `<linux/magic.h>`: `RAMFS_MAGIC` is not re-exported by `libc`.
     const RAMFS_MAGIC: FsWord = 0x8584_58f6u32 as FsWord;
     let tmpfs_magic = nix::libc::TMPFS_MAGIC as FsWord;
 
-    let total_len = bytes.len() * repeats;
     for dir in ["/var/tmp", "/tmp"] {
         let Ok(fs) = statfs(dir) else {
             continue;
@@ -74,43 +75,33 @@ fn create_tmpfile(bytes: &[u8], repeats: usize) -> Option<(Arc<OwnedFd>, usize)>
         ) else {
             continue;
         };
-        let mut file = File::from(fd);
-        if (0..repeats).all(|_| file.write_all(bytes).is_ok()) {
+        if let Some(file) = tile(fd, bytes) {
             // Flush and fault back through page-cache readahead so Linux allocates large folios.
-            let _ = file.sync_data();
-            let len = NonZeroU64::new(total_len as u64);
+            let _ = rustix::fs::fdatasync(&file);
+            let len = NonZeroU64::new(SENDFILE_BYTES as u64);
             let _ = fadvise(&file, 0, len, Advice::DontNeed);
             let _ = fadvise(&file, 0, len, Advice::WillNeed);
-            return Some((Arc::new(OwnedFd::from(file)), total_len));
+            return Some(file);
         }
     }
     None
 }
 
 #[cfg(target_os = "linux")]
-fn create_memfd(bytes: &[u8]) -> Option<(Arc<OwnedFd>, usize)> {
+fn create_memfd(bytes: &[u8]) -> Option<OwnedFd> {
     use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
-    use std::{fs::File, io::Write};
 
-    let repeats = (SENDFILE_BYTES / bytes.len()).max(1);
-    if let Some(backed) = create_tmpfile(bytes, repeats) {
-        return Some(backed);
-    }
     let fd = memfd_create(
         c"gm-download",
         MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
     )
     .ok()?;
-    let mut file = File::from(fd);
-    for _ in 0..repeats {
-        file.write_all(bytes).ok()?;
-    }
-    let fd = OwnedFd::from(file);
+    let fd = tile(fd, bytes)?;
     let _ = fcntl_add_seals(
         &fd,
         SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL,
     );
-    Some((Arc::new(fd), bytes.len() * repeats))
+    Some(fd)
 }
 
 /// The shared payload block is charged to the budget once for the server's lifetime.
@@ -118,7 +109,7 @@ fn create_memfd(bytes: &[u8]) -> Option<(Arc<OwnedFd>, usize)> {
 pub struct Block {
     bytes: Bytes,
     #[cfg(target_os = "linux")]
-    sendfile: OnceLock<Option<Sendfile>>,
+    sendfile: OnceLock<Option<Arc<Sendfile>>>,
     meter: Meter,
     _lease: Lease,
 }
@@ -142,16 +133,14 @@ impl Block {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn sendfile(&self) -> Option<Sendfile> {
+    pub(crate) fn sendfile(&self) -> Option<Arc<Sendfile>> {
         self.sendfile
             .get_or_init(|| {
-                create_memfd(&self.bytes).map(|(file, file_len)| Sendfile {
-                    _backing: self.bytes.clone(),
-                    start: self.bytes.as_ptr() as usize,
-                    block_len: self.bytes.len(),
-                    file_len,
+                let file = create_tmpfile(&self.bytes).or_else(|| create_memfd(&self.bytes))?;
+                Some(Arc::new(Sendfile {
+                    backing: self.bytes.clone(),
                     file,
-                })
+                }))
             })
             .clone()
     }
@@ -281,12 +270,10 @@ mod tests {
         let budget = Budget::new(BLOCK_BYTES);
         let block = Block::new(&budget, Meter::default()).unwrap();
         let sendfile = block.sendfile().expect("sendfile backing");
-        assert_eq!(sendfile.len(), SENDFILE_BYTES);
-        assert_eq!(SENDFILE_BYTES % BLOCK_BYTES, 0);
-
-        let file = std::fs::File::from(sendfile.fd().try_clone().unwrap());
+        let file = std::fs::File::from(sendfile.file.try_clone().unwrap());
+        assert_eq!(file.metadata().unwrap().len(), SENDFILE_BYTES as u64);
         let mut buf = vec![0u8; BLOCK_BYTES];
-        for tile in 0..(SENDFILE_BYTES / BLOCK_BYTES) {
+        for tile in 0..TILES {
             file.read_exact_at(&mut buf, (tile * BLOCK_BYTES) as u64)
                 .unwrap();
             assert_eq!(buf.as_slice(), block.bytes.as_ref());

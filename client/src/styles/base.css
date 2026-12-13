@@ -118,10 +118,7 @@
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
-  :focus-visible {
-    outline: var(--focus-ring);
-    outline-offset: 2px;
-  }
+  :focus-visible,
   label:has(> :is([type="radio"], [type="checkbox"]):focus-visible) {
     outline: var(--focus-ring);
     outline-offset: var(--ring-offset, 2px);
@@ -140,7 +137,7 @@
   .field-unit {
     width: 100%;
     min-width: 0;
-    height: var(--control-h);
+    height: var(--target-h);
     padding: 0 10px;
     border: 1px solid var(--field-edge);
     border-radius: var(--r-chrome);
@@ -149,13 +146,6 @@
     font: var(--role-row);
     font-variant-numeric: tabular-nums;
     transition: var(--transition-control);
-  }
-  @media (pointer: coarse) {
-    select,
-    input:where([type="number"], [type="text"], [type="search"]),
-    .field-unit {
-      height: var(--hit);
-    }
   }
   @supports (appearance: base-select) {
     select,
@@ -209,17 +199,12 @@
       display: flex;
       align-items: center;
       gap: var(--space-2);
-      min-height: var(--control-h);
+      min-height: var(--target-h);
       padding: 0 10px;
       border-radius: var(--r-chrome);
       color: var(--text);
       font: var(--role-row);
       transition: var(--transition-control);
-    }
-    @media (pointer: coarse) {
-      option {
-        min-height: var(--hit);
-      }
     }
     @media (hover: hover) {
       option:hover {

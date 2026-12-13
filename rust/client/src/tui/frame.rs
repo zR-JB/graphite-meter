@@ -5,7 +5,6 @@ use super::{
     console::{CANNOT_START, Unit, icon},
     keys::{self, Action},
     paint::Canvas,
-    paths::Readiness,
     setup::Row,
 };
 use crate::{
@@ -13,23 +12,65 @@ use crate::{
     events::{Check, Running},
     format::{self, MISSING, round_trip},
     model::Stage,
+    style::Palette,
     text::{self, Line, Style, fill},
 };
 use ratatui_core::{buffer::Buffer, layout::Rect};
 use std::time::Instant;
 
-/// A sheet's line, and for an item's its index and what a press on it does.
-type SheetLine = (Line, Option<(usize, Option<Target>)>);
+pub(super) struct Sheet {
+    width: usize,
+    palette: Palette,
+    lines: Vec<SheetLine>,
+}
 
-pub(super) enum Entry {
-    Heading(String),
-    Item {
-        label: Line,
-        value: Line,
-        target: Option<Target>,
-    },
-    Text(Line),
-    Gap,
+enum SheetLine {
+    Heading(Line),
+    Content(Line, Option<Target>),
+}
+
+impl Sheet {
+    pub(super) fn heading(&mut self, text: impl Into<String>) {
+        if !self.lines.is_empty() {
+            self.lines.push(SheetLine::Content(Line::default(), None));
+        }
+        self.lines
+            .push(SheetLine::Heading(Line::styled(text, self.palette.heading)));
+    }
+
+    pub(super) fn text(&mut self, text: &str, style: Style) {
+        self.lines.extend(
+            fill(text, self.width)
+                .into_iter()
+                .map(|line| SheetLine::Content(Line::styled(line, style), None)),
+        );
+    }
+
+    pub(super) fn item(&mut self, label: Line, value: Line, target: Option<Target>) {
+        let room = self.width.saturating_sub(value.width());
+        let label_width = label.width() + 2;
+        let label = match target {
+            None if label_width > room => {
+                self.lines
+                    .push(SheetLine::Content(label.fit(self.width), None));
+                Line::default().pad(room)
+            }
+            Some(Target::Entry(_)) => label.fit(room.saturating_sub(2)).pad(room),
+            _ => label.pad(room.max(label_width)),
+        };
+        self.lines.push(SheetLine::Content(
+            label.with(value).fit(self.width),
+            target,
+        ));
+    }
+
+    fn detail(&mut self, label: &str, value: impl Into<String>) {
+        self.item(
+            Line::styled(label, self.palette.muted),
+            Line::styled(value, self.palette.text),
+            None,
+        );
+    }
 }
 
 impl App {
@@ -76,27 +117,10 @@ impl App {
             canvas.hits.clear();
             canvas.hit(body, Target::Backdrop);
             match &self.overlay {
-                Overlay::Settings { .. } => {
-                    let (entries, focus) = self.settings_entries();
-                    let footer = self.settings_footer();
-                    self.sheet(canvas, body, "Settings", &entries, Some(focus), footer);
-                }
-                Overlay::Details => {
-                    let entries = self.details_entries();
-                    self.sheet(canvas, body, "Details", &entries, None, Vec::new());
-                }
-                Overlay::Help => {
-                    let entries = self.help_entries();
-                    self.sheet(canvas, body, "Keys", &entries, None, Vec::new());
-                }
-                Overlay::Chooser(_) => {
-                    let (entries, focus) = self.chooser_entries();
-                    let title = self.chooser_title();
-                    self.sheet(canvas, body, &title, &entries, Some(focus), Vec::new());
-                }
                 Overlay::SignIn(_) => links = self.sign_in_card(canvas, body),
                 Overlay::Connect(_) => self.connect_card(canvas, body),
                 Overlay::None => {}
+                _ => self.sheet(canvas, body),
             }
         }
         self.bottom_bar(canvas, Rect::new(area.x, area.bottom() - 1, area.width, 1));
@@ -164,15 +188,7 @@ impl App {
                 )
             }
             _ => {
-                let readiness: Vec<_> = self
-                    .view
-                    .servers
-                    .iter()
-                    .map(|server| self.readiness(server))
-                    .collect();
-                let ready = readiness
-                    .iter()
-                    .all(|state| matches!(state, Readiness::Ready));
+                let ready = self.ready_count() == self.view.servers.len();
                 let tone = if ready || self.running() {
                     palette.ok
                 } else {
@@ -280,7 +296,7 @@ impl App {
     }
 
     fn bar_keys(&self) -> Vec<keys::Binding> {
-        if self.editor().is_some() {
+        if self.overlay.editor().is_some() {
             return keys::listed(keys::EDIT, |action| action != Action::Cursor);
         }
         let wanted: &[Action] = match &self.overlay {
@@ -293,7 +309,7 @@ impl App {
                 Action::Details,
                 Action::Help,
             ],
-            Overlay::Settings { .. } => match self.row() {
+            Overlay::Settings | Overlay::Resetting | Overlay::Editing(_) => match self.row() {
                 Row::Address | Row::Servers | Row::Reset => &[Action::Move, Action::Open],
                 Row::Protocol if self.fixed_protocol().is_some() => &[Action::Move],
                 Row::Stage(_) => &[Action::Move, Action::Adjust, Action::Toggle, Action::Open],
@@ -342,16 +358,7 @@ impl App {
         }
     }
 
-    /// A sheet titled `title` at the right of `area`, scrolled to keep the `focus` entry shown.
-    fn sheet(
-        &mut self,
-        canvas: &mut Canvas,
-        area: Rect,
-        title: &str,
-        entries: &[Entry],
-        focus: Option<usize>,
-        footer: Vec<Line>,
-    ) {
+    fn sheet(&mut self, canvas: &mut Canvas, area: Rect) {
         let palette = self.palette;
         let width = if area.width < 96 {
             area.width
@@ -363,17 +370,47 @@ impl App {
         canvas.fill(sheet, palette.surface);
         canvas.hit(sheet, Target::Sheet);
         let inner = width.saturating_sub(4);
+        let mut content = Sheet {
+            width: usize::from(inner),
+            palette,
+            lines: Vec::new(),
+        };
+        let (title, focus, footer) = match &self.overlay {
+            Overlay::Settings | Overlay::Resetting | Overlay::Editing(_) => {
+                self.settings_entries(&mut content);
+                (
+                    "Settings".into(),
+                    Some(Target::Row(self.setup.row)),
+                    Some(self.settings_footer()),
+                )
+            }
+            Overlay::Details => {
+                self.details_entries(&mut content);
+                ("Details".into(), None, None)
+            }
+            Overlay::Help => {
+                self.help_entries(&mut content);
+                ("Keys".into(), None, None)
+            }
+            Overlay::Chooser(chooser) => {
+                self.chooser_entries(chooser, &mut content);
+                let title = format!("Test servers · {} selected", chooser.draft.len());
+                (title, Some(Target::Entry(chooser.row)), None)
+            }
+            _ => return,
+        };
         canvas.line(
             sheet.x + 2,
             sheet.y + 1,
             inner,
             &Line::styled(title, palette.heading),
         );
-        let dismiss = if self.editor().is_some() || matches!(self.overlay, Overlay::Chooser(_)) {
-            keys::CANCEL
-        } else {
-            keys::CLOSE
-        };
+        let dismiss =
+            if self.overlay.editor().is_some() || matches!(self.overlay, Overlay::Chooser(_)) {
+                keys::CANCEL
+            } else {
+                keys::CLOSE
+            };
         let target = Target::Cap(dismiss.action);
         let (key, does) = dismiss.help.unwrap_or_default();
         let close = self.cap(key, does, self.hover == Some(target));
@@ -388,82 +425,44 @@ impl App {
             Rect::new(sheet.right() - close_width - 2, sheet.y + 1, close_width, 1),
             target,
         );
-        let wrap = |text: &Line| {
-            let style = text.0.first().map_or(palette.muted, |span| span.style);
-            fill(&text.text(), usize::from(inner))
+        let lines = content.lines;
+        let footer_lines = footer.map_or_default(|(text, style)| {
+            fill(&text, usize::from(inner))
                 .into_iter()
-                .map(move |part| Line::styled(part, style))
-        };
-        // Every entry as the lines it takes, and where the focused one starts.
-        let mut lines: Vec<SheetLine> = Vec::new();
-        let mut focused_line = None;
-        for (index, entry) in entries.iter().enumerate() {
-            match entry {
-                Entry::Heading(heading) => {
-                    if !lines.is_empty() {
-                        lines.push((Line::default(), None));
-                    }
-                    lines.push((Line::styled(heading, palette.heading), Some((index, None))));
-                }
-                Entry::Item {
-                    label,
-                    value,
-                    target,
-                } => {
-                    if focus == Some(index) {
-                        focused_line = Some(lines.len());
-                    }
-                    let cells = usize::from(inner);
-                    let room = cells.saturating_sub(value.width());
-                    let row = match target {
-                        None if label.width() + 2 > room => {
-                            lines.push((label.clone().fit(cells), None));
-                            Line::default().pad(room)
-                        }
-                        Some(Target::Entry(_)) => {
-                            label.clone().fit(room.saturating_sub(2)).pad(room)
-                        }
-                        _ => label.clone().pad(room.max(label.width() + 2)),
-                    }
-                    .with(value.clone())
-                    .fit(cells);
-                    let target = target.filter(|_| self.editor().is_none());
-                    lines.push((row, Some((index, target))));
-                }
-                Entry::Text(text) => {
-                    lines.extend(wrap(text).map(|part| (part, None)));
-                }
-                Entry::Gap => lines.push((Line::default(), None)),
-            }
-        }
-        let footer_lines: Vec<Line> = footer.iter().flat_map(wrap).collect();
+                .map(|part| Line::styled(part, style))
+                .collect::<Vec<_>>()
+        });
         let top = sheet.y + 3;
         let bottom = sheet
             .bottom()
             .saturating_sub(footer_lines.len() as u16 + u16::from(!footer_lines.is_empty()) + 1);
         let shown = usize::from(bottom.saturating_sub(top));
         self.rows = shown;
-        if let Some(line) = focused_line {
+        if let Some(target) = focus
+            && let Some(line) = lines
+                .iter()
+                .position(|line| matches!(line, SheetLine::Content(_, Some(own)) if *own == target))
+        {
             self.scroll = self.scroll.max((line + 1).saturating_sub(shown)).min(line);
         }
         self.scroll = self.scroll.min(lines.len().saturating_sub(shown));
-        for (offset, (line, item)) in lines.iter().skip(self.scroll).take(shown).enumerate() {
+        for (offset, line) in lines.iter().skip(self.scroll).take(shown).enumerate() {
             let y = top + offset as u16;
-            let row = Rect::new(sheet.x + 1, y, width - 2, 1);
-            if let Some((index, target)) = item {
-                if offset + 1 == shown && matches!(entries[*index], Entry::Heading(_)) {
-                    break;
-                }
-                let lit = focus == Some(*index);
-                let hovered = target.is_some() && self.hover == *target;
-                if lit || hovered {
-                    canvas.fill(row, if lit { palette.selected } else { palette.hover });
-                }
-                if lit {
+            let (line, target) = match line {
+                SheetLine::Heading(_) if offset + 1 == shown => break,
+                SheetLine::Heading(line) => (line, None),
+                SheetLine::Content(line, target) => (line, *target),
+            };
+            if let Some(target) = target {
+                let row = Rect::new(sheet.x + 1, y, width - 2, 1);
+                if focus == Some(target) {
+                    canvas.fill(row, palette.selected);
                     canvas.line(sheet.x + 1, y, 1, &Line::styled("▌", palette.accent));
+                } else if self.overlay.editor().is_none() && self.hover == Some(target) {
+                    canvas.fill(row, palette.hover);
                 }
-                if let Some(target) = target {
-                    canvas.hit(row, *target);
+                if self.overlay.editor().is_none() {
+                    canvas.hit(row, target);
                 }
             }
             canvas.line(sheet.x + 2, y, inner, line);
@@ -534,7 +533,7 @@ impl App {
         message(canvas, 2, lead, palette.muted);
         let field = Rect::new(inner.x, inner.y + 4, inner.width, 1);
         canvas.fill(field, palette.raised);
-        if let Some(editor) = self.editor() {
+        if let Some(editor) = self.overlay.editor() {
             canvas.line(
                 field.x + 1,
                 field.y,
@@ -544,7 +543,9 @@ impl App {
         }
         let host = self.config.url.as_ref().map_or_default(format::authority);
         match (
-            self.editor().and_then(|editor| editor.error.as_deref()),
+            self.overlay
+                .editor()
+                .and_then(|editor| editor.error.as_deref()),
             self.start_failure(),
         ) {
             (Some(error), _) => message(canvas, 6, error, palette.warn),
@@ -665,91 +666,64 @@ impl App {
         links
     }
 
-    fn help_entries(&self) -> Vec<Entry> {
-        let groups: [(&str, &[keys::Binding]); 5] = [
+    fn help_entries(&self, sheet: &mut Sheet) {
+        let groups = [
             ("Console", keys::CONSOLE),
             ("Settings", keys::SETTINGS_SHEET),
             ("Details and keys", keys::DETAILS_SHEET),
             ("Test servers", keys::CHOOSER),
             ("Typing", keys::EDIT),
         ];
-        let mut entries = Vec::new();
         for (title, table) in groups {
-            entries.push(Entry::Heading(title.into()));
+            sheet.heading(title);
             if title == "Console" {
-                entries.push(Entry::Text(Line::styled(
+                sheet.text(
                     "Space and r also start a test or stop it.",
                     self.palette.muted,
-                )));
+                );
             }
-            for binding in table.iter().filter(|binding| binding.help.is_some()) {
-                let (key, does) = binding.help.unwrap_or_default();
+            for (key, does) in table.iter().filter_map(|binding| binding.help) {
                 let label = Line::styled(text::capitalized(does), self.palette.text);
-                entries.push(Entry::Item {
-                    label,
-                    value: Line::styled(key, self.palette.value),
-                    target: None,
-                });
+                sheet.item(label, Line::styled(key, self.palette.value), None);
             }
         }
-        entries.push(Entry::Gap);
-        entries.push(Entry::Text(Line::styled(
-            "Click the run key, a stage's chip or a key below to press it. Hold Shift to select text with the mouse.",
-            self.palette.muted,
-        )));
-        entries
+        sheet.lines.push(SheetLine::Content(Line::default(), None));
+        sheet.text("Click the run key, a stage's chip or a key below to press it. Hold Shift to select text with the mouse.",self.palette.muted);
     }
 
-    /// The servers, paths, results and build, as label and value under their headings.
-    fn details_entries(&self) -> Vec<Entry> {
+    fn details_entries(&self, sheet: &mut Sheet) {
         let palette = &self.palette;
-        let item = |label: &str, value: String| Entry::Item {
-            label: Line::styled(label, palette.muted),
-            value: Line::styled(value, palette.text),
-            target: None,
-        };
-        let mut entries = Vec::new();
-        let address = self
-            .config
-            .url
-            .as_ref()
-            .map_or(MISSING.into(), ToString::to_string);
         for server in self.view.servers.iter() {
-            entries.push(Entry::Heading(match self.several() {
-                true => server.name.clone(),
-                false => "Test server".into(),
-            }));
-            entries.push(item("Name", server.name.clone()));
-            entries.push(item("Address", server.origin.to_string()));
+            sheet.heading(if self.several() {
+                server.name.as_str()
+            } else {
+                "Test server"
+            });
+            sheet.detail("Name", server.name.clone());
+            sheet.detail("Address", server.origin.to_string());
             if !server.location.is_empty() {
-                entries.push(item("Location", server.location.clone()));
+                sheet.detail("Location", server.location.clone());
             }
-            entries.push(item("Status", self.readiness(server).label().into()));
+            sheet.detail("Status", self.readiness(server).label());
             match &server.path {
                 Ok(paths) => {
-                    entries.push(item(
+                    sheet.detail(
                         "Throughput path",
                         format::throughput_path(&paths.throughput),
-                    ));
-                    entries.push(item(
-                        "Streams",
-                        format::streams(&self.config, &paths.throughput),
-                    ));
+                    );
+                    sheet.detail("Streams", format::streams(&self.config, &paths.throughput));
                     let latency = paths
                         .latency
                         .as_ref()
                         .map_or(MISSING.into(), format::latency_path);
-                    entries.push(item("Latency path", latency));
+                    sheet.detail("Latency path", latency);
                     if let Some(rtt) = paths.idle_rtt {
-                        entries.push(item("Path check round trip", round_trip(rtt)));
+                        sheet.detail("Path check round trip", round_trip(rtt));
                     }
-                    entries.push(item(
-                        "IP family",
-                        format!("IPv{}", paths.ip_family.version()),
-                    ));
+                    sheet.detail("IP family", format!("IPv{}", paths.ip_family.version()));
                 }
                 Err(failure) => {
-                    entries.push(Entry::Text(Line::styled(&failure.text, palette.warn)));
+                    sheet.text(&failure.text, palette.warn);
                 }
             }
             if let Some(run) = &self.view.run {
@@ -758,37 +732,44 @@ impl App {
                     .iter()
                     .filter(|result| !result.stage.directions().is_empty());
                 for result in results {
-                    let own = result.servers.iter().find(|own| own.server == server.id);
+                    let own = result.server(&server.id);
                     let rate = own.map_or(0.0, |own| own.throughput.mean());
                     if rate > 0.0 {
                         let label =
                             format!("{} {}", icon(result.stage), format::label(result.stage));
-                        entries.push(item(&label, format::rate(rate)));
+                        sheet.detail(&label, format::rate(rate));
                     }
                 }
             }
         }
         if self.view.servers.is_empty() {
-            entries.push(Entry::Heading("Server".into()));
-            entries.push(item("Server address", address));
-            entries.push(Entry::Text(match &self.view.check {
-                Check::Failed(failure) => Line::styled(&failure.text, palette.warn),
-                _ => Line::styled("Its test servers show here once it answers.", palette.muted),
-            }));
+            sheet.heading("Server");
+            let address = self
+                .config
+                .url
+                .as_ref()
+                .map_or_else(|| MISSING.into(), ToString::to_string);
+            sheet.detail("Server address", address);
+            match &self.view.check {
+                Check::Failed(failure) => sheet.text(&failure.text, palette.warn),
+                _ => sheet.text("Its test servers show here once it answers.", palette.muted),
+            }
         }
-        if let Some(run) = self.view.run.as_ref().filter(|run| !run.issues.is_empty()) {
-            entries.push(Entry::Heading("Issues".into()));
-            for (stage, issue) in &run.issues {
+        if let Some(run) = self
+            .view
+            .run
+            .as_ref()
+            .filter(|run| run.issues().next().is_some())
+        {
+            sheet.heading("Issues");
+            for (stage, issue) in run.issues() {
                 let at = issue
                     .at
                     .saturating_duration_since(run.at.unwrap_or(issue.at));
-                let name = self.name(Some(&issue.server));
-                let place = format::place(*stage, issue.scope);
+                let name = self.view.name(Some(&issue.server));
+                let place = format::place(stage, issue.scope);
                 let label = format!("{place} at {}", format::duration(at));
-                entries.push(item(
-                    &label,
-                    format!("{name}: {}", issue.failure.reason.label()),
-                ));
+                sheet.detail(&label, format!("{name}: {}", issue.failure.reason.label()));
             }
         }
         let latency = Stage::ALL
@@ -796,10 +777,10 @@ impl App {
             .filter_map(|&stage| Some((stage, self.population(stage)?)));
         let latency: Vec<_> = latency.filter(|(_, summary)| summary.replies > 0).collect();
         if !latency.is_empty() {
-            entries.push(Entry::Heading(format!(
+            sheet.heading(format!(
                 "Latency to {}",
-                self.name(self.latency_server())
-            )));
+                self.view.name(self.latency_server())
+            ));
             for (stage, summary) in latency {
                 let median = summary.p50.map_or(MISSING.into(), round_trip);
                 let p95 = summary.p95.map_or(MISSING.into(), round_trip);
@@ -807,7 +788,7 @@ impl App {
                     "Median {median} · P95 {p95} · {} replies",
                     format::count(summary.replies)
                 );
-                entries.push(item(format::compact_population(stage), value));
+                sheet.detail(format::compact_population(stage), value);
             }
         }
         if let Some(run) = &self.view.run {
@@ -818,16 +799,13 @@ impl App {
                 if facts.is_empty() {
                     continue;
                 }
-                entries.push(Entry::Heading(format!(
-                    "{} {}",
-                    icon(stage),
-                    format::label(stage)
-                )));
-                entries.extend(facts.into_iter().map(|(label, value)| item(label, value)));
+                sheet.heading(format!("{} {}", icon(stage), format::label(stage)));
+                for (label, value) in facts {
+                    sheet.detail(label, value);
+                }
             }
         }
-        entries.push(Entry::Heading("Build".into()));
-        entries.push(item("Client", VERSION.into()));
-        entries
+        sheet.heading("Build");
+        sheet.detail("Client", VERSION);
     }
 }

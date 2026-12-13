@@ -1,4 +1,3 @@
-// Who is signed in, and signing out of this session or all; without a session the meter works on.
 import "./account.css";
 import type { App } from "../../app/app";
 import { csrfHeaders, type Account } from "../../engine/net/page";
@@ -9,83 +8,64 @@ import { ConfirmDialog } from "../kit/dialog";
 import { Icon } from "../kit/icon";
 import { tip } from "../kit/tip";
 
-export function AccountControl(props: { app: App }): Node {
+export function AccountControl({ app }: { app: App }): Node {
   const account = signal<Account | null>(null);
   const request = new AbortController();
   let reading = false;
-  const read = () => {
-    if (reading || account.peek() || document.visibilityState === "hidden") return;
+  const read = async () => {
+    if (reading || document.hidden) return;
     reading = true;
-    void props.app.session.account(request.signal).then((value) => {
-      reading = false;
-      if (!request.signal.aborted) account.set(value);
-    });
+    const value = await app.session.account(request.signal);
+    reading = false;
+    if (!value || request.signal.aborted) return;
+    request.abort();
+    account.set(value);
   };
-  read();
-  // A read that failed is tried again when the page shows or the network returns, not left hidden for the tab's life.
-  document.addEventListener("visibilitychange", read, { signal: request.signal });
-  window.addEventListener("online", read, { signal: request.signal });
+  document.addEventListener("visibilitychange", read, request);
+  window.addEventListener("online", read, request);
   onCleanup(() => request.abort());
+  void read();
 
   return (
     <Show when={account}>
       {(session) => {
-        const local = computed(() => session().provider === "local");
-        const label = computed(() => (local() ? "Local operator" : session().name));
-        const provider = computed(() => (local() ? "Operator session" : session().provider));
-        const confirming = signal(false);
-        // A result the sign-out would leave unsaved: asked here, so staying is known and Sign out works again.
-        const unsaved = signal(false);
-        let form!: HTMLFormElement;
-        let everywhere!: HTMLButtonElement;
-        let csrf!: HTMLInputElement;
-        let scope!: HTMLInputElement;
-        let leaving = false;
+        const { provider, name, csrf } = session.peek();
+        const label = provider === "local" ? "Local operator" : name;
+        const identity = provider === "local" ? "Operator session" : provider;
+        const confirming = signal<"everywhere" | "unsaved" | null>(null);
+        const unsaved = () => confirming() === "unsaved";
+        let form: HTMLFormElement;
+        let token: HTMLInputElement;
+        let scope: HTMLInputElement;
+        let everywhere: HTMLButtonElement;
         const leave = () => {
-          csrf.value = csrfHeaders("POST", document.cookie)["X-CSRF-Token"] ?? csrf.value;
-          props.app.dispose();
+          token.value = csrfHeaders("POST", document.cookie)["X-CSRF-Token"] ?? csrf;
+          app.dispose();
           form.submit();
+        };
+        const signOut = async (all: boolean) => {
+          if (app.signingOut.peek()) return;
+          scope.disabled = !all;
+          await app.signOut();
+          if (app.saver.pending.peek() || (app.run.result.peek() && app.saver.unsaved.peek()))
+            confirming.set("unsaved");
+          else leave();
         };
         return [
           <form
             class="account"
             method="post"
             action={AUTH_ROUTES.logout}
-            aria-label={() => `${label()}, ${provider()}`}
-            // The page leaves once the run's result is saved, with the token as it is now; a submit drops its submitter, so the scope rides along.
+            aria-label={`${label}, ${identity}`}
+            ref={(node) => (form = node)}
             onsubmit={(event) => {
               event.preventDefault();
-              if (leaving) return;
-              leaving = true;
-              scope.disabled = event.submitter !== everywhere;
-              void props.app.signOut().then(() => {
-                const { saver, run } = props.app;
-                if (saver.pending.peek() || (saver.failed.peek() && run.result.peek()))
-                  unsaved.set(true);
-                else leave();
-              });
-            }}
-            ref={(node) => {
-              form = node;
+              void signOut(false);
             }}
           >
-            <input
-              type="hidden"
-              name="csrf"
-              value={() => session().csrf}
-              ref={(node) => {
-                csrf = node;
-              }}
-            />
-            <input
-              type="hidden"
-              name="scope"
-              value="all"
-              ref={(node) => {
-                scope = node;
-              }}
-            />
-            <div class="identity" ref={tip(() => `${label()}\n${provider()}`)}>
+            <input type="hidden" name="csrf" value={csrf} ref={(node) => (token = node)} />
+            <input type="hidden" name="scope" value="all" disabled ref={(node) => (scope = node)} />
+            <div class="identity" ref={tip(`${label}\n${identity}`)}>
               <span class="avatar" aria-hidden="true">
                 <Icon name="person" />
               </span>
@@ -93,15 +73,14 @@ export function AccountControl(props: { app: App }): Node {
             </div>
             <button
               class="btn btn-icon key signout everywhere"
-              type="submit"
-              aria-label={() => `Sign out ${label()} everywhere`}
+              type="button"
+              aria-label={`Sign out ${label} everywhere`}
               ref={(node) => {
                 everywhere = node;
-                tip(() => "End all sessions for this account")(node);
+                tip("End all sessions for this account")(node);
               }}
-              onclick={(event) => {
-                event.preventDefault();
-                confirming.set(true);
+              onclick={() => {
+                if (!app.signingOut.peek()) confirming.set("everywhere");
               }}
             >
               <Icon name="power" />
@@ -109,43 +88,33 @@ export function AccountControl(props: { app: App }): Node {
             <button
               class="btn btn-icon key signout"
               type="submit"
-              aria-label={() => `Sign out ${label()}`}
-              ref={tip(() => "Sign out")}
+              aria-label={`Sign out ${label}`}
+              ref={tip("Sign out")}
             >
               <Icon name="exit" />
             </button>
           </form>,
           <ConfirmDialog
-            open={confirming}
-            id="sign-out-everywhere"
-            invoker={() => everywhere}
-            title="Sign out everywhere?"
+            open={computed(() => !!confirming())}
+            id="sign-out"
+            invoker={() => (unsaved() ? null : everywhere)}
+            title={() => (unsaved() ? "Sign out without saving?" : "Sign out everywhere?")}
             description={() =>
-              `End every session of ${label()} on all devices, including this one.`
+              unsaved()
+                ? "Signing out now discards results that haven’t been saved in History."
+                : `End every session of ${label} on all devices, including this one.`
             }
             cancel="Stay signed in"
-            confirm="Sign out everywhere"
-            onCancel={() => confirming.set(false)}
-            onConfirm={() => {
-              confirming.set(false);
-              form.requestSubmit(everywhere);
-            }}
-          />,
-          <ConfirmDialog
-            open={unsaved}
-            id="sign-out-unsaved"
-            title="Sign out without saving?"
-            description="The result shown is not saved in History yet; signing out leaves it."
-            cancel="Stay signed in"
-            confirm="Sign out"
+            confirm={() => (unsaved() ? "Sign out" : "Sign out everywhere")}
             onCancel={() => {
-              unsaved.set(false);
-              leaving = false;
-              props.app.stay();
+              if (unsaved()) app.stay();
+              confirming.set(null);
             }}
             onConfirm={() => {
-              unsaved.set(false);
-              leave();
+              const leaveNow = unsaved();
+              confirming.set(null);
+              if (leaveNow) leave();
+              else void signOut(true);
             }}
           />,
         ];

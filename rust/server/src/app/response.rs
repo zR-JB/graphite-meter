@@ -49,6 +49,20 @@ pub fn json(document: impl Into<Bytes>) -> Response<Body> {
     response
 }
 
+pub fn download(body: Body, length: Option<u64>) -> Response<Body> {
+    let mut response = Response::new(body);
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(bytes) = length {
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(bytes));
+    }
+    response
+}
+
 pub fn json_of(document: &impl Serialize) -> Response<Body> {
     json(serde_json::to_vec(document).expect("documents serialize"))
 }

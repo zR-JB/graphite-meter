@@ -1,5 +1,6 @@
 // An overflow menu on a native auto popover; arrows rove focus, Tab or Escape return to the trigger.
-import { signal, type Read } from "../../lib/signal";
+import type { Read } from "../../lib/signal";
+import { canFocus } from "./focus";
 import { Icon, type IconName } from "./icon";
 import { roveTo } from "./rove";
 import { tip } from "./tip";
@@ -22,7 +23,6 @@ let ids = 0;
 
 export function MoreMenu(props: { label: string; items: MenuItem[]; danger?: boolean }): Node {
   const id = `menu-${++ids}`;
-  const open = signal(false);
   let last = false;
   const trigger = (
     <button
@@ -30,11 +30,11 @@ export function MoreMenu(props: { label: string; items: MenuItem[]; danger?: boo
       type="button"
       aria-label={props.label}
       aria-haspopup="menu"
-      aria-expanded={() => String(open())}
+      aria-expanded="false"
       aria-controls={id}
       popovertarget={id}
       style={`anchor-name: --${id}`}
-      ref={tip(() => props.label)}
+      ref={tip(props.label)}
       onkeydown={(event) => {
         if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
         event.preventDefault();
@@ -46,14 +46,7 @@ export function MoreMenu(props: { label: string; items: MenuItem[]; danger?: boo
       <Icon name="more" />
     </button>
   ) as HTMLButtonElement;
-  const items = () =>
-    [...menu.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]:not(:disabled)')].filter(
-      (item) => item.checkVisibility(),
-    );
-  const focus = (list: HTMLButtonElement[], index: number) => {
-    for (const [position, item] of list.entries()) item.tabIndex = position === index ? 0 : -1;
-    list[index]?.focus({ preventScroll: true });
-  };
+  const items = () => [...menu.querySelectorAll<HTMLButtonElement>("button")].filter(canFocus);
   const menu = (
     <div
       id={id}
@@ -64,11 +57,11 @@ export function MoreMenu(props: { label: string; items: MenuItem[]; danger?: boo
       aria-label={props.label}
       style={`position-anchor: --${id}`}
       ontoggle={(event) => {
-        open.set(event.newState === "open");
-        if (event.newState === "open") {
-          const list = items();
-          focus(list, last ? list.length - 1 : 0);
-        }
+        trigger.ariaExpanded = String(event.newState === "open");
+        if (event.newState === "open" && !menu.contains(document.activeElement))
+          items()
+            .at(last ? -1 : 0)
+            ?.focus();
         last = false;
       }}
       onkeydown={(event) => {
@@ -86,28 +79,28 @@ export function MoreMenu(props: { label: string; items: MenuItem[]; danger?: boo
         if (to < 0 || !list.length) return;
         event.preventDefault();
         event.stopPropagation();
-        focus(list, to);
+        list[to]!.focus();
       }}
     >
-      {props.items.map((item) => (
+      {props.items.map(({ title, icon, checked, hidden, detail, name, run }) => (
         <button
           type="button"
-          role={item.checked ? "menuitemcheckbox" : "menuitem"}
+          role={checked ? "menuitemcheckbox" : "menuitem"}
           tabindex="-1"
-          data-more={item.name}
-          hidden={item.hidden}
-          aria-checked={item.checked && (() => String(item.checked!()))}
+          data-more={name}
+          hidden={hidden}
+          aria-checked={checked && (() => String(checked()))}
           onclick={() => {
             menu.hidePopover();
-            item.run(trigger);
+            run(trigger);
           }}
         >
           <span>
-            {() => <Icon name={typeof item.icon === "string" ? item.icon : item.icon()} />}
+            {typeof icon === "string" ? <Icon name={icon} /> : () => <Icon name={icon()} />}
           </span>
           <span>
-            <strong>{item.title}</strong>
-            {item.detail && <small>{item.detail}</small>}
+            <strong>{title}</strong>
+            {detail && <small>{detail}</small>}
           </span>
         </button>
       ))}

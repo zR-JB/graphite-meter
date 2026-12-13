@@ -1,5 +1,4 @@
 // Lane payloads: downloads are counted, never touched; uploads send one incompressible block over and over.
-import type { Edges } from "../../protocol/messages";
 
 const READ_BYTES = 1024 * 1024;
 /** A server's lanes report together about this often: 40/s is well within Run's 60 ms tick and cuts Firefox IPC churn. */
@@ -45,8 +44,7 @@ export async function countBytes(
   }
 }
 
-/** A download's counted bytes, reported in batches by epoch with the totals at each edge passed since; recent running
- *  totals let a flush look a moment back. */
+// Keep recent totals so a cutoff can look back past delayed worker commands.
 export class ByteReports {
   #bytes = 0;
   /** The window's opening, the next edge whose total is not taken yet, and the totals taken since the last report. */
@@ -54,7 +52,6 @@ export class ByteReports {
   #edge = 1;
   #edges: number[] = [];
   #since = performance.now();
-  #epoch = 0;
   #reportMs = REPORT_MS;
   #total = 0;
   readonly #times = new Float64Array(TOTALS);
@@ -63,7 +60,9 @@ export class ByteReports {
   #taken = 0;
   #last = Number.NEGATIVE_INFINITY;
 
-  constructor(readonly report: (bytes: number, epoch: number, edges: Edges | null) => void) {}
+  constructor(
+    readonly report: (bytes: number, measured: boolean, edges: number[] | null) => void,
+  ) {}
 
   /** One of `reporters` that share their server's report rate. */
   share(reporters: number): void {
@@ -82,31 +81,28 @@ export class ByteReports {
 
   flush(now = performance.now()): void {
     this.#pass(now);
-    const edges = this.#edges.length
-      ? { first: this.#edge - this.#edges.length, totals: this.#edges }
-      : null;
-    if (this.#bytes || edges) this.report(this.#bytes, this.#epoch, edges);
-    this.#edges = [];
+    if (this.#bytes || this.#edges.length) {
+      this.report(this.#bytes, this.#opened !== Infinity, this.#edges.length ? this.#edges : null);
+      if (this.#edges.length) this.#edges = [];
+    }
     this.#bytes = 0;
     this.#since = now;
     this.#keep(now, true);
   }
 
-  /** A new epoch counts from `at`, though asked later; a lane reopening in its epoch keeps the epoch's total. */
-  measure(epoch: number, at = performance.now()): void {
-    this.#bytes = 0;
-    if (epoch === this.#epoch) return;
-    this.#opened = Number.POSITIVE_INFINITY;
-    this.#edges = [];
-    this.#epoch = epoch;
+  measure(at: number): void {
+    this.#opened = at;
     const before = this.totalAt(at).total;
     for (let slot = 0; slot < Math.min(this.#taken, TOTALS); slot++)
       this.#totals[slot] = this.#totals[slot]! - before;
     this.#total -= before;
     this.#bytes = this.#total;
+    // The opening message can arrive after the first edge.
+    while (at + this.#edge * EDGE_MS < this.#last)
+      this.#edges.push(this.totalAt(at + this.#edge++ * EDGE_MS).total);
   }
 
-  /** The epoch's total as counted by `at`; past what is kept, the earliest reading kept and its time. */
+  /** The window's total as counted by `at`; past what is kept, the earliest reading kept and its time. */
   totalAt(at: number): { total: number; at: number } {
     if (at >= this.#last) return { total: this.#total, at };
     const kept = Math.min(this.#taken, TOTALS);
@@ -127,15 +123,6 @@ export class ByteReports {
       total: counted.total,
       at: performance.timeOrigin + counted.at,
     };
-  }
-
-  /** Takes the epoch's totals at each EDGE_MS from the window's opening at `at`; a lane that opens later counted nothing
-   *  by the edges before it. */
-  edgesFrom(at: number): void {
-    if (this.#opened === at) return;
-    this.#opened = at;
-    this.#edge = 1;
-    this.#edges = [];
   }
 
   /** Takes the total at each edge `now` passed: what was read by then, as a cutoff counts, since every read so far came

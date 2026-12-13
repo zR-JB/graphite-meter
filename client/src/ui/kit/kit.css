@@ -34,6 +34,14 @@
     margin-top: var(--space-4);
   }
 
+  .confirm-actions:has(> :nth-child(3)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    & > :last-child {
+      grid-column: 1 / -1;
+    }
+  }
+
   .more-control.danger .more-menu {
     & button {
       color: var(--err);
@@ -56,18 +64,9 @@
 
   /* A plate row holds the hidden checkbox; the key's position shows the switch state. */
   .switch {
-    position: relative;
-    display: flex;
     flex-direction: row-reverse;
-    flex-wrap: nowrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
     user-select: none;
-    @media (pointer: coarse) {
-      min-height: var(--hit);
-    }
-    &.disabled {
+    &:has(> :disabled) {
       cursor: not-allowed;
     }
   }
@@ -82,23 +81,23 @@
     transition: var(--transition-control);
   }
   /* A solid sliding key reads by position even without a color change. */
-  .switch-knob {
+  .switch-track::before {
+    content: "";
     position: absolute;
     top: 50%;
     left: calc(50% - 16px);
     width: 16px;
     height: 16px;
     border-radius: var(--r-well);
-    background: var(--brand);
+    background: var(--text-soft);
     translate: 0 -50%;
     transition:
       translate var(--dur-graph) var(--ease-spring),
       background-color var(--dur-hover) var(--ease-out);
   }
-  .switch input:checked + .switch-track {
-    & .switch-knob {
-      translate: 16px -50%;
-    }
+  .switch input:checked + .switch-track::before {
+    background: var(--brand);
+    translate: 16px -50%;
   }
   .switch-label {
     flex: 0 1 auto;
@@ -106,7 +105,8 @@
   }
   /* System ink keeps the key's position visible in forced colors. */
   @media (forced-colors: active) {
-    .switch-knob {
+    .switch-track::before,
+    .switch input:checked + .switch-track::before {
       forced-color-adjust: none;
       background: CanvasText;
     }
@@ -128,8 +128,20 @@
     }
   }
   .server-scope {
+    min-width: 0;
     max-width: 100%;
+    white-space: nowrap;
     text-overflow: ellipsis;
+    & selectedcontent {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    & option {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
 
     /* Sized to the shown choice, so the chevron stays by it however long another server's name is. */
     &.quiet {

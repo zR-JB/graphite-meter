@@ -173,6 +173,10 @@ pub enum StageStatus {
 }
 
 impl StageResult {
+    pub fn server(&self, id: &ServerId) -> Option<&ServerResult> {
+        self.servers.iter().find(|own| own.server == *id)
+    }
+
     /// Whether a failure of `scope` is this stage's own; loaded latency lost leaves a transfer stage whole.
     pub fn owns(&self, scope: Scope) -> bool {
         match scope {
@@ -182,21 +186,22 @@ impl StageResult {
         }
     }
 
-    pub fn absent<'a>(&self, selected: &'a [ServerId]) -> impl Iterator<Item = &'a ServerId> {
-        selected
-            .iter()
-            .filter(|id| !self.servers.iter().any(|server| server.server == **id))
+    pub fn absent<'a>(
+        &self,
+        selected: impl IntoIterator<Item = &'a ServerId>,
+    ) -> impl Iterator<Item = &'a ServerId> {
+        selected.into_iter().filter(|id| self.server(id).is_none())
     }
 
-    pub fn status(&self, focus: Option<&ServerId>, selected: &[ServerId]) -> StageStatus {
+    pub fn status<'a>(
+        &self,
+        focus: Option<&ServerId>,
+        selected: impl IntoIterator<Item = &'a ServerId>,
+    ) -> StageStatus {
         let missing = |direction: &Direction| {
             self.throughput[*direction].is_none_or(|throughput| throughput.rate.is_none())
         };
-        let focused = self
-            .servers
-            .iter()
-            .find(|server| Some(&server.server) == focus);
-        let median = focused.and_then(|server| server.latency?.median());
+        let median = focus.and_then(|id| self.server(id)?.latency?.median());
         match () {
             _ if self.stopped => StageStatus::Stopped,
             _ if self.stage.directions().iter().any(missing) => StageStatus::Failed,
@@ -210,21 +215,14 @@ impl StageResult {
     }
 }
 
-pub fn selection(results: &[StageResult]) -> Vec<ServerId> {
-    let Some(first) = results.first() else {
-        return Vec::new();
-    };
-    let mut selected: Vec<_> = first.servers.iter().map(|own| own.server.clone()).collect();
-    let dropped = first
-        .failures
-        .iter()
-        .filter(|failure| failure.scope == Scope::Server);
-    for failure in dropped {
-        if !selected.contains(&failure.server) {
-            selected.push(failure.server.clone());
-        }
-    }
-    selected
+pub fn selection(results: &[StageResult]) -> impl Iterator<Item = &ServerId> + Clone {
+    results.first().into_iter().flat_map(|first| {
+        let began = first.servers.iter().map(|own| &own.server);
+        let unprepared = first.failures.iter().filter(|failure| {
+            failure.scope == Scope::Server && first.server(&failure.server).is_none()
+        });
+        began.chain(unprepared.map(|failure| &failure.server))
+    })
 }
 
 /// The run's latency server: the first selected one while it stays, else the first survivor with a latency median.
@@ -238,16 +236,9 @@ pub fn focus(results: &[StageResult]) -> Option<ServerId> {
         .iter()
         .find(|result| result.stage == Stage::Latency)?;
     let measured = |survivor: &&ServerResult| {
-        let mut servers = idle
-            .servers
-            .iter()
-            .filter(|server| server.server == survivor.server);
-        servers.any(|server| {
-            server
-                .latency
-                .and_then(|latency| latency.median())
-                .is_some()
-        })
+        idle.server(&survivor.server)
+            .and_then(|own| own.latency?.median())
+            .is_some()
     };
     survivors.find(measured).map(|server| server.server.clone())
 }
@@ -270,7 +261,7 @@ impl Outcome {
         let (focus, selected) = (focus(results), selection(results));
         let statuses: Vec<_> = results
             .iter()
-            .map(|result| result.status(focus.as_ref(), &selected))
+            .map(|result| result.status(focus.as_ref(), selected.clone()))
             .collect();
         let ran = |stage: &Stage| results.iter().any(|result| result.stage == *stage);
         let planned = plan.iter().all(ran);

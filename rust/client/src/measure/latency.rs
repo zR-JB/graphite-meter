@@ -97,49 +97,41 @@ impl Latency {
     }
 
     pub fn summary(&self) -> Summary {
+        let mut bins = self.rtts.iter();
+        let Some((&min, &first)) = bins.next() else {
+            return self.counts;
+        };
+        // Ascending ranks share a single walk over the histogram.
+        let (mut value, mut seen) = (min, first);
+        let mut rank = |wanted| {
+            while seen < wanted
+                && let Some((&rtt, &count)) = bins.next()
+            {
+                value = rtt;
+                seen += count;
+            }
+            value
+        };
         let (replies, pairs) = (self.counts.replies, self.counts.jitter_pairs);
-        let percentile = |share: usize| (share * replies).div_ceil(100).max(1);
-        // An even count takes its two middle replies, an odd one its single middle reply twice.
-        let middle = (replies.div_ceil(2), replies / 2 + 1);
-        let ranks = [
-            1,
-            percentile(10),
-            middle.0,
-            middle.1,
-            percentile(90),
-            percentile(95),
-            replies,
-        ];
-        let ranked = (replies > 0).then(|| self.ranked(ranks));
+        let percentile = |share: usize| (share * replies).div_ceil(100);
+        let p10 = rank(percentile(10));
+        let lower = rank(replies.div_ceil(2));
+        let upper = rank(replies / 2 + 1);
+        let p90 = rank(percentile(90));
+        let p95 = rank(percentile(95));
+        let max = rank(replies);
         Summary {
-            p50: ranked.map(|[_, _, lower, upper, ..]| lower + (upper - lower) / 2),
-            p95: ranked.map(|[.., p95, _]| p95),
+            p50: Some(lower + (upper - lower) / 2),
+            p95: Some(p95),
             jitter: (pairs > 0).then(|| mean(self.variation, pairs)),
             timing: (self.timed > 0).then(|| Timing {
                 pairs: self.timed,
                 rtt: mean(self.timed_rtt, self.timed),
                 handling: mean(self.handling, self.timed),
             }),
-            spread: ranked.map(|[min, p10, _, _, p90, _, max]| Spread { min, p10, p90, max }),
+            spread: Some(Spread { min, p10, p90, max }),
             ..self.counts
         }
-    }
-
-    /// Finds the replies at the ascending 1-based `ranks` of round-trip order in one walk over the histogram.
-    fn ranked<const N: usize>(&self, ranks: [usize; N]) -> [Duration; N] {
-        debug_assert!(ranks.is_sorted(), "{ranks:?}");
-        let (mut found, mut next, mut seen) = ([Duration::ZERO; N], 0, 0);
-        for (&rtt, &count) in &self.rtts {
-            seen += count;
-            while next < N && ranks[next] <= seen {
-                found[next] = rtt;
-                next += 1;
-            }
-            if next == N {
-                break;
-            }
-        }
-        found
     }
 }
 
@@ -227,27 +219,14 @@ mod tests {
             }
             rtts.sort();
             let n = rtts.len();
-            let rank = |rank: usize| rtts[rank - 1];
-            let percentile = |share: usize| rank((share * n).div_ceil(100).max(1));
-            let lower = rank(n.div_ceil(2));
-            let p50 = if n % 2 == 0 {
-                lower + (rank(n / 2 + 1) - lower) / 2
-            } else {
-                lower
-            };
-            let spread = Spread {
-                min: rtts[0],
-                p10: percentile(10),
-                p90: percentile(90),
-                max: rtts[n - 1],
-            };
+            let percentile = |share: usize| rtts[(share * n).div_ceil(100) - 1];
+            let median = (rtts[(n - 1) / 2] + rtts[n / 2]) / 2;
             let summary = latency.summary();
-            assert_eq!(
-                (summary.p50, summary.p95),
-                (Some(p50), Some(percentile(95))),
-                "{count} replies"
-            );
-            assert_eq!(summary.spread, Some(spread), "{count} replies");
+            let spread = summary.spread.unwrap();
+            assert_eq!(summary.p50, Some(median));
+            assert_eq!(summary.p95, Some(percentile(95)));
+            assert_eq!((spread.min, spread.max), (rtts[0], rtts[n - 1]));
+            assert_eq!((spread.p10, spread.p90), (percentile(10), percentile(90)));
         }
     }
 
@@ -259,14 +238,15 @@ mod tests {
             handling: Duration::ZERO,
         });
         latency.record(ProbeOutcome::Timeout);
-        let population = |complete, latency: &Latency| Population {
+        let mut population = Population {
             summary: latency.summary(),
-            complete,
+            complete: true,
         };
-        assert_eq!(population(true, &latency).median(), Some(ms(10)));
-        assert_eq!(population(false, &latency).median(), None);
+        assert_eq!(population.median(), Some(ms(10)));
+        population.complete = false;
+        assert_eq!(population.median(), None);
         latency.record(ProbeOutcome::Timeout);
-        assert_eq!(population(false, &latency).median(), Some(ms(10)));
-        assert_eq!(population(true, &Latency::default()).median(), None);
+        population.summary = latency.summary();
+        assert_eq!(population.median(), Some(ms(10)));
     }
 }

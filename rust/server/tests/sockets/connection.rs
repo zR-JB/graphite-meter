@@ -269,9 +269,16 @@ async fn a_keep_alive_connection_returns_to_plain_bulk_serving_after_control_req
     let server = start(&[]).await;
     let id = server.upload_id().await;
     let mut client = server.connect().await;
-    // Non-bulk request served by hyper first, then fixed-length download, fast upload (>= 64 KiB), and control again.
     assert_eq!(client.request("GET /probe", "").await.status, 200);
-    let dl = client.request("GET /download?bytes=131072", "").await;
+    assert_eq!(client.request("HEAD /probe", "").await.status, 200);
+    client
+        .send("HEAD /probe HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await;
+    client
+        .send("GET /download?bytes=131072 HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await;
+    assert_eq!(client.head().await.unwrap().status, 200);
+    let dl = client.answer().await.unwrap();
     assert_eq!((dl.status, dl.body.len()), (200, 131_072));
     let payload = "a".repeat(131_072);
     let ul = client
@@ -279,4 +286,47 @@ async fn a_keep_alive_connection_returns_to_plain_bulk_serving_after_control_req
         .await;
     assert_eq!(ul.status, 200);
     assert_eq!(client.request("GET /probe", "").await.status, 200);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn malformed_fast_heads_fall_back_to_hyper() {
+    let server = start(&[]).await;
+    for field in ["Content-Length : 131072", "Content-Length: +131072"] {
+        let mut client = server.connect().await;
+        client
+            .send(&format!(
+                "POST /upload HTTP/1.1\r\nHost: test\r\n{field}\r\n\r\n"
+            ))
+            .await;
+        assert_eq!(client.head().await.unwrap().status, 400, "{field}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_refusal_reaches_a_client_still_uploading() {
+    let server = start(&[
+        ("GM_MAX_ACTIVE_MEASUREMENTS_PER_CLIENT", "1"),
+        ("GM_MAX_SESSIONS_PER_CLIENT", "1"),
+    ])
+    .await;
+    let mut client = server.connect().await;
+    let lease = client
+        .request("POST /lease", r#"{"measurements":1,"sessions":0}"#)
+        .await;
+    assert_eq!(lease.status, 200);
+    let payload = "a".repeat(64 << 10);
+    client
+        .send(&format!(
+            "POST /upload HTTP/1.1\r\nHost: test\r\nContent-Length: 131072\r\n\r\n{payload}"
+        ))
+        .await;
+    let reply = client.answer().await.unwrap();
+    assert_eq!(reply.status, 429);
+    assert_eq!(reply.header("retry-after"), Some("1"));
+    assert_eq!(reply.header("connection"), Some("close"));
+    assert!(reply.header("date").is_some());
+    let eof = tokio::time::timeout(Duration::from_secs(2), client.stream.read(&mut [0])).await;
+    assert_eq!(eof.unwrap().unwrap(), 0);
 }

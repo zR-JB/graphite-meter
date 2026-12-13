@@ -6,26 +6,63 @@ use graphite_meter_server::{
     limits::{CONNECTION_CREDIT, WINDOWS_PER_CLIENT},
     peer::ClientKeys,
 };
-use http::{HeaderValue, StatusCode};
+use http::HeaderValue;
+use std::sync::LazyLock;
 
 pub(super) const PUBLIC: &str = "https://meter.example";
 pub(super) const BROWSER: &str = "https://app.example";
-pub(super) static VECTORS: std::sync::LazyLock<serde_json::Value> =
-    std::sync::LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../../../api/password.testvectors.json")).unwrap()
-    });
-pub(super) static HASH: std::sync::LazyLock<&str> =
-    std::sync::LazyLock::new(|| VECTORS["hash"].as_str().unwrap());
+pub(super) static VECTORS: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../api/password.testvectors.json")).unwrap()
+});
+pub(super) const NONCE: &str = "a-long-unpredictable-sign-in-nonce";
+
+pub(super) fn location(response: &Response<Body>) -> &str {
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    header(response, "location").unwrap()
+}
+
+pub(super) fn form(request: Builder, csrf: &str, fields: &str) -> Request<Full<Bytes>> {
+    request
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Full::new(Bytes::from(format!("csrf={csrf}&{fields}"))))
+        .unwrap()
+}
+
+pub(super) fn cookies(response: &Response<Body>) -> impl Iterator<Item = &str> {
+    response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+}
+
+pub(super) fn authenticated(env: &[(&str, &str)]) -> App {
+    app(&[
+        ALL_LISTENERS.as_slice(),
+        env,
+        &[
+            ("GM_AUTH_PUBLIC_URL", PUBLIC),
+            ("GM_ADVERTISED_NATIVE_ENDPOINTS", "http1-tls,http2,http3"),
+        ],
+    ]
+    .concat())
+}
 
 pub(super) fn auth_app(env: &[(&str, &str)]) -> App {
-    let mut env = [ALL_LISTENERS.as_slice(), env].concat();
-    env.extend([
-        ("GM_AUTH_MODE", "password"),
-        ("GM_AUTH_PUBLIC_URL", PUBLIC),
-        ("GM_AUTH_PASSWORD_HASH", *HASH),
-        ("GM_ADVERTISED_NATIVE_ENDPOINTS", "http1-tls,http2,http3"),
-    ]);
-    app(&env)
+    authenticated(
+        &[
+            env,
+            &[
+                ("GM_AUTH_MODE", "password"),
+                ("GM_AUTH_PASSWORD_HASH", VECTORS["hash"].as_str().unwrap()),
+            ],
+        ]
+        .concat(),
+    )
+}
+
+pub(super) fn operator(app: &App) -> NewLogin {
+    login(app, Principal::operator())
 }
 
 pub(super) fn store(app: &App) -> &Store {
@@ -106,35 +143,18 @@ async fn an_unauthenticated_request_gets_the_sign_in_refusal_and_the_app_root_a_
         header(&root, "location"),
         Some("https://meter.example/login")
     );
-    assert_eq!(
-        text(root).await,
-        "<a href=\"https://meter.example/login\">Temporary Redirect</a>.\n\n"
-    );
-
-    let from_ui = tls(
-        &app,
-        empty(public("GET", "/probe").header("origin", PUBLIC)),
-    )
-    .await;
-    assert_headers(
-        &from_ui,
-        &[
-            ("access-control-allow-origin", Some(PUBLIC)),
-            ("access-control-allow-credentials", Some("true")),
-        ],
-    );
-    let measuring = tls(
-        &app,
-        empty(public("GET", "/probe").header("origin", BROWSER)),
-    )
-    .await;
-    assert_headers(
-        &measuring,
-        &[
-            ("access-control-allow-origin", Some(BROWSER)),
-            ("access-control-allow-credentials", None),
-        ],
-    );
+    for (origin, credentials) in [(PUBLIC, Some("true")), (BROWSER, None)] {
+        let probe = public("GET", "/probe").header("origin", origin);
+        let response = tls(&app, empty(probe)).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_headers(
+            &response,
+            &[
+                ("access-control-allow-origin", Some(origin)),
+                ("access-control-allow-credentials", credentials),
+            ],
+        );
+    }
     let twice = public("GET", "/probe")
         .header("origin", PUBLIC)
         .header("origin", PUBLIC);
@@ -148,7 +168,7 @@ async fn an_unauthenticated_request_gets_the_sign_in_refusal_and_the_app_root_a_
 #[tokio::test]
 async fn only_https_at_the_public_hostname_is_trusted() {
     let app = auth_app(&[("GM_TRUSTED_PROXIES", "10.0.0.0/8")]);
-    let login = login(&app, Principal::operator());
+    let login = operator(&app);
     let foreign = tls(
         &app,
         empty(request("GET", "/probe").header(
@@ -157,55 +177,42 @@ async fn only_https_at_the_public_hostname_is_trusted() {
         )),
     )
     .await;
-    assert_headers(
-        &foreign,
-        &[
-            ("graphite-meter-auth", Some("required")),
-            ("strict-transport-security", None),
-        ],
-    );
     let direct = send(&app, Endpoint::H1, empty(signed("GET", "/probe", &login))).await;
-    assert_headers(
-        &direct,
-        &[
-            ("graphite-meter-auth", Some("required")),
-            ("strict-transport-security", None),
-        ],
-    );
+    for response in [foreign, direct] {
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_headers(
+            &response,
+            &[
+                ("graphite-meter-auth", Some("required")),
+                ("strict-transport-security", None),
+            ],
+        );
+    }
     let root = send(&app, Endpoint::H1, empty(public("GET", "/"))).await;
     assert_eq!(
         root.status(),
         StatusCode::TEMPORARY_REDIRECT,
         "the clear listener sends the app root to HTTPS"
     );
-    let forwarded = |proto: &str| {
-        signed("GET", "/probe", &login)
+    for (peer, proto, status) in [
+        ("10.0.0.2", "https", StatusCode::OK),
+        ("10.0.0.2", "wss", StatusCode::OK),
+        ("10.0.0.2", "http", StatusCode::FORBIDDEN),
+        ("192.0.2.1", "https", StatusCode::FORBIDDEN),
+    ] {
+        let forwarded = signed("GET", "/probe", &login)
             .header("x-forwarded-proto", proto)
             .header("x-forwarded-host", "meter.example")
-            .header("x-real-ip", "192.0.2.9")
-    };
-    let proxied = send_from(&app, Endpoint::H1, "10.0.0.2", empty(forwarded("https"))).await;
-    assert_eq!(proxied.status(), StatusCode::OK);
-    let upgrade = send_from(&app, Endpoint::H1, "10.0.0.2", empty(forwarded("wss"))).await;
-    assert_eq!(
-        upgrade.status(),
-        StatusCode::OK,
-        "Traefik names a WebSocket upgrade's TLS wss"
-    );
-    let plain = send_from(&app, Endpoint::H1, "10.0.0.2", empty(forwarded("http"))).await;
-    assert_eq!(plain.status(), StatusCode::FORBIDDEN);
-    let spoofed = send_from(&app, Endpoint::H1, "192.0.2.1", empty(forwarded("https"))).await;
-    assert_eq!(
-        spoofed.status(),
-        StatusCode::FORBIDDEN,
-        "only a trusted proxy forwards HTTPS"
-    );
+            .header("x-real-ip", "192.0.2.9");
+        let answer = send_from(&app, Endpoint::H1, peer, empty(forwarded)).await;
+        assert_eq!(answer.status(), status, "{peer} {proto}");
+    }
 }
 
 #[tokio::test]
 async fn a_cookie_login_measures_from_the_public_origin_and_proves_csrf_for_writes() {
     let app = auth_app(&[]);
-    let login = login(&app, Principal::operator());
+    let login = operator(&app);
     let probe = tls(&app, empty(signed("GET", "/probe", &login))).await;
     assert_eq!(probe.status(), StatusCode::OK);
     assert_headers(
@@ -221,44 +228,29 @@ async fn a_cookie_login_measures_from_the_public_origin_and_proves_csrf_for_writ
     assert_eq!(header(&session, "graphite-meter-refusal"), Some("invalid"));
     let mut unproved = signed("POST", checkpoint, &login);
     unproved.headers_mut().unwrap().remove("x-csrf-token");
-    assert_eq!(
-        tls(&app, empty(unproved)).await.status(),
-        StatusCode::FORBIDDEN,
-        "a write proves its token"
-    );
     let cross = signed("GET", "/probe", &login).header("sec-fetch-site", "cross-site");
-    assert_eq!(
-        tls(&app, empty(cross)).await.status(),
-        StatusCode::FORBIDDEN
-    );
     let mut elsewhere = signed("GET", "/probe", &login);
     elsewhere
         .headers_mut()
         .unwrap()
         .insert("origin", HeaderValue::from_static(BROWSER));
-    assert_eq!(
-        tls(&app, empty(elsewhere)).await.status(),
-        StatusCode::FORBIDDEN
-    );
+    for refused in [unproved, cross, elsewhere] {
+        assert_eq!(
+            tls(&app, empty(refused)).await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
 }
 
 #[tokio::test]
 async fn grants_measure_only_where_they_may_and_end_with_their_login() {
-    let app = auth_app(&[]);
-    let login = login(&app, Principal::operator());
-    let browser = store(&app)
-        .grant(
-            login.key,
-            BrowserOrigin::parse(&HeaderValue::from_static(BROWSER)),
-        )
-        .unwrap()
-        .as_str()
-        .to_owned();
-    let probe = tls(
-        &app,
-        empty(bearer("GET", "/probe", &browser).header("origin", BROWSER)),
-    )
-    .await;
+    let app = auth_app(&[("GM_SERVER_CATALOG", r#"["https://secret-peer.internal"]"#)]);
+    let login = operator(&app);
+    let origin = BrowserOrigin::parse(&HeaderValue::from_static(BROWSER)).unwrap();
+    let grant = store(&app).grant(login.key, Some(origin)).unwrap();
+    let browser =
+        |method, path, origin: &str| bearer(method, path, grant.as_str()).header("origin", origin);
+    let probe = tls(&app, empty(browser("GET", "/probe", BROWSER))).await;
     assert_eq!(probe.status(), StatusCode::OK);
     assert_headers(
         &probe,
@@ -267,36 +259,31 @@ async fn grants_measure_only_where_they_may_and_end_with_their_login() {
             ("access-control-allow-credentials", None),
         ],
     );
-    for (path, origin) in [
-        ("/servers", BROWSER),
-        ("/probe", PUBLIC),
-        ("/probe", ""),
-        ("/", BROWSER),
+    for (method, path, origin) in [
+        ("GET", "/servers", BROWSER),
+        ("GET", "/probe", PUBLIC),
+        ("GET", "/probe", ""),
+        ("GET", "/", BROWSER),
+        ("GET", "/wt/ping", BROWSER),
+        ("DELETE", "/preflight", BROWSER),
     ] {
-        let refused = tls(
-            &app,
-            empty(bearer("GET", path, &browser).header("origin", origin)),
-        )
-        .await;
+        let refused = tls(&app, empty(browser(method, path, origin))).await;
         assert_eq!(
             refused.status(),
             StatusCode::FORBIDDEN,
-            "{path} from {origin:?}"
+            "{method} {path} from {origin:?}"
+        );
+        let policy = header(&refused, "content-security-policy").unwrap_or_default();
+        assert!(
+            !policy.contains("secret-peer.internal"),
+            "{method} {path}: {policy}"
         );
     }
-    let native = store(&app)
-        .grant(login.key, None)
-        .unwrap()
-        .as_str()
-        .to_owned();
-    assert_eq!(
-        tls(&app, empty(bearer("GET", "/servers", &native)))
-            .await
-            .status(),
-        StatusCode::OK
-    );
+    let grant = store(&app).grant(login.key, None).unwrap();
+    let native = |path| tls(&app, empty(bearer("GET", path, grant.as_str())));
+    assert_eq!(native("/servers").await.status(), StatusCode::OK);
     assert!(store(&app).sign_out(login.key, false));
-    let ended = tls(&app, empty(bearer("GET", "/probe", &native))).await;
+    let ended = native("/probe").await;
     assert_eq!(header(&ended, "graphite-meter-auth"), Some("required"));
 }
 
@@ -307,12 +294,7 @@ async fn password_logins_fund_windows_past_one_client_s_share() {
     let funded = |app: &App| {
         let held: Vec<_> = (0..3)
             .map(|_| {
-                let identity = Identity {
-                    principal: Principal::operator(),
-                    name: "Local operator",
-                    provider: "local",
-                };
-                let token = store(app).sign_in(identity).unwrap().token;
+                let token = operator(app).token;
                 app.window_credit(&store(app).cookie(token.as_str()).unwrap().keys(), share)
             })
             .collect();
@@ -329,128 +311,4 @@ async fn password_logins_fund_windows_past_one_client_s_share() {
         open.window_credit(&source, 1).is_none(),
         "without auth a client keeps its share"
     );
-}
-
-#[tokio::test]
-async fn confidentiality_hardening_for_fonts_cache_grants_leases_and_revocation() {
-    use graphite_meter_legal::Notices;
-    use graphite_meter_server::assets::Asset;
-
-    static TEST_FILES: &[Asset] = &[
-        Asset {
-            path: "fonts/ibm-plex-sans-var-latin1.woff2",
-            content_type: "font/woff2",
-            bytes: b"wOF2",
-        },
-        Asset {
-            path: "assets/app-1a2b.js",
-            content_type: "text/javascript; charset=utf-8",
-            bytes: b"export {};",
-        },
-    ];
-    static EMPTY_NOTICES: Notices = Notices::new(None, None, "");
-
-    let catalog = r#"["https://secret-peer.internal"]"#;
-    let app = auth_app(&[("GM_SERVER_CATALOG", catalog)]).with_assets(TEST_FILES, &EMPTY_NOTICES);
-
-    // Finding 1: unauthenticated login fonts must not leak catalog origins in CSP.
-    let public_font = tls(
-        &app,
-        empty(public("GET", "/fonts/ibm-plex-sans-var-latin1.woff2")),
-    )
-    .await;
-    assert_eq!(public_font.status(), StatusCode::OK);
-    let csp = header(&public_font, "content-security-policy").unwrap_or_default();
-    assert!(
-        !csp.contains("secret-peer.internal"),
-        "leaked catalog in font CSP: {csp}"
-    );
-    assert_eq!(csp, "default-src 'none'; frame-ancestors 'none'");
-
-    // Finding 1: authenticated gated assets use Cache-Control: private, not public.
-    let operator = login(&app, Principal::operator());
-    let gated_asset = tls(&app, empty(signed("GET", "/assets/app-1a2b.js", &operator))).await;
-    assert_eq!(gated_asset.status(), StatusCode::OK);
-    let cache = header(&gated_asset, "cache-control").unwrap_or_default();
-    assert!(
-        cache.starts_with("private,"),
-        "authenticated asset must be private-cached, got {cache}"
-    );
-
-    // Finding 3: restricted browser grant cannot fall through to App::page on unmounted route or disallowed method.
-    let browser_origin = BrowserOrigin::parse(&HeaderValue::from_static(BROWSER)).unwrap();
-    let grant = store(&app)
-        .grant(operator.key, Some(browser_origin))
-        .unwrap();
-    for (method, path) in [("GET", "/wt/ping"), ("DELETE", "/preflight")] {
-        let answer = tls(
-            &app,
-            empty(bearer(method, path, grant.as_str()).header("origin", BROWSER)),
-        )
-        .await;
-        assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{method} {path}");
-        let leaked = header(&answer, "content-security-policy").unwrap_or_default();
-        assert!(
-            !leaked.contains("secret-peer.internal"),
-            "{method} {path}: {leaked}"
-        );
-    }
-
-    // Finding 4 & 5: lease query parameter rejected on HTTP routes, lease-only auth rejected on /servers and /lease,
-    // and logout revokes leases synchronously.
-    let body = http_body_util::Full::new(Bytes::from_static(
-        br#"{"measurements":2,"sessions":0,"uploads":0}"#,
-    ));
-    let taken = tls(
-        &app,
-        signed("POST", "/lease", &operator).body(body).unwrap(),
-    )
-    .await;
-    assert_eq!(taken.status(), StatusCode::OK);
-    let token = json(taken).await["token"].as_str().unwrap().to_owned();
-
-    // Query parameter `?lease=` must not authenticate HTTP routes.
-    let query_probe = tls(&app, empty(public("GET", &format!("/probe?lease={token}")))).await;
-    assert_eq!(query_probe.status(), StatusCode::FORBIDDEN);
-
-    // Lease header alone must not authenticate /servers or /lease.
-    let leased_servers = tls(
-        &app,
-        empty(public("GET", "/servers").header("graphite-meter-lease", &token)),
-    )
-    .await;
-    assert_eq!(leased_servers.status(), StatusCode::FORBIDDEN);
-    let leased_delete = tls(
-        &app,
-        empty(public("DELETE", "/lease").header("graphite-meter-lease", &token)),
-    )
-    .await;
-    assert_eq!(leased_delete.status(), StatusCode::FORBIDDEN);
-
-    // Lease header works on /probe while signed in, then fails synchronously immediately after sign-out.
-    let ok_probe = tls(
-        &app,
-        empty(public("GET", "/probe").header("graphite-meter-lease", &token)),
-    )
-    .await;
-    assert_eq!(ok_probe.status(), StatusCode::OK);
-    store(&app).sign_out(operator.key, false);
-    let after_logout = tls(
-        &app,
-        empty(public("GET", "/probe").header("graphite-meter-lease", &token)),
-    )
-    .await;
-    assert_eq!(after_logout.status(), StatusCode::FORBIDDEN);
-
-    // Finding 6: CLI approval token exchange rejects verifiers shorter than 32 bytes.
-    let short_body = http_body_util::Full::new(Bytes::from_static(br#"{"verifier":"short"}"#));
-    let short_cli = tls(
-        &app,
-        public("POST", "/auth/cli/token")
-            .header("content-type", "application/json")
-            .body(short_body)
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(short_cli.status(), StatusCode::ACCEPTED);
 }

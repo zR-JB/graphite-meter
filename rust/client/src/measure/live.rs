@@ -1,5 +1,7 @@
 //! Mirrors the browser's live rate (`client/src/engine/measure/live.ts`, `api/liverate.testvectors.json`).
 
+use std::collections::VecDeque;
+
 const MIN_WINDOW_MS: f64 = 800.0;
 const FIRST_MS: f64 = 500.0;
 const FAST_WINDOW_MS: f64 = 750.0;
@@ -36,12 +38,10 @@ pub struct Shift {
 #[derive(Debug, Clone, Default)]
 pub struct LiveRate {
     anchored: bool,
-    spans: Vec<Span>,
-    head: usize,
+    spans: VecDeque<Span>,
     bytes: f64,
     evidence: f64,
     regime_start: f64,
-    fast: f64,
     candidate: Option<Candidate>,
     /// A regime holds once a readiness check finds it steady and, in single precision, not rising; changes count between held ones.
     held: bool,
@@ -55,13 +55,13 @@ fn departs(ratio: f64) -> bool {
 
 /// The presentation window spans 85% of the current regime, never less than 800 ms.
 fn window(age: f64) -> f64 {
-    let age = if age.is_nan() { 0.0 } else { age.max(0.0) };
+    let age = age.max(0.0);
     age.min(MIN_WINDOW_MS.max(age * 0.85))
 }
 
 impl LiveRate {
     pub fn presented(&self) -> Option<f64> {
-        Some(self.presented).filter(|&rate| rate > 0.0)
+        (self.presented > 0.0).then_some(self.presented)
     }
 
     pub fn observe(&mut self, bytes: f64, ms: f64) -> Option<Shift> {
@@ -78,75 +78,58 @@ impl LiveRate {
         }
         let start = self.evidence;
         self.evidence += ms;
-        let bytes = if bytes > 0.0 { bytes } else { 0.0 };
+        let bytes = bytes.max(0.0);
         self.bytes += bytes;
-        self.spans.push(Span {
+        self.spans.push_back(Span {
             start,
             end: self.evidence,
             bytes,
             total: self.bytes,
         });
-        self.recalculate();
+        let mut from = self.refresh();
         let regime = self.regime_start;
         let shift = self.regime(start);
         if self.regime_start != regime {
-            self.recalculate();
+            from = self.refresh();
         }
-        let mut keep = (self.evidence - window(self.evidence - self.regime_start))
-            .min(self.regime_start.max(self.evidence - FAST_WINDOW_MS));
-        if let Some(candidate) = self.candidate {
-            keep = keep.min(candidate.start);
+        let candidate = self
+            .candidate
+            .map_or(f64::INFINITY, |candidate| candidate.start);
+        let keep = from.min(candidate);
+        while self.spans.len() > 1 && self.spans[0].end <= keep {
+            self.spans.pop_front();
         }
-        while self.head < self.spans.len() - 1 && self.spans[self.head].end <= keep {
-            self.head += 1;
-        }
-        if self.head >= 1024 && self.head * 2 >= self.spans.len() {
-            self.spans.drain(..self.head);
-            self.head = 0;
-        }
-        if self.spans.len() - self.head > kept {
-            self.coarsen();
+        if self.spans.len() > kept {
+            self.coarsen((self.evidence - 2.0 * FAST_WINDOW_MS).min(candidate));
         }
         shift
     }
 
-    /// Merges the older spans in pairs, all but the fast window and a pending regime change, as the browser does.
-    fn coarsen(&mut self) {
-        let candidate = self
-            .candidate
-            .map_or(f64::INFINITY, |candidate| candidate.start);
-        let fine = (self.evidence - 2.0 * FAST_WINDOW_MS).min(candidate);
-        let older = self.spans[self.head..]
-            .iter()
-            .skip(1)
-            .step_by(2)
-            .take_while(|span| span.end <= fine)
-            .count()
-            * 2;
-        let merged: Vec<_> = self.spans[self.head..self.head + older]
-            .chunks(2)
-            .map(|pair| Span {
-                end: pair[1].end,
-                bytes: pair[0].bytes + pair[1].bytes,
-                total: pair[1].total,
-                ..pair[0]
-            })
-            .collect();
-        self.spans.splice(..self.head + older, merged);
-        self.head = 0;
+    /// Keep a pending change and the fast window at full resolution.
+    fn coarsen(&mut self, before: f64) {
+        let pairs = self.spans.partition_point(|span| span.end <= before) / 2;
+        for i in 0..pairs {
+            let (first, last) = (self.spans[i * 2], self.spans[i * 2 + 1]);
+            self.spans[i] = Span {
+                start: first.start,
+                bytes: first.bytes + last.bytes,
+                ..last
+            };
+        }
+        self.spans.drain(pairs..2 * pairs);
     }
 
-    fn recalculate(&mut self) {
-        self.presented = match self.evidence < FIRST_MS {
-            true => 0.0,
-            false => self.rate_since(self.evidence - window(self.evidence - self.regime_start)),
-        };
-        self.fast = self.rate_since(self.regime_start.max(self.evidence - FAST_WINDOW_MS));
+    fn refresh(&mut self) -> f64 {
+        let from = self.evidence - window(self.evidence - self.regime_start);
+        if self.evidence >= FIRST_MS {
+            self.presented = self.rate_since(from);
+        }
+        from.min(self.regime_start.max(self.evidence - FAST_WINDOW_MS))
     }
 
     /// Prorates the span the window starts in, so a window edge never rescans a long stage.
     fn rate_since(&self, start: f64) -> f64 {
-        let spans = &self.spans[self.head..];
+        let spans = &self.spans;
         let first = spans[spans
             .partition_point(|span| span.end <= start)
             .min(spans.len() - 1)];
@@ -160,18 +143,19 @@ impl LiveRate {
     }
 
     fn regime(&mut self, start: f64) -> Option<Shift> {
+        let fast = self.rate_since(self.regime_start.max(self.evidence - FAST_WINDOW_MS));
         let Some(candidate) = self.candidate else {
             if self.evidence - self.regime_start < REGIME_READY_MS || self.presented <= 0.0 {
                 return None;
             }
-            let ratio = self.fast / self.presented;
+            let ratio = fast / self.presented;
             if !departs(ratio) {
                 return (ratio as f32 <= 1.0).then(|| self.hold()).flatten();
             }
             // What the window read before the fast window that holds the change.
             let window = window(self.evidence - self.regime_start);
             let before =
-                (self.presented * window - self.fast * FAST_WINDOW_MS) / (window - FAST_WINDOW_MS);
+                (self.presented * window - fast * FAST_WINDOW_MS) / (window - FAST_WINDOW_MS);
             self.candidate = Some(Candidate {
                 up: ratio > 1.2,
                 start,
@@ -180,11 +164,7 @@ impl LiveRate {
             });
             return None;
         };
-        let ratio = if candidate.reference > 0.0 {
-            self.fast / candidate.reference
-        } else {
-            1.0
-        };
+        let ratio = fast / candidate.reference;
         if candidate.up && ratio < 1.1 || !candidate.up && ratio > 0.85 {
             self.candidate = None;
             return None;
@@ -219,27 +199,20 @@ impl LiveRate {
 mod tests {
     use super::*;
 
-    /// Samples the rate a stepped transfer presents every 250 ms, coarsening spans past `limit`.
-    fn stepped(limit: usize) -> (Vec<f64>, usize) {
-        let mut rate = LiveRate::default();
-        let presented = (0..40_000)
-            .map(|step| {
-                let bytes = [1000.0, 4000.0, 2500.0][step / 9000 % 3] + (step % 7) as f64;
-                rate.step(bytes, 250.0, limit);
-                rate.presented().unwrap_or_default()
-            })
-            .collect();
-        (presented, rate.spans.len() - rate.head)
-    }
-
     #[test]
     fn a_long_stage_keeps_a_bounded_history_and_presents_what_the_whole_history_would() {
-        let ((bounded, kept), (whole, _)) = (stepped(MAX_SPANS), stepped(usize::MAX));
-        assert!(kept <= MAX_SPANS, "{kept}");
-        for (step, (bounded, whole)) in bounded.iter().zip(&whole).enumerate() {
+        let mut bounded = LiveRate::default();
+        let mut whole = LiveRate::default();
+        for step in 0..40_000 {
+            let bytes = [1000.0, 4000.0, 2500.0][step / 9000 % 3] + (step % 7) as f64;
+            bounded.observe(bytes, 250.0);
+            whole.step(bytes, 250.0, usize::MAX);
+            assert!(bounded.spans.len() <= MAX_SPANS);
+            let actual = bounded.presented().unwrap_or_default();
+            let expected = whole.presented().unwrap_or_default();
             assert!(
-                (bounded - whole).abs() <= 1e-3 * whole.max(1.0),
-                "step {step}: {bounded} != {whole}"
+                (actual - expected).abs() <= 1e-3 * expected.max(1.0),
+                "step {step}: {actual} != {expected}"
             );
         }
     }

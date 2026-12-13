@@ -55,8 +55,11 @@ export interface Layout {
   mode: Read<Mode>;
   /** Flyouts rise from the bottom: a phone held upright. */
   bottomSheet: Read<boolean>;
+  short: Read<boolean>;
   width: Read<number>;
 }
+
+export const SHORT_SCREEN = "(max-height: 520px) and (orientation: landscape)";
 
 export function media(query: string): Read<boolean> {
   const list = matchMedia(query);
@@ -90,5 +93,6 @@ export function createLayout(console: HTMLElement, root = document.documentEleme
     root.dataset.layout = mode();
     root.toggleAttribute("data-bottom-sheet", bottomSheet());
   });
-  return { mode, bottomSheet, width };
+  const short = media(SHORT_SCREEN);
+  return { mode, bottomSheet, width, short };
 }

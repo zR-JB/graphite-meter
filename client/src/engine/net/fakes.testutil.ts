@@ -13,7 +13,7 @@ import type { PageConfig, PageSession } from "./page";
 
 export const CONFIG: TestConfig = {
   stages: { latency: true, download: true, upload: true, bidirectional: false },
-  skipLoadedLatencyWhenStageOff: true,
+  loadedLatency: true,
   duration: {
     warmupMs: 800,
     latencyMs: 4_000,
@@ -66,6 +66,11 @@ export const preflight = (throughput: object[], latency: object[] = []) => ({
   capabilities: { throughput, latency, uploadCheckpoint: true, maxStageMs: 300_000 },
   lease: { maxMeasurements: 32, maxSessions: 8 },
 });
+
+export const http1 = (url: URL) =>
+  url.pathname === "/preflight"
+    ? { body: preflight([h(".", "http1")], [ws(".")]) }
+    : { body: PROBE, hop: "http/1.1" };
 
 let leases = 0;
 /** A lease granting what was asked, with as many upload ids. */
@@ -163,17 +168,20 @@ export class FakeBuses {
     const bus: Bus = { options, events, intervalMs: options.intervalMs, disposed: false };
     this.opened.push(bus);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let stall: ReturnType<typeof setTimeout> | undefined;
     const reply = (waitMs: number, first: boolean) => {
       timer = setTimeout(() => {
         const rttMs = this.rttMs;
         if (rttMs === null) return;
         if (first) bus.events.ready();
+        const observedAt = performance.now();
         bus.events.outcomes([
           {
             rttMs,
             timedOut: false,
             handlingMs: null,
-            observedAt: performance.now(),
+            sentAt: observedAt - rttMs,
+            observedAt,
             inWindow: true,
           },
         ]);
@@ -183,7 +191,7 @@ export class FakeBuses {
     return {
       measure: () => {
         if (this.stallMs !== null)
-          timer = setTimeout(() => bus.events.stalled("dial failed"), this.stallMs);
+          stall = setTimeout(() => bus.events.stalled("dial failed"), this.stallMs);
         if (this.rttMs !== null) reply(this.rttMs, true);
       },
       warm() {},
@@ -191,6 +199,7 @@ export class FakeBuses {
       stop: async () => clearTimeout(timer),
       dispose() {
         bus.disposed = true;
+        clearTimeout(stall);
         clearTimeout(timer);
       },
       adopt(next) {

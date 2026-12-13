@@ -101,24 +101,14 @@ export function statusLabel(
   if (preparation === "failed") return PHASE["start-failed"];
   if (preparation === "waiting") return PHASE.waiting;
   if (preparation === "authenticating") return PHASE.authenticating;
-  if (preparation === "checking" || preparation === "launching") return PHASE.connecting;
+  if (preparation === "checking") return PHASE.connecting;
   if (phase === "complete") return result ? runWord(result).label : OUTCOME.complete.label;
   if (phase === "aborted") return PHASE.stopped;
   return PHASE[phase];
 }
 
 /** A stage in the shown run; `skipped` the run left out, `unreached` it ended without reaching or settling. */
-export type StageState =
-  | "skipped"
-  | "upcoming"
-  | "warmup"
-  | "running"
-  | "recovering"
-  | "complete"
-  | "partial"
-  | "failed"
-  | "stopped"
-  | "unreached";
+export type StageState = CellStatus | "upcoming" | "warmup" | "running" | "recovering" | "stopped";
 
 /** One word and tone per stage state on cards, chips and History alike. */
 export const STAGE_STATE = {
@@ -141,21 +131,6 @@ export const runWord = (result: RunResult): Word =>
 /** A stage the next run includes but the shown run did not run, as its chip names it. */
 export const NEXT_RUN = { label: "Next test", tone: null } as const satisfies Word;
 export const NEXT_TEST = "Applies to the next test";
-
-/** States a chip's tag names in place of its time. */
-export const TAGGED: ReadonlySet<StageState> = new Set([
-  "partial",
-  "failed",
-  "stopped",
-  "unreached",
-]);
-
-/** The word on a chip's tag: off, queued for the next test, or how its stage fared; null leaves its time or check. */
-export function chipTag(state: StageState, selected: boolean, nextRun: boolean): string | null {
-  if (!selected) return STAGE_STATE.skipped.label;
-  if (nextRun) return NEXT_RUN.label;
-  return TAGGED.has(state) ? STAGE_STATE[state].label : null;
-}
 
 /** What the runner has said about one stage of the shown run. */
 export interface StageFacts {
@@ -336,9 +311,9 @@ export const START_OVER = {
     confirm: "Stop test",
   },
   unsaved: {
-    title: "Clear this result?",
-    description: "It is not saved; starting over removes it.",
-    cancel: "Keep result",
+    title: "Return to Start?",
+    description: "This result isn’t in History. Clearing it removes it from this screen.",
+    cancel: "Cancel",
     confirm: "Clear result",
   },
   rerun: {
@@ -374,9 +349,11 @@ export const TIP = {
   noData: "Quiet time\nResults add up intervals with no bytes. These count in the average.",
   noReplies: "No replies\nThese probes timed out; not packet loss",
   addedLatency: "Added latency\nLoaded minus idle median, same server",
+  latencyProfile:
+    "Latency by stage\nThe line spans the fastest to slowest replies. The box spans P10 to P90. The bar marks the median.",
   latencyMedian: "Median\nHalf the replies were faster, half slower",
   warmup: `Warmup\nOpens connections before each stage\n${SLOW_START_RTTS} round trips to ${WARMUP_CEILING_MS / 1000} s; never counted`,
-  testServers: `Test servers\nUp to ${MAX_SELECTED}; their speeds add up\nAll are probed; the lanes show one at a time`,
+  testServers: `Test servers\nUp to ${MAX_SELECTED}; their speeds add up\nLatency probes cover all servers when enabled`,
   stageTime: "Duration\nEach stage's planned length\nUp to the servers' limit, 5 min by default",
   lastStage: "Keep at least one stage enabled",
   bidirectionalStage: "Bidirectional stage\nDownload and upload at once, after the others",
@@ -396,7 +373,10 @@ export const TIP = {
   saveResults: `Save results\nKeeps the newest ${HISTORY_LIMIT.toLocaleString("en-US")} results in this browser\nNothing is uploaded`,
   idleCadence: `Idle probe interval\nReply: the next probe leaves on each reply, 1 ms apart at least\n${SPACINGS}`,
   loadedCadence: `Loaded probe interval\nProbes during transfers, start to start\n${SPACINGS}`,
-  skipLoadedLatency: "Skip loaded latency\nWith the Latency stage off, transfers send no probes",
+  idleLatencyStage: "Latency stage\nMeasure round trips before transfers",
+  loadedLatency:
+    "Latency during transfers\nMeasure round trips during each transfer without adding a stage",
+  noTransfer: "Latency during transfers\nSelect a transfer stage to measure latency under load",
   forcedStreams:
     "Streams\nParallel streams per server and direction\nAn exact count opens that many, within browser and server limits",
   forcedStreamCount: `Streams per direction\nOpens this many per server where its limits allow\nWebTransport carries at most ${SESSION_MAX_LANES} per session`,

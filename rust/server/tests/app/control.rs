@@ -6,8 +6,6 @@ use graphite_meter_proto::{
     discovery::{Preflight, Probe},
 };
 use graphite_meter_server::config::ENGINE_VERSION;
-use http::StatusCode;
-use serde_json::json;
 
 fn golden(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -26,12 +24,13 @@ const GOLDEN: [(&str, &str); 7] = [
 #[tokio::test]
 async fn the_preflight_matches_the_golden_document_with_a_fixed_generation() {
     let app = app(&GOLDEN);
-    let preflight = || send(&app, Endpoint::H1, empty(request("GET", "/preflight")));
-    let response = preflight().await;
+    let preflight =
+        async |app: &App| send(app, Endpoint::H1, empty(request("GET", "/preflight"))).await;
+    let response = preflight(&app).await;
     assert_eq!(header(&response, "content-type"), Some("application/json"));
     assert_eq!(header(&response, "cache-control"), Some("no-store"));
     let document = json(response).await;
-    let generation = document["generation"].as_str().unwrap().to_owned();
+    let generation = document["generation"].as_str().unwrap();
     assert!(
         generation.len() == 32
             && generation
@@ -40,24 +39,15 @@ async fn the_preflight_matches_the_golden_document_with_a_fixed_generation() {
     );
     let mut expected = golden(include_str!("../../../../api/preflight.golden.json"));
     expected["engineVersion"] = ENGINE_VERSION.into();
-    expected["generation"] = generation.clone().into();
+    expected["generation"] = generation.into();
     assert_eq!(document, expected);
     assert!(Preflight::decode(document.to_string().as_bytes()).is_ok());
-    assert_eq!(
-        json(preflight().await).await["generation"],
-        generation.as_str()
-    );
+    assert_eq!(json(preflight(&app).await).await["generation"], generation);
     let restarted = super::app(&GOLDEN);
-    let other = json(
-        send(
-            &restarted,
-            Endpoint::H1,
-            empty(request("GET", "/preflight")),
-        )
-        .await,
-    )
-    .await;
-    assert_ne!(other["generation"], generation.as_str());
+    assert_ne!(
+        json(preflight(&restarted).await).await["generation"],
+        generation
+    );
 }
 
 #[tokio::test]
@@ -140,20 +130,13 @@ async fn full_handler_pools_and_client_shares_name_their_refusal_and_ask_for_a_r
     };
     let held = download("192.0.2.1").await;
     let response = download("192.0.2.1").await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
-        (
-            response.status(),
-            header(&response, "graphite-meter-refusal"),
-            header(&response, "retry-after"),
-            header(&response, "access-control-allow-origin")
-        ),
-        (
-            StatusCode::TOO_MANY_REQUESTS,
-            Some("client-limit"),
-            Some("1"),
-            Some("*")
-        )
+        header(&response, "graphite-meter-refusal"),
+        Some("client-limit")
     );
+    assert_eq!(header(&response, "retry-after"), Some("1"));
+    assert_eq!(header(&response, "access-control-allow-origin"), Some("*"));
     assert_eq!(
         text(response).await,
         "measurement limit for this client reached\n"
@@ -161,18 +144,12 @@ async fn full_handler_pools_and_client_shares_name_their_refusal_and_ask_for_a_r
     let other = download("192.0.2.2").await;
     assert_eq!(other.status(), StatusCode::OK);
     let response = download("192.0.2.3").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
-        (
-            response.status(),
-            header(&response, "graphite-meter-refusal"),
-            header(&response, "retry-after")
-        ),
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Some("server-capacity"),
-            Some("1")
-        )
+        header(&response, "graphite-meter-refusal"),
+        Some("server-capacity")
     );
+    assert_eq!(header(&response, "retry-after"), Some("1"));
     let response = download("10.0.0.1").await;
     assert_eq!(
         (response.status(), text(response).await.as_str()),

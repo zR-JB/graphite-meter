@@ -9,16 +9,11 @@ import {
   type ComponentWindow,
 } from "../measure/aggregate";
 import { LatencyBuckets, type LatencyBucket } from "../measure/buckets";
-import { ServerLatency, type LatencySummary } from "../measure/latency";
+import { IdleWindow, ServerLatency, type LatencySummary } from "../measure/latency";
 import { EDGE_MS } from "../lanes/bytes";
 import { LiveRates, type SpeedChange } from "../measure/live";
 import { combinedModel, type WireModel, type WirePath } from "../measure/overhead";
-import {
-  latencyMayFinish,
-  minCoverage,
-  transferMayFinish,
-  type Confidence,
-} from "../measure/stability";
+import { latencyMayFinish, minCoverage, transferMayFinish } from "../measure/stability";
 import { protocolFromNextHop } from "../net/paths";
 import {
   CADENCE_MS,
@@ -47,12 +42,12 @@ import {
   graded,
   shortSentence,
   lanes,
+  perStage,
   stageStatus,
   type MultiServerResult,
   type RunResult,
   type ServerFailure,
   type ServerMeasurementSummary,
-  type ServerThroughput,
   type StagePlans,
   type StageResults,
   type StageStatus,
@@ -61,13 +56,8 @@ import {
   activities,
   changeable,
   planned,
-  replan,
-  segmentAt,
   STAGES,
-  timeline,
-  truncate,
   type Activity,
-  type Segment,
   type Stage,
   type TransferStage,
 } from "./schedule";
@@ -79,7 +69,7 @@ const PROGRESS_CADENCE_MS = 250;
 const SUMMARY_CADENCE_MS = 1_000;
 /** A direction that moved nothing for this long is quiet; a server that moved within it is moving. */
 const QUIET_MS = 500;
-/** A warmup's ramp shows once it spans this long. */
+/** The starting rate needs at least this much receiver time. */
 const RAMP_MS = 100;
 /** A direction silent this long leaves, if another server moves it meanwhile. */
 const SILENCE_MS = 1_500;
@@ -96,12 +86,7 @@ const UPLOADS: readonly Stage[] = ["upload", "bidirectional"];
 /** The test settings a run follows, with the warmup already adapted to the measured RTT. */
 export type RunPlan = Pick<
   TestConfig,
-  | "stages"
-  | "duration"
-  | "skipLoadedLatencyWhenStageOff"
-  | "pingCadence"
-  | "loadedPingCadence"
-  | "adaptive"
+  "stages" | "duration" | "loadedLatency" | "pingCadence" | "loadedPingCadence" | "adaptive"
 >;
 type LiveChange = Pick<RunPlan, "stages" | "duration" | "adaptive">;
 
@@ -168,7 +153,11 @@ export type RunEvent =
   | { type: "failure"; failure: ServerFailure; start: boolean }
   /** The run as a whole stalled (every server recovering or quiet), or recovered. */
   | { type: "stall"; stall: Stall | null }
-  | { type: "stageEnd"; stage: Stage; status: StageStatus; results: StageResults }
+  | {
+      type: "stageEnd";
+      stage: Stage;
+      result: StageResults & Pick<RunResult, "stages" | "multiServer" | "outcome">;
+    }
   /** The run ended with what it measured, which may be nothing: History keeps any run whose timeline began. */
   | { type: "complete"; result: RunResult; plans: StagePlans }
   | { type: "aborted"; t: number };
@@ -184,81 +173,111 @@ interface Participant {
   rotated: boolean;
   /** Probe adjacency for jitter; a reconnect breaks it. */
   continuity: number;
+  changes: Partial<Record<TransferStage, Partial<Record<Direction, SpeedChange[]>>>>;
   /** Upload ids minted at the start, each for its upload stage. */
   uploadIds: Partial<Record<Stage, Promise<string | null>>>;
 }
 
 /** A server in one stage. Times are active ms. */
-interface Seat {
-  server: Participant;
-  resources: StageResources;
-  down: number;
-  /** Client-consumed bytes since the stage opened, warmup included: what the live rate reads, never a result. */
-  shown: number;
-  /** The window closed and its lanes are reporting what they counted before it did. */
-  flushing: boolean;
-  up: Checkpoint | null;
-  progressAt: Record<Direction, number>;
-  /** The last receiver record with advancing receiver time, and the receiver time its bytes last grew. */
-  heardAt: number;
-  grewNanos: number;
-  recovery: { abort: AbortController; stall: Stall } | null;
-  latencyStall: { at: number; detail: string } | null;
-  summaryAt: number;
-  /** The warmup's first and latest receiver records of one upload id: its upload ramp. */
-  ramp: { first: Checkpoint; last: Checkpoint } | null;
+class Seat {
+  resources!: StageResources;
+  down = 0;
+  warmupBytes = 0;
+  flushing = false;
+  readonly edges = new Map<number, number>();
+  lastEdge = 0;
+  up: Checkpoint | null = null;
+  progressAt = { down: 0, up: 0 };
+  heardAt = 0;
+  grewNanos = 0;
+  recovery: { abort: AbortController; stall: Stall } | null = null;
+  latencyStall: { at: number; detail: string } | null = null;
+  idle: IdleWindow | undefined;
+  summaryAt = -Infinity;
+  first: Checkpoint | null = null;
+
+  constructor(readonly server: Participant) {}
+
+  get shown(): number {
+    return this.warmupBytes + this.down;
+  }
+
+  hear(checkpoint: Checkpoint, at: number): void {
+    const last = this.up;
+    const fresh = !last || last.id !== checkpoint.id;
+    if (fresh) this.first = checkpoint;
+    if (fresh || checkpoint.nanos > last.nanos) this.heardAt = at;
+    if (fresh || checkpoint.bytes > last.bytes) {
+      this.progressAt.up = at;
+      this.grewNanos = checkpoint.nanos;
+    }
+    this.up = checkpoint;
+  }
 }
 
-/** One entered stage. Every callback its resources make checks that it is still the run's stage and not settled. */
-interface StageRun {
-  activity: Activity;
-  phase: "preparing" | "warmup" | "measuring" | "finalizing" | "settled";
-  /** Readiness waits and checkpoints end with it. */
-  abort: AbortController;
-  seats: Map<string, Seat>;
-  streams: Map<string, StageLanes>;
-  measured: boolean;
-  /** Active ms when finalization began; failures after it are judged against it. */
-  closedAt: number;
-  /** A hole, stall, dropout or gap: no early finish this stage. */
-  disturbed: boolean;
-  evaluatedAt: number;
-  finishedEarly: boolean;
-  /** Where the warmup began, in page ms and the download bytes shown then: its ramp's origin. */
-  ramp: { at: number; down: number } | null;
-  /** Page ms the measured window opened and closed at, however long its final evidence takes; Infinity until then. */
-  opensAt: number;
-  sealedAt: number;
-  /** Each server's edge totals not every server has passed yet, the next edge to pass on, and the last passed on. */
-  edges: {
-    servers: Map<string, Map<number, number>>;
-    next: number;
-    last: { at: number; totals: Map<string, number> };
-  };
-  /** The speed changes each server's live rate confirmed in the window, by server and direction. */
-  changes: Map<string, Partial<Record<Direction, SpeedChange[]>>>;
-  /** The plan as the window closed; later changes cannot reach a window that already ended. */
-  plan: StagePlans[Stage] | null;
-  /** A stop cut its probes' drain, so what they still owe is unknown, not failed. */
-  cut: boolean;
-}
+class StageRun {
+  phase: "preparing" | "warmup" | "measuring" | "finalizing" | "settled" = "preparing";
+  readonly abort = new AbortController();
+  seats: Seat[] = [];
+  closedAt = 0;
+  early: "possible" | "confirmed" | "excluded" = "possible";
+  evaluatedAt = -Infinity;
+  beganAt = 0;
+  measured = false;
+  readonly live = new LiveRates();
+  stalled = false;
+  sampledAt = -Infinity;
+  progressAt = -Infinity;
+  sealedAt = Infinity;
+  nextEdge = 1;
+  cut = false;
+  readonly uploadLanes: number;
+  readonly cadence: RunPlan["pingCadence"];
 
-const active = (stage: StageRun) =>
-  [...stage.seats.values()].filter((seat) => !seat.server.removed);
+  constructor(
+    readonly activity: Activity,
+    public start: number,
+    readonly streams: Map<string, StageLanes>,
+    plan: RunPlan,
+  ) {
+    this.cadence = activity.stage === "latency" ? plan.pingCadence : plan.loadedPingCadence;
+    this.uploadLanes = [...streams.values()].reduce((sum, lanes) => sum + lanes.streams.up, 0);
+  }
+
+  /** Page time to timeline time for the segment now showing. */
+  position(at: number): number {
+    return this.start + Math.max(0, at - this.beganAt);
+  }
+
+  get ids(): string[] {
+    return this.seats.map(({ server }) => server.id);
+  }
+
+  resetLive(at: number): void {
+    this.live.reset(new Map(this.seats.map((seat) => [seat.server.id, seat.shown])), at);
+  }
+
+  release(): void {
+    if (this.abort.signal.aborted) return;
+    this.abort.abort();
+    for (const seat of this.seats) {
+      seat.recovery?.abort.abort();
+      if (this.phase !== "settled") seat.resources.discard();
+    }
+  }
+}
 
 const quiet = (stage: StageRun, seat: Seat, at: number) =>
   stage.phase === "measuring" &&
   stage.activity.transfer.length > 0 &&
   stage.activity.transfer.every((dir) => at - seat.progressAt[dir] >= QUIET_MS);
 
-/** The first direction silent past its limit. Uploads count on the receiver's own clock. */
-const silence = (stage: StageRun, seat: Seat, at: number): Direction | undefined =>
-  stage.activity.transfer.find((dir) =>
-    dir === "down"
-      ? at - seat.progressAt.down >= SILENCE_MS
-      : ((seat.up?.nanos ?? 0) - seat.grewNanos) / 1e6 >= UPLOAD_SILENCE_MS ||
-        at - seat.heardAt >= RECEIVER_SILENCE_MS,
-  );
+/** Uploads with continuing observations count silence on the receiver's clock. */
+const silent = (seat: Seat, dir: Direction, at: number) =>
+  dir === "down"
+    ? at - seat.progressAt.down >= SILENCE_MS
+    : ((seat.up?.nanos ?? 0) - seat.grewNanos) / 1e6 >= UPLOAD_SILENCE_MS ||
+      at - seat.heardAt >= RECEIVER_SILENCE_MS;
 
 /** A reported stall counts once its direction's evidence is quiet on the run clock too. */
 function recovering(stage: StageRun, seat: Seat, at: number): boolean {
@@ -283,44 +302,28 @@ function classify(cause: unknown, fallback: FailureReason): FailureReason {
 export class Run {
   readonly #servers: Participant[];
   readonly #source: Participant;
-  readonly #startFailures: StartFailure[];
-  readonly #open: OpenStage;
-  readonly #mint: RunOptions["mint"];
-  /** Ends the upload ids still being minted when the run ends. */
-  readonly #minting = new AbortController();
+  readonly #options: Pick<RunOptions, "open" | "mint" | "streams" | "failures">;
+  readonly #lifetime = new AbortController();
   readonly #stopped = new AbortController();
-  #mintedAt = 0;
-  readonly #streams: RunOptions["streams"];
   readonly #page: Clock;
   #clock!: RunClock;
   #handlers = new Set<(event: RunEvent) => void>();
-  #state: "created" | "running" | "completed" | "aborted" = "created";
+  #state: "created" | "running" | "done" = "created";
   #plan: RunPlan;
-  #segments: Segment[];
-  /** The segment the run shows; a stage's warmup and window share one activity. */
-  #shown: Segment | null = null;
   #elapsed = 0;
-  #tickAt = 0;
   #timer: (() => void) | null = null;
   /** The stage being prepared, measured or finalized; the last settled one between stages. */
   #stage: StageRun | null = null;
-  #stages = new Map<Stage, StageRun>();
-  #settled = new Map<Stage, { status: StageStatus; plan: StagePlans[Stage] }>();
+  #plans: Partial<StagePlans> = {};
+  #measuredAnyStage = false;
   #results: StageResults = { latency: null, download: null, upload: null, bidirectional: null };
-  /** Each server's own result per stage and direction, taken as the stage settles, before later intervals push it past the limit. */
-  #own = new Map<string, ServerThroughput | null>();
   #finishing = false;
   #aggregate = new Aggregate();
   #failures: ServerFailure[] = [];
-  #live = new LiveRates();
-  #stalled = false;
   #continuity = 0;
-  #sampledAt = -Infinity;
-  #progress = { key: "", at: -Infinity };
 
   /** Throws when the plan has no stage or its servers cannot share their connections. */
-  constructor(options: RunOptions) {
-    const { servers } = options;
+  constructor({ servers, focus, clock, plan, ...options }: RunOptions) {
     if (
       !servers.length ||
       servers.length > MAX_SELECTED ||
@@ -342,17 +345,14 @@ export class Run {
         rotated: false,
         continuity: 0,
         uploadIds: {},
+        changes: {},
       };
     });
-    this.#source = this.#servers.find((server) => server.id === options.focus) ?? this.#servers[0]!;
-    this.#startFailures = options.failures;
-    this.#open = options.open;
-    this.#mint = options.mint;
-    this.#streams = options.streams;
-    this.#page = options.clock ?? pageClock;
-    this.#validate(options.plan, this.#servers);
-    this.#plan = options.plan;
-    this.#segments = timeline(options.plan);
+    this.#source = this.#servers.find((server) => server.id === focus) ?? this.#servers[0]!;
+    this.#options = options;
+    this.#page = clock ?? pageClock;
+    this.#validate(plan, this.#servers);
+    this.#plan = plan;
   }
 
   get plan(): RunPlan {
@@ -368,33 +368,31 @@ export class Run {
     if (this.#state !== "created") return;
     this.#state = "running";
     this.#clock = new RunClock(this.#page);
-    this.#tickAt = this.#clock.start;
-    const first = this.#segments[0]!;
+    const stages = activities(this.#plan);
+    const first = stages[0]!;
     this.#emit({
       type: "phase",
       phase: "connecting",
-      stage: first.activity.stage,
+      stage: first.stage,
       t: 0,
       step: "preparing",
     });
-    const charged = (this.#segments.find(({ activity }) => activity.transfer.length) ?? first)
-      .activity.stage;
-    for (const { server, scope, reason, message } of this.#startFailures) {
+    const charged = (stages.find(({ transfer }) => transfer.length) ?? first).stage;
+    for (const { server, scope, reason, message } of this.#options.failures) {
+      if (this.#state !== "running") return;
       const stage = scope === "latency" && planned(this.#plan, "latency") ? "latency" : charged;
-      const failure = this.#record(server.id, scope, reason, message, stage, { start: true });
+      const failure = this.#record(server, scope, reason, message, stage, { start: true });
       if (failure) this.#emit({ type: "failure", failure, start: true });
     }
     // A handler may have stopped the run.
     if (this.#state !== "running") return;
-    this.#mintedAt = Date.now();
     for (const server of this.#servers)
       for (const stage of UPLOADS)
         if (planned(this.#plan, stage))
-          server.uploadIds[stage] = this.#mint(server.prepared, this.#minting.signal).catch(
-            () => null,
-          );
-    this.#tick();
-    this.#arm();
+          server.uploadIds[stage] = this.#options
+            .mint(server.prepared, this.#lifetime.signal)
+            .catch(() => null);
+    void this.#prepare(activities(this.#plan)[0]!);
   }
 
   /** The user's stop: a stage whose window closed settles first, ending the run if it was last; `abort` ends at once. */
@@ -407,19 +405,18 @@ export class Run {
 
   abort(): void {
     if (this.#state !== "running") return;
-    this.#state = "aborted";
-    for (const server of this.#servers) server.buckets.flush(this.#elapsed);
-    this.#release();
-    this.#emit({ type: "aborted", t: this.#elapsed });
+    this.#release({ type: "aborted", t: this.#elapsed });
   }
 
   /** Ends now with what was measured; the stage it ends in fails for `reason`, and the later ones read as not reached. */
   end(reason: FailureReason, message: string): void {
     if (this.#state !== "running") return;
-    const stage = STAGES.find((each) => planned(this.#plan, each) && !this.#settled.has(each));
+    const stage = STAGES.find((each) => planned(this.#plan, each) && !this.#plans[each]);
     if (stage)
-      for (const { id } of this.#participants())
-        this.#record(id, failureScope(stage), reason, message, stage);
+      for (const { prepared, latency } of this.#participants()) {
+        if (stage === "latency") latency.fail(stage);
+        this.#record(prepared.server, failureScope(stage), reason, message, stage);
+      }
     this.#finish();
   }
 
@@ -432,6 +429,16 @@ export class Run {
     );
   }
 
+  remainingMs(plan: RunPlan = this.#plan): number {
+    if (this.#state === "done" || this.#finishing) return 0;
+    const current = this.#stage;
+    let ms = current ? this.#endsIn(current, plan) : 0;
+    for (const name of STAGES)
+      if (changeable(current?.activity.stage ?? null, name) && planned(plan, name))
+        ms += plan.duration.warmupMs + plan.duration[`${name}Ms`];
+    return ms;
+  }
+
   /** Reshapes what has not run yet; throws (changing nothing) when the plan is impossible. */
   reconfigure(change: LiveChange): void {
     if (this.#state !== "running") return;
@@ -442,35 +449,20 @@ export class Run {
     this.#validate(plan, this.#participants());
     const stage = this.#stage;
     this.#plan = plan;
-    // A stage that ended, or is ending, keeps its segment: the change reshapes only what follows.
-    const ended = stage?.phase === "finalizing" || stage?.phase === "settled";
-    this.#segments = replan(this.#segments, this.#elapsed, plan, ended);
-    const shown = this.#shown;
-    const now = segmentAt(this.#segments, this.#elapsed);
-    const continued =
-      !ended && shown && now?.phase === shown.phase && now.activity.stage === shown.activity.stage;
-    if (continued) {
-      this.#shown = now;
-      if (stage) {
-        // A preparing stage's clock holds, so its plan starts when it resumes.
-        if (stage.phase !== "preparing")
-          for (const seat of active(stage)) seat.resources.replanned();
-        this.#evaluate(stage);
-      }
-    }
+    if (!stage || this.#clock.held) return;
+    stage.progressAt = -Infinity;
+    for (const { resources } of stage.seats) resources.replanned();
+    this.#evaluate(stage);
+    this.#cancelTimer();
     this.#tick();
   }
 
   details(): MultiServerResult {
+    const selection = new Map<string, ServerIdentity>();
+    for (const { id, prepared } of this.#servers) selection.set(id, prepared.server);
+    for (const { server } of this.#options.failures) selection.set(server.id, server);
     return {
-      selection: [
-        ...new Map(
-          [
-            ...this.#servers.map(({ prepared }) => prepared.server),
-            ...this.#startFailures.map(({ server }) => server),
-          ].map((server) => [server.id, server]),
-        ).values(),
-      ],
+      selection: [...selection.values()],
       participants: this.#participants().map(({ id }) => id),
       latencyFocus: this.#focus().id,
       servers: this.#servers.map((server) => this.#summary(server)),
@@ -500,26 +492,15 @@ export class Run {
   }
 
   #validate(plan: RunPlan, servers: readonly Participant[]): void {
-    if (!STAGES.some((stage) => planned(plan, stage)))
-      throw new Error("Turn on at least one test stage");
-    for (const activity of activities(plan))
-      if (activity.transfer.length)
-        this.#streams(
-          servers.map(({ prepared }) => prepared),
-          activity,
-        );
+    const stages = activities(plan);
+    if (!stages.length) throw new Error("Turn on at least one test stage");
+    const prepared = servers.map((server) => server.prepared);
+    for (const activity of stages)
+      if (activity.transfer.length) this.#options.streams(prepared, activity);
   }
 
   #participants(): Participant[] {
     return this.#servers.filter((server) => !server.removed);
-  }
-
-  #measured(): boolean {
-    return [...this.#stages.values()].some(({ measured }) => measured);
-  }
-
-  #cadence(activity: Activity) {
-    return activity.stage === "latency" ? this.#plan.pingCadence : this.#plan.loadedPingCadence;
   }
 
   #latencyParticipants(): Participant[] {
@@ -531,41 +512,28 @@ export class Run {
   /** The latency source, or once it left, the first remaining server that measured idle latency. */
   #focus(): Participant {
     const source = this.#source;
-    if (!source.removed && source.prepared.latency && !source.latency.failed.has("latency"))
-      return source;
     const measured = (server: Participant) => !!server.latency.result();
     const candidates = this.#latencyParticipants();
-    return candidates.find(measured) ?? candidates[0] ?? this.#servers.find(measured) ?? source;
+    const preferred = candidates.includes(source) ? source : candidates[0];
+    if (preferred && (!this.#plans.latency || measured(preferred))) return preferred;
+    return candidates.find(measured) ?? this.#servers.find(measured) ?? preferred ?? source;
   }
 
   #current(stage: StageRun): boolean {
     return this.#state === "running" && this.#stage === stage;
   }
 
-  /** Timeline ms until `stage`'s last planned segment ends. */
-  #endsIn(stage: Stage): number {
-    const end = this.#segments.findLast((segment) => segment.activity.stage === stage)?.end;
-    return Math.max(0, (end ?? 0) - this.#position());
+  #duration(stage: StageRun): number {
+    return this.#plan.duration[`${stage.activity.stage}Ms`];
   }
 
-  /** Timeline ms now: the last tick plus the page time since, unless held. */
-  #position(): number {
-    return this.#elapsed + (this.#clock.held ? 0 : Math.max(0, this.#clock.read() - this.#tickAt));
-  }
-
-  #arm(): void {
-    if (this.#timer || this.#state !== "running" || this.#clock.held) return;
-    let ms = TICK_MS;
-    const segment = segmentAt(this.#segments, this.#elapsed);
-    if (segment) ms = Math.min(ms, segment.end - this.#elapsed);
-    // Buckets close on time without a later probe.
-    for (const { buckets } of this.#servers)
-      if (buckets.nextEnd !== null) ms = Math.min(ms, buckets.nextEnd - this.#elapsed);
-    this.#timer = this.#page.after(Math.max(1, ms), () => {
-      this.#timer = null;
-      this.#tick();
-      this.#arm();
-    });
+  #endsIn(stage: StageRun, { duration }: RunPlan): number {
+    if (stage.phase === "finalizing" || stage.phase === "settled") return 0;
+    const windowMs = duration[`${stage.activity.stage}Ms`];
+    const elapsed = this.#clock.held ? 0 : stage.position(this.#clock.read()) - stage.start;
+    return stage.phase === "measuring"
+      ? Math.max(0, windowMs - elapsed)
+      : Math.max(0, duration.warmupMs - elapsed) + windowMs;
   }
 
   #cancelTimer(): void {
@@ -574,67 +542,49 @@ export class Run {
   }
 
   #tick(): void {
-    if (this.#state !== "running") return;
-    const now = this.#clock.read();
-    const sinceTick = now - this.#tickAt;
-    this.#tickAt = now;
-    if (this.#clock.held) return;
-    // One tick never crosses the current segment's end, so a suspended page still enters every segment in order.
-    const current = segmentAt(this.#segments, this.#elapsed);
-    this.#elapsed = Math.min(this.#elapsed + Math.max(0, sinceTick), current?.end ?? Infinity);
     const stage = this.#stage;
-    if (stage) {
-      this.#resumeAfterGap(stage);
-      this.#expire(stage);
-      if (this.#state !== "running" || this.#clock.held) return;
-    }
+    if (!stage || !this.#current(stage) || this.#clock.held) return;
+    const now = this.#clock.read();
+    const budget = stage.phase === "warmup" ? this.#plan.duration.warmupMs : this.#duration(stage);
+    const end = Math.max(this.#elapsed, stage.start + budget);
+    this.#elapsed = Math.min(end, stage.position(now));
+    this.#resumeAfterGap(stage);
+    this.#expire(stage);
+    if (!this.#current(stage) || this.#clock.held) return;
     for (const { buckets } of this.#servers) buckets.closeThrough(this.#elapsed);
-    const sampled =
-      stage?.phase === "measuring" ||
-      (stage?.phase === "warmup" && stage.activity.transfer.length > 0);
-    if (sampled && now - this.#sampledAt >= TICK_MS - 1) this.#sample(stage!, now);
-    if (this.#elapsed >= (this.#segments.at(-1)?.end ?? 0))
-      return stage && stage.phase !== "settled" ? void this.#endStage(stage) : this.#complete();
-    const segment = segmentAt(this.#segments, this.#elapsed);
-    if (!segment) return;
-    if (segment !== this.#shown) return this.#enter(segment);
-    const budgetMs = segment.end - segment.start;
-    const key = `${segment.start}:${budgetMs}`;
-    if (key === this.#progress.key && now - this.#progress.at < PROGRESS_CADENCE_MS) return;
-    this.#progress = { key, at: now };
-    this.#emit({ type: "progress", elapsedMs: this.#elapsed - segment.start, budgetMs });
-  }
-
-  #enter(segment: Segment): void {
-    const shown = this.#shown;
-    if (!shown || !this.#stage) return this.#prepare(segment);
-    if (shown.activity.stage !== segment.activity.stage) return void this.#endStage(this.#stage);
-    // A warmup hands over to its window: the same resources, nothing to wait for.
-    this.#show(segment, "running");
-    this.#measure(this.#stage);
-  }
-
-  #show(segment: Segment, step: "preparing" | "running" | "finalizing"): void {
-    this.#shown = segment;
-    this.#progress = { key: "", at: -Infinity };
-    this.#emit({
-      type: "phase",
-      phase: segment.phase,
-      stage: segment.activity.stage,
-      t: segment.start,
-      step,
+    if (stage.activity.transfer.length && now - stage.sampledAt >= TICK_MS - 1)
+      this.#sample(stage, now);
+    if (!this.#current(stage) || this.#clock.held) return;
+    if (stage.early === "confirmed" || this.#elapsed >= end) {
+      if (stage.phase === "warmup") return this.#begin(stage, false);
+      return void this.#endStage(stage);
+    }
+    if (now - stage.progressAt >= PROGRESS_CADENCE_MS) {
+      stage.progressAt = now;
+      this.#emit({ type: "progress", elapsedMs: this.#elapsed - stage.start, budgetMs: budget });
+    }
+    if (this.#timer || !this.#current(stage) || this.#clock.held) return;
+    let ms = Math.min(TICK_MS, end - this.#elapsed);
+    for (const { buckets } of this.#servers)
+      if (buckets.nextEnd !== null) ms = Math.min(ms, buckets.nextEnd - this.#elapsed);
+    this.#timer = this.#page.after(Math.max(1, ms), () => {
+      this.#timer = null;
+      this.#tick();
     });
   }
 
-  /** Opens every participant's resources for the segment's stage; the timeline waits until they work. */
-  #prepare(segment: Segment): void {
+  #show(stage: StageRun, phase: Phase, step: "preparing" | "running" | "finalizing"): void {
+    stage.progressAt = -Infinity;
+    this.#emit({ type: "phase", phase, stage: stage.activity.stage, t: stage.start, step });
+  }
+
+  async #prepare(activity: Activity): Promise<void> {
     const first = !this.#stage;
-    const { activity } = segment;
     let streams: StageRun["streams"];
     // A sole server retries at each new stage.
     if (this.#servers.length === 1) this.#servers[0]!.removed = false;
     try {
-      streams = this.#streams(
+      streams = this.#options.streams(
         this.#participants().map(({ prepared }) => prepared),
         activity,
       );
@@ -644,177 +594,117 @@ export class Run {
       // What earlier stages measured stays, as when every server leaves.
       return this.end(reason, message);
     }
-    const stage: StageRun = {
-      activity,
-      phase: "preparing",
-      abort: new AbortController(),
-      seats: new Map(),
-      streams,
-      measured: false,
-      closedAt: 0,
-      disturbed: false,
-      evaluatedAt: -Infinity,
-      finishedEarly: false,
-      ramp: null,
-      opensAt: Number.POSITIVE_INFINITY,
-      sealedAt: Number.POSITIVE_INFINITY,
-      edges: { servers: new Map(), next: 1, last: { at: 0, totals: new Map() } },
-      changes: new Map(),
-      plan: null,
-      cut: false,
-    };
+    const stage = new StageRun(activity, this.#elapsed, streams, this.#plan);
     this.#stage = stage;
-    this.#stages.set(activity.stage, stage);
+    if (activity.stage === "bidirectional")
+      this.#results.bidirectional = { down: null, up: null, wire: null };
     this.#clock.hold();
-    // The first stage shows as connecting until it works; a later one shows at once, without a countdown.
-    if (first) this.#shown = segment;
-    else this.#show(segment, "preparing");
-    // A phase handler may have ended the run.
-    if (!this.#current(stage) || stage.phase !== "preparing") return;
+    if (!first)
+      this.#show(stage, this.#plan.duration.warmupMs ? "warmup" : activity.stage, "preparing");
+    const preparing = () => this.#current(stage) && stage.phase === "preparing";
+    if (!preparing()) return;
     const servers = this.#participants().filter(
       (server) => activity.stage !== "latency" || server.prepared.latency,
     );
-    for (const server of this.#participants()) server.latency.failed.delete(activity.stage);
-    if (!servers.length) return this.#skip(stage);
-    const opened = servers.map(async (server) => {
-      const seat = this.#seat(stage, server);
-      await seat.resources.prepare(stage.abort.signal);
-    });
-    void Promise.allSettled(opened).then((results) => {
-      if (!this.#current(stage) || stage.phase !== "preparing") return;
-      results.forEach((result, index) => {
-        if (result.status === "fulfilled" || !this.#current(stage) || stage.phase !== "preparing")
-          return;
-        // A grant withdrawn between stages surfaces here first, wrapped by whatever it refused.
-        const signIn = [...causes(result.reason)].find((error) => error instanceof SignInRequired);
-        const error = signIn ?? result.reason;
-        this.#remove(
-          servers[index]!,
-          signIn ? "sign-in-required" : classify(result.reason, "path-failed"),
-          error instanceof Error ? error.message : "Could not prepare the stage",
-        );
-      });
-      if (!this.#current(stage) || stage.phase !== "preparing") return;
-      this.#tickAt = this.#clock.resume();
-      const shown = this.#shown!;
-      this.#show(shown, "running");
-      stage.phase = "warmup";
-      // The live rate runs from the warmup on, so the window opens on a rate already moving.
-      if (stage.activity.transfer.length) {
-        const at = this.#clock.read();
-        this.#live.reset(this.#counts(stage), at);
-        stage.ramp = { at, down: active(stage).reduce((sum, seat) => sum + seat.shown, 0) };
-      }
-      if (shown.phase !== "warmup") this.#measure(stage);
-      else
-        for (const seat of active(stage)) {
-          seat.resources.replanned();
-          if (activity.stage === "latency")
-            seat.server.buckets.reset(
-              this.#elapsed,
-              "latency",
-              this.#continuity,
-              CADENCE_MS[this.#cadence(activity)],
-              true,
-            );
-        }
-      this.#tick();
-      this.#arm();
-    });
+    if (!servers.length) return this.#endStage(stage);
+    const results = await Promise.allSettled(
+      servers.map(async (server) => {
+        if (preparing()) await this.#seat(stage, server).resources.prepare(stage.abort.signal);
+      }),
+    );
+    for (const [index, result] of results.entries()) {
+      if (!preparing()) return;
+      if (result.status === "fulfilled") continue;
+      const signIn = [...causes(result.reason)].find((error) => error instanceof SignInRequired);
+      const error = signIn ?? result.reason;
+      this.#remove(
+        servers[index]!,
+        signIn ? "sign-in-required" : classify(result.reason, "path-failed"),
+        error instanceof Error ? error.message : "Could not prepare the stage",
+      );
+    }
+    if (!preparing()) return;
+    this.#begin(stage, this.#plan.duration.warmupMs > 0);
   }
 
   #seat(stage: StageRun, server: Participant): Seat {
     const { activity } = stage;
     // Wall time, as the server's: a page clock can stand still while the device sleeps.
-    const fresh = Date.now() - this.#mintedAt < UPLOAD_ID_FRESH_MS;
+    const fresh = this.#page.epoch() - this.#clock.startedAt < UPLOAD_ID_FRESH_MS;
     const uploadId = (fresh && server.uploadIds[activity.stage]) || Promise.resolve(null);
     delete server.uploadIds[activity.stage];
     // Resources report only after `open` returns them.
-    const seat = {
-      server,
-      down: 0,
-      shown: 0,
-      flushing: false,
-      up: null,
-      progressAt: { down: 0, up: 0 },
-      heardAt: 0,
-      grewNanos: 0,
-      recovery: null,
-      latencyStall: null,
-      summaryAt: -Infinity,
-      ramp: null,
-    } as Partial<Seat> as Seat;
-    seat.resources = this.#open({
+    const seat = new Seat(server);
+    if (activity.stage === "latency" && this.#plan.adaptive) seat.idle = new IdleWindow();
+    seat.resources = this.#options.open({
       server: server.prepared,
       activity,
       ...(stage.streams.get(server.id) ?? { streams: { down: 0, up: 0 } }),
-      uploadLanes: [...stage.streams.values()].reduce((sum, lanes) => sum + lanes.streams.up, 0),
-      cadence: this.#cadence(activity),
+      uploadLanes: stage.uploadLanes,
+      cadence: stage.cadence,
       events: this.#events(stage, seat),
       now: () => this.#clock.runMs(),
-      endsIn: () => this.#endsIn(activity.stage),
+      endsIn: () => this.#endsIn(stage, this.#plan),
       uploadId,
     });
-    stage.seats.set(server.id, seat);
+    stage.seats.push(seat);
     return seat;
   }
 
-  /** The measured window opens: evidence counts from now on. */
-  #measure(stage: StageRun): void {
-    const seats = active(stage);
-    stage.phase = "measuring";
-    if (!seats.length) return;
-    stage.measured = true;
-    stage.disturbed = false;
+  #begin(stage: StageRun, warmup: boolean): void {
     const { activity } = stage;
-    const cadence = this.#cadence(activity);
-    const at = this.#clock.activeMs();
-    const opensAt = (stage.opensAt = this.#clock.read());
-    // Every lane's count is zero where the window opens.
-    stage.edges.last = { at: opensAt, totals: new Map() };
-    for (const seat of seats) {
-      // A latency warmup's last replies show as the window opens.
-      seat.server.buckets.flush(this.#elapsed);
-      seat.server.buckets.reset(
-        this.#elapsed,
-        activity.stage,
-        this.#continuity,
-        CADENCE_MS[cadence],
-      );
-      if (activity.stage === "latency") seat.server.latency.idle.reset();
-      seat.progressAt = { down: at, up: at };
-      seat.heardAt = at;
-      seat.resources.measure(opensAt);
-      // A late tick or a gap may have moved the window's start, and with it the stage's end.
-      seat.resources.replanned();
+    const first = stage.phase === "preparing";
+    const phase = warmup ? "warmup" : "measuring";
+    const ready = () => this.#current(stage) && stage.phase === phase;
+    this.#clock.hold();
+    stage.phase = phase;
+    stage.start = this.#elapsed;
+    this.#show(stage, warmup ? "warmup" : activity.stage, "running");
+    if (!ready()) return;
+    const at = (stage.beganAt = this.#clock.resume());
+    if (first && activity.transfer.length) stage.resetLive(at);
+    if (!warmup) {
+      this.#measuredAnyStage = true;
+      stage.measured = true;
+      if (activity.stage !== "latency")
+        this.#aggregate.begin(activity.stage, stage.ids, at - this.#clock.start);
     }
-    if (activity.stage === "latency") return;
-    // The first upload window starts at the window, not in the warmup.
-    this.#aggregate.begin(
-      activity.stage,
-      seats.map(({ server }) => server.id),
-      opensAt - this.#clock.start,
-    );
-    if (activity.transfer.includes("up")) {
-      for (const seat of seats) seat.up = null;
-      const answers = seats.map(async (seat) => {
-        const checkpoint = await seat.resources.checkpoint(stage.abort.signal).catch(() => null);
-        // A feed record heard while the answer was in flight is newer; the answer would take the count back.
-        if (!checkpoint || seat.up || stage.phase !== "measuring" || !this.#current(stage)) return;
-        this.#hear(seat, checkpoint);
-        this.#changed(
-          stage,
-          seat.server.id,
-          "up",
-          this.#live.receiver(seat.server.id, checkpoint, this.#clock.read()),
+    const active = this.#clock.activeMs();
+    for (const seat of stage.seats) {
+      const { buckets } = seat.server;
+      buckets.flush(this.#elapsed);
+      if (!ready()) return;
+      if (!warmup || activity.stage === "latency")
+        buckets.reset(
+          this.#elapsed,
+          activity.stage,
+          this.#continuity,
+          CADENCE_MS[stage.cadence],
+          warmup,
         );
-      });
-      void Promise.allSettled(answers).then(() => {
-        if (stage.phase === "measuring" && this.#current(stage) && this.#boundary(stage))
-          this.#tick();
-      });
+      if (!warmup) {
+        seat.progressAt = { down: active, up: active };
+        seat.heardAt = active;
+        seat.first = seat.up = null;
+        seat.resources.measure(at);
+        if (!ready()) return;
+      }
+      if (stage.seats.includes(seat)) seat.resources.replanned();
+    }
+    if (warmup) return this.#tick();
+    if (activity.transfer.includes("up")) {
+      for (const seat of stage.seats) {
+        void seat.resources.checkpoint(stage.abort.signal).then(
+          (checkpoint) => {
+            // A feed record heard while the answer was in flight is newer.
+            if (checkpoint && !seat.up) this.#receiver(stage, seat, checkpoint);
+          },
+          () => {},
+        );
+      }
     }
     this.#boundary(stage);
+    this.#tick();
   }
 
   /** The callbacks one server's resources make in one stage; inert once the stage closes or the server leaves. */
@@ -822,10 +712,11 @@ export class Run {
     const { server } = seat;
     const name = stage.activity.stage;
     const open = () => this.#current(stage) && stage.phase !== "settled";
-    const live = () => open() && !server.removed;
+    const live = () => open() && stage.seats.includes(seat);
     const measuring = () => stage.phase === "measuring" && live();
     // A leaving server's probe accounting still counts: its population reports what was lost.
     const counting = () => stage.measured && open();
+    const sentInStage = (at: number) => at >= stage.beganAt && at <= stage.sealedAt;
     // Tearing down lanes that moved to the window's end cannot fail the stage; a server that stopped earlier can.
     const teardown = () =>
       stage.phase === "finalizing" &&
@@ -834,20 +725,18 @@ export class Run {
     return {
       // A warmup's evidence moves the live rate alone, so the instrument answers before the window opens.
       warmupDownload: (bytes) => {
-        if (stage.phase === "warmup" && live() && bytes > 0) seat.shown += bytes;
+        if (stage.phase === "warmup" && live() && bytes > 0) seat.warmupBytes += bytes;
       },
       warmupReceiver: (checkpoint) => {
-        if (stage.phase !== "warmup" || !live() || this.#stalled) return;
-        this.#live.receiver(server.id, checkpoint, this.#clock.read());
-        if (seat.ramp?.first.id === checkpoint.id) seat.ramp.last = checkpoint;
-        else seat.ramp = { first: checkpoint, last: checkpoint };
+        if (stage.phase !== "warmup" || !live() || stage.stalled) return;
+        stage.live.receiver(server.id, checkpoint, this.#clock.read());
+        seat.hear(checkpoint, this.#clock.activeMs());
       },
       download: (bytes) => {
         const flushed = seat.flushing && live();
         if (!(measuring() || flushed) || !stage.activity.transfer.includes("down") || !(bytes > 0))
           return;
         seat.down += bytes;
-        seat.shown += bytes;
         // Flushed bytes were counted before the window closed: no evidence that the server moves now.
         if (!flushed) seat.progressAt.down = this.#clock.activeMs();
         this.#aggregate.addDownload(name as TransferStage, server.id, bytes);
@@ -856,40 +745,30 @@ export class Run {
       edge: (index, at, total) => {
         if (!stage.activity.transfer.includes("down") || !live() || at > stage.sealedAt) return;
         if (stage.phase === "measuring" || stage.phase === "finalizing")
-          this.#edge(stage, server.id, index, total);
+          this.#edge(stage, seat, index, total);
       },
       receiver: (checkpoint) => {
-        if (!measuring()) return;
-        // The first record after a page gap belongs to the interval the gap opens.
-        this.#resumeAfterGap(stage);
-        this.#hear(seat, checkpoint);
-        if (!this.#stalled)
-          this.#changed(
-            stage,
-            server.id,
-            "up",
-            this.#live.receiver(server.id, checkpoint, this.#clock.read()),
-          );
-        if (this.#boundary(stage)) this.#tick();
+        this.#receiver(stage, seat, checkpoint);
       },
       // A latency warmup's replies move the live round trip alone, as a transfer warmup's bytes move the live rate.
       warmupReplies: (rtts) => {
         if (name !== "latency" || stage.phase !== "warmup" || !live()) return;
-        const t = this.#position();
+        const t = stage.position(this.#clock.read());
         for (const rtt of rtts) server.buckets.observe(t, rtt, false);
       },
       probes: (outcomes) => {
-        if (!counting() || server.removed) return;
-        const position = this.#position();
+        if (!stage.measured || !live()) return;
+        const position = this.#clock.held ? this.#elapsed : stage.position(this.#clock.read());
         for (const outcome of outcomes) {
-          // The window ends when the stage closes: a probe sent after it is not the stage's, nor a reply after it in its round trips.
-          if (outcome.observedAt - outcome.rttMs > stage.sealedAt) continue;
+          // Network timing excludes worker delays. Only the send timestamp identifies the population.
+          if (!sentInStage(outcome.sentAt)) continue;
           const shown =
             outcome.inWindow && outcome.observedAt > stage.sealedAt
               ? { ...outcome, inWindow: false }
               : outcome;
-          const t = this.#timelineAt(shown.observedAt, position);
-          server.latency.observe(name, shown, t, server.continuity);
+          const t = Math.min(position, stage.position(shown.observedAt));
+          server.latency.stages[name].observe(shown, server.continuity);
+          seat.idle?.observe(t, shown);
           if (shown.inWindow) server.buckets.observe(t, shown.rttMs, shown.timedOut);
         }
         const now = this.#clock.read();
@@ -909,30 +788,25 @@ export class Run {
         )
           this.#tick();
       },
-      probesInterrupted: (count, reason) => {
-        if (counting()) server.latency.stages[name].interrupt(count, reason);
+      probesInterrupted: (sentAt, reason) => {
+        if (counting())
+          server.latency.stages[name].interrupt(sentAt.filter(sentInStage).length, reason);
       },
       probesIncomplete: () => {
-        if (!counting()) return;
-        server.latency.stages[name].markIncomplete();
-        if (!stage.cut)
-          this.#failure(
-            server,
-            "latency",
-            "connection-lost",
-            "Latency observations were interrupted",
-          );
+        if (!counting() || (name === "latency" && !live())) return;
+        if (stage.cut) return server.latency.stages[name].markIncomplete();
+        const detail = "Latency observations were interrupted";
+        if (name === "latency" && measuring()) this.#remove(server, "connection-lost", detail);
+        else this.#failure(server, "latency", "connection-lost", detail);
       },
       stalled: (stall) => {
-        if (!live()) return;
-        if (name === "latency")
-          return this.#latencyStall(seat, stall.detail || "Latency interrupted");
-        if (stage.phase !== "measuring") return;
+        if (!measuring()) return;
         if (!seat.recovery) {
           seat.recovery = { abort: new AbortController(), stall };
-          this.#live.restart(server.id, seat.shown, this.#clock.read());
+          stage.live.restart(server.id, seat.shown, this.#clock.read());
           this.#disturb(stage);
           this.#updateStalled();
+          if (!measuring()) return;
         }
         // An unknown upload id grants one replacement receiver per server and run, even mid-recovery.
         if (stall.rotate && stall.direction === "up" && !server.rotated) {
@@ -941,20 +815,17 @@ export class Run {
         }
       },
       resumed: () => {
-        if (!live()) return;
-        if (name === "latency") {
-          seat.latencyStall = null;
-          return this.#updateStalled();
-        }
-        if (!seat.recovery) return;
-        this.#live.restart(server.id, seat.shown, this.#clock.read());
+        if (!live() || !seat.recovery) return;
+        stage.live.restart(server.id, seat.shown, this.#clock.read());
         seat.recovery.abort.abort();
         seat.recovery = null;
         this.#updateStalled();
       },
       latencyStalled: (detail) => {
+        if (!live() || server.latency.failed.has(name) || seat.latencyStall) return;
         server.continuity++;
-        if (live()) this.#latencyStall(seat, detail);
+        seat.latencyStall = { at: this.#clock.activeMs(), detail };
+        this.#updateStalled();
       },
       latencyResumed: () => {
         if (!live()) return;
@@ -973,39 +844,32 @@ export class Run {
         else this.#failure(server, "latency", "sign-in-required", message);
       },
       uploadHint: (lane, bytes, elapsedMs) => {
-        if (live()) this.#live.hint(server.id, lane, bytes, elapsedMs, this.#clock.read());
+        if (live()) stage.live.hint(server.id, lane, bytes, elapsedMs, this.#clock.read());
       },
     };
   }
 
-  /** A page-clock observation on the timeline, relative to the last tick rather than to its delivery. */
-  #timelineAt(observedAt: number, position = this.#position()): number {
-    return Math.max(
-      this.#shown?.start ?? 0,
-      Math.min(position, this.#elapsed + observedAt - this.#tickAt),
-    );
-  }
-
-  /** Grown receiver bytes are progress; any record with advancing receiver time shows the feed is alive. */
-  #hear(seat: Seat, checkpoint: Checkpoint): void {
-    const last = seat.up;
-    const fresh = !last || last.id !== checkpoint.id;
-    const at = this.#clock.activeMs();
-    if (fresh || checkpoint.nanos > last.nanos) seat.heardAt = at;
-    if (fresh || checkpoint.bytes > last.bytes) {
-      seat.progressAt.up = at;
-      seat.grewNanos = checkpoint.nanos;
-    }
-    seat.up = checkpoint;
-  }
-
-  #counts(stage: StageRun): Map<string, number> {
-    return new Map(active(stage).map((seat) => [seat.server.id, seat.shown]));
+  #receiver(stage: StageRun, seat: Seat, checkpoint: Checkpoint): void {
+    if (stage.phase !== "measuring" || !this.#current(stage) || !stage.seats.includes(seat)) return;
+    this.#resumeAfterGap(stage);
+    seat.hear(checkpoint, this.#clock.activeMs());
+    if (!stage.stalled)
+      this.#changed(
+        stage,
+        seat.server,
+        "up",
+        stage.live.receiver(seat.server.id, checkpoint, this.#clock.read()),
+      );
+    if (this.#boundary(stage)) this.#tick();
   }
 
   #snapshot(stage: StageRun): Boundary {
-    const boundary: Boundary = { atMs: this.#clock.runMs(), down: {}, up: {} };
-    for (const seat of active(stage)) {
+    const boundary: Boundary = {
+      atMs: this.#clock.runMs(),
+      down: Object.create(null),
+      up: Object.create(null),
+    };
+    for (const seat of stage.seats) {
       boundary.down[seat.server.id] = seat.down;
       boundary.up[seat.server.id] = seat.up;
     }
@@ -1018,54 +882,41 @@ export class Run {
       return false;
     // Resuming observes a boundary of its own, and a gap rules out finishing early.
     if (this.#resumeAfterGap(stage)) return false;
-    return this.#observe(stage, this.#snapshot(stage));
-  }
 
-  #observe(stage: StageRun, boundary: Boundary, final = false): boolean {
     const interval = this.#aggregate.current?.id;
-    const sample = this.#aggregate.observe(boundary, final);
+    const sample = this.#aggregate.observe(this.#snapshot(stage));
     // A replaced receiver or a regressed counter began a new interval.
     if (interval !== this.#aggregate.current?.id) this.#disturb(stage);
-    return !!sample && !final && !this.#stalled && this.#evaluate(stage);
+    return !!sample && this.#evaluate(stage);
   }
 
-  /** Feeds the aggregate each edge every active server's lanes passed, as rates since the last such edge in the interval:
-   *  rates between reported counts alias against the tick into a spread that is not the link's. */
-  #edge(stage: StageRun, id: string, index: number, total: number): void {
-    // An edge heard first after a page gap belongs to the interval the gap opens.
-    if (stage.phase === "measuring" && this.#resumeAfterGap(stage)) return;
-    const edges = stage.edges;
-    const own = edges.servers.get(id) ?? new Map<number, number>();
-    edges.servers.set(id, own.set(index, total));
-    const seats = active(stage).map(({ server }) => server.id);
-    const start = this.#clock.start;
-    while (seats.every((seat) => edges.servers.get(seat)?.has(edges.next))) {
-      const at = stage.opensAt + edges.next * EDGE_MS;
-      const totals = new Map(
-        seats.map((seat) => [seat, edges.servers.get(seat)!.get(edges.next)!]),
-      );
-      for (const seat of seats) edges.servers.get(seat)!.delete(edges.next);
-      const last = edges.last;
-      edges.last = { at, totals };
-      edges.next++;
-      // A rate that began before its interval did is not that interval's.
-      if (last.at - start < (this.#aggregate.current?.startMs ?? Infinity)) continue;
-      this.#aggregate.edge(
-        last.at - start,
-        at - start,
-        new Map(seats.map((seat) => [seat, totals.get(seat)! - (last.totals.get(seat) ?? 0)])),
-      );
+  #edge(stage: StageRun, seat: Seat, index: number, total: number): void {
+    if (stage.phase === "measuring") this.#resumeAfterGap(stage);
+    if (index < stage.nextEdge) return;
+    seat.edges.set(index, total);
+    const seats = stage.seats;
+    while (seats.length && seats.every((seat) => seat.edges.has(stage.nextEdge))) {
+      const bytes = new Map<string, number>();
+      for (const seat of seats) {
+        const total = seat.edges.get(stage.nextEdge)!;
+        seat.edges.delete(stage.nextEdge);
+        bytes.set(seat.server.id, total - seat.lastEdge);
+        seat.lastEdge = total;
+      }
+      const at = stage.beganAt - this.#clock.start + stage.nextEdge * EDGE_MS;
+      stage.nextEdge++;
+      if (at - EDGE_MS >= (this.#aggregate.current?.startMs ?? Infinity))
+        this.#aggregate.edge(at - EDGE_MS, at, bytes);
     }
     if (this.#evaluate(stage)) this.#tick();
   }
 
   /** Keeps a speed change a server's live rate confirmed in the window, timed from the window's opening. */
-  #changed(stage: StageRun, id: string, dir: Direction, change: SpeedChange | null): void {
-    if (!change || stage.phase !== "measuring" || change.atMs < stage.opensAt) return;
-    const own = stage.changes.get(id) ?? {};
-    stage.changes.set(id, own);
+  #changed(stage: StageRun, server: Participant, dir: Direction, change: SpeedChange | null): void {
+    if (!change || stage.phase !== "measuring" || change.atMs < stage.beganAt) return;
+    const own = (server.changes[stage.activity.stage as TransferStage] ??= {});
     const log = (own[dir] ??= []);
-    if (log.push({ ...change, atMs: change.atMs - stage.opensAt }) > INTERVAL_LIMIT) log.shift();
+    if (log.push({ ...change, atMs: change.atMs - stage.beganAt }) > INTERVAL_LIMIT) log.shift();
   }
 
   #bytes(): number {
@@ -1079,19 +930,19 @@ export class Run {
 
   /** The presentation cadence: download boundaries and live rates, which results never read. */
   #sample(stage: StageRun, now: number): void {
-    this.#sampledAt = now;
+    stage.sampledAt = now;
     const { transfer } = stage.activity;
     if (transfer.includes("down")) this.#boundary(stage);
     if (stage.activity.stage === "latency" || !this.#current(stage)) return;
-    const seats = active(stage);
-    if (!this.#stalled)
+    const seats = stage.seats;
+    if (!stage.stalled)
       for (const { server, shown } of seats)
-        this.#changed(stage, server.id, "down", this.#live.download(server.id, shown, now));
+        this.#changed(stage, server, "down", stage.live.download(server.id, shown, now));
     const rate = (dir: Direction) => {
       if (!transfer.includes(dir)) return null;
-      if (this.#stalled) return 0;
+      if (stage.stalled) return 0;
       return (
-        this.#live.rate(dir) ?? (stage.phase === "warmup" ? this.#ramp(stage, dir, now) : null)
+        stage.live.rate(dir) ?? (stage.early === "excluded" ? null : this.#ramp(stage, dir, now))
       );
     };
     const uploadLanes = (id: string) =>
@@ -1099,42 +950,46 @@ export class Run {
       "fetch-stream"
         ? (stage.streams.get(id)?.streams.up ?? 0)
         : 1;
-    const quietMs =
-      this.#clock.activeMs() -
-      Math.max(...seats.flatMap((seat) => transfer.map((dir) => seat.progressAt[dir])));
+    let quietMs = 0;
+    if (stage.stalled) {
+      let last = 0;
+      for (const seat of seats)
+        for (const dir of transfer) last = Math.max(last, seat.progressAt[dir]);
+      quietMs = this.#clock.activeMs() - last;
+    }
     this.#emit({
       type: "live",
       sample: {
-        t: Math.min(this.#position(), this.#shown!.end),
+        t: this.#elapsed,
         stage: stage.activity.stage,
         continuityId: this.#continuity,
         bytes: this.#bytes(),
         down: rate("down"),
         up: rate("up"),
         bridgedUp:
-          this.#stalled || !transfer.includes("up")
+          stage.stalled || !transfer.includes("up")
             ? null
-            : this.#live.bridgedUpload(now, uploadLanes),
-        stalled: this.#stalled,
-        quietMs: this.#stalled && quietMs >= QUIET_MS ? quietMs : null,
+            : stage.live.bridgedUpload(now, uploadLanes),
+        stalled: stage.stalled,
+        quietMs: quietMs >= QUIET_MS ? quietMs : null,
         warmup: stage.phase === "warmup",
       },
     });
   }
 
-  /** A warmup's rate before the live rate has evidence: the average since the warmup began; null until it spans enough and moved bytes. */
+  /** A short initial average until the rolling estimator has enough evidence. */
   #ramp(stage: StageRun, dir: Direction, now: number): number | null {
-    const seats = active(stage);
-    if (dir === "down") {
-      const ms = stage.ramp ? now - stage.ramp.at : 0;
-      const bytes = seats.reduce((sum, seat) => sum + seat.shown, 0) - (stage.ramp?.down ?? 0);
-      return ms >= RAMP_MS && bytes > 0 ? (bytes * 1000) / ms : null;
-    }
+    const warmup = stage.phase === "warmup";
     let sum = 0;
-    for (const { ramp } of seats) {
-      const ms = ramp ? (ramp.last.nanos - ramp.first.nanos) / 1e6 : 0;
-      if (ramp && ms >= RAMP_MS && ramp.last.bytes > ramp.first.bytes)
-        sum += ((ramp.last.bytes - ramp.first.bytes) * 1000) / ms;
+    for (const seat of stage.seats) {
+      if (dir === "down") {
+        const ms = now - stage.beganAt;
+        if (ms >= RAMP_MS) sum += ((warmup ? seat.warmupBytes : seat.down) * 1000) / ms;
+      } else if (seat.first && seat.up) {
+        const ms = (seat.up.nanos - seat.first.nanos) / 1e6;
+        if (ms >= RAMP_MS && seat.up.bytes > seat.first.bytes)
+          sum += ((seat.up.bytes - seat.first.bytes) * 1000) / ms;
+      }
     }
     return sum > 0 ? sum : null;
   }
@@ -1142,19 +997,19 @@ export class Run {
   /** Silence and stall budgets count active time only, so a page gap is never a server's stall. */
   #expire(stage: StageRun): void {
     const at = this.#clock.activeMs();
-    for (const seat of active(stage)) {
+    for (const seat of stage.seats) {
       if (seat.latencyStall && at - seat.latencyStall.at >= LATENCY_RECOVERY_MS)
         this.#failLatency(stage, seat, seat.latencyStall.detail);
       if (stage.phase !== "measuring") continue;
       if (stage.activity.transfer.some((dir) => at - seat.progressAt[dir] >= QUIET_MS))
-        stage.disturbed = true;
+        stage.early = "excluded";
       // Silence the others share is the link's: everyone stays, and the stage end judges who is still silent.
-      const dir = silence(stage, seat, at);
-      if (
-        dir &&
-        active(stage).some((other) => other !== seat && at - other.progressAt[dir] < QUIET_MS)
-      )
-        this.#leave(seat, dir);
+      const dir = stage.activity.transfer.find(
+        (dir) =>
+          silent(seat, dir, at) &&
+          stage.seats.some((other) => other !== seat && at - other.progressAt[dir] < QUIET_MS),
+      );
+      if (dir) this.#leave(seat, dir);
     }
     this.#updateStalled();
   }
@@ -1171,20 +1026,18 @@ export class Run {
       return;
     const latency = stage.activity.stage === "latency";
     const at = this.#clock.activeMs();
-    const seats = active(stage).filter(
-      (seat) => !latency || !seat.server.latency.failed.has("latency"),
-    );
+    const seats = stage.seats;
     const stalled =
       seats.length > 0 &&
       seats.every((seat) => recovering(stage, seat, at) || quiet(stage, seat, at));
-    if (stalled === this.#stalled) return;
-    this.#stalled = stalled;
+    if (stalled === stage.stalled) return;
+    stage.stalled = stalled;
     this.#breakContinuity();
     if (!stalled) {
-      this.#live.reset(this.#counts(stage), this.#clock.read());
+      stage.resetLive(this.#clock.read());
       return this.#emit({ type: "stall", stall: null });
     }
-    stage.disturbed = true;
+    stage.early = "excluded";
     const reported = seats.find((seat) => seat.recovery)?.recovery?.stall;
     this.#emit({
       type: "stall",
@@ -1196,19 +1049,11 @@ export class Run {
     });
   }
 
-  #latencyStall(seat: Seat, detail: string): void {
-    const stage = this.#stage!;
-    if (seat.server.latency.failed.has(stage.activity.stage) || seat.latencyStall) return;
-    seat.latencyStall = { at: this.#clock.activeMs(), detail };
-    this.#updateStalled();
-  }
-
   /** A population that stayed down too long fails; loaded latency alone never removes a throughput participant. */
   #failLatency(stage: StageRun, seat: Seat, detail: string): void {
     if (stage.activity.stage === "latency")
       return this.#remove(seat.server, "connection-lost", detail);
     seat.latencyStall = null;
-    seat.server.latency.fail(stage.activity.stage);
     this.#failure(seat.server, "latency", "connection-lost", detail);
   }
 
@@ -1232,19 +1077,16 @@ export class Run {
   ): void {
     const stage = this.#stage;
     if (server.removed || !stage || !this.#current(stage)) return;
-    const seat = stage.seats.get(server.id);
+    const seat = stage.seats.find((seat) => seat.server === server);
     this.#disturb(stage);
+    stage.seats = stage.seats.filter((each) => each !== seat);
     if (stage.activity.stage === "latency") {
-      server.latency.fail("latency");
-      if (seat) seat.latencyStall = null;
+      server.removed = reason === "server-stopped";
       this.#failure(server, "latency", reason, message);
-      if (reason === "server-stopped") {
-        server.removed = true;
-        seat?.resources.discard(true);
-      }
+      seat?.resources.discard(true);
       this.#updateStalled();
       if (!this.#participants().length) return this.#finish();
-      if (!this.#latencyParticipants().length) this.#skip(stage);
+      if (!this.#latencyParticipants().length) void this.#endStage(stage);
       return;
     }
     server.removed = true;
@@ -1261,86 +1103,56 @@ export class Run {
       // Failed-stage shutdown accounts for buffered probes before the worker goes.
       seat.resources.discard(true);
     }
-    this.#live.drop(server.id);
-    this.#failure(server, "throughput", reason, message, direction);
-    if (unreached(reason)) void this.#signedOut(server, stage.activity.stage);
+    stage.live.drop(server.id);
+    const failure = this.#failure(server, "throughput", reason, message, direction);
+    if (failure && unreached(reason)) void this.#signedOut(server.prepared, failure);
     this.#updateStalled();
     const survivors = this.#participants();
     // A sole server that measured something and did not stop skips to its next stage; otherwise the run ends with what it has.
     if (!survivors.length)
-      return this.#servers.length === 1 && this.#measured() && reason !== "server-stopped"
-        ? this.#skip(stage)
+      return this.#servers.length === 1 && this.#measuredAnyStage && reason !== "server-stopped"
+        ? void this.#endStage(stage)
         : this.#finish();
-    if (stage.phase === "measuring" && stage.activity.transfer.length)
+    if (stage.phase === "measuring")
       this.#aggregate.dropout(
         survivors.map(({ id }) => id),
         this.#clock.runMs(),
       );
-    if (this.#boundary(stage)) this.#tick();
+    this.#boundary(stage);
   }
 
   /** A withdrawn sign-in first shows as a broken or silent stream; once the check says it ended, the server's failure becomes a sign-in. */
-  async #signedOut(server: Participant, stage: Stage): Promise<void> {
-    if (!(await server.prepared.auth.ended().catch(() => false)) || this.#state !== "running")
-      return;
-    const failure = this.#failures.find(
-      (f) => f.serverId === server.id && f.stage === stage && f.scope === "throughput",
-    );
-    if (!failure || !unreached(failure.reason)) return;
-    Object.assign(failure, {
-      reason: "sign-in-required",
-      message: failureSentence(
-        { reason: "sign-in-required", scope: failure.scope, stage },
-        server.prepared.server.name,
-      ),
-    });
-    this.#emit({ type: "failure", failure, start: false });
-  }
-
-  /** With nobody left to measure, the stage ends now and keeps whatever its evidence supports. */
-  #skip(stage: StageRun): void {
-    if (stage.phase === "finalizing" || stage.phase === "settled") return;
-    for (const segment of this.#segments)
-      if (segment.activity.stage === stage.activity.stage)
-        this.#elapsed = Math.max(this.#elapsed, segment.end);
-    if (stage.phase === "preparing") return void this.#endStage(stage);
-    queueMicrotask(() => this.#tick());
+  async #signedOut({ server, auth }: PreparedServer, failure: ServerFailure): Promise<void> {
+    const ended = await auth.ended(this.#lifetime.signal).catch(() => false);
+    if (!ended || this.#state !== "running") return;
+    const revised: ServerFailure = { ...failure, reason: "sign-in-required" };
+    revised.message = failureSentence(revised, server.name);
+    this.#failures[this.#failures.indexOf(failure)] = revised;
+    this.#emit({ type: "failure", failure: revised, start: false });
   }
 
   /** A page gap starts a new interval before any evidence after it applies; true when one did. */
   #resumeAfterGap(stage: StageRun): boolean {
     this.#clock.read();
     if (!this.#clock.takeGap()) return false;
-    // The timeline left the gap out, so the stage's end moved.
     if (stage.phase === "warmup" || stage.phase === "measuring")
-      for (const seat of active(stage)) seat.resources.replanned();
+      for (const seat of stage.seats) seat.resources.replanned();
     if (stage.phase !== "measuring") return false;
-    this.#resumeEvidence(stage);
-    return true;
-  }
-
-  /** After a page gap, evidence resumes in a new interval; the one before it still counts. */
-  #resumeEvidence(stage: StageRun): void {
     this.#disturb(stage);
-    this.#live.reset(this.#counts(stage), this.#clock.read());
+    stage.resetLive(this.#clock.read());
     this.#breakContinuity();
-    if (stage.activity.stage === "latency") return;
-    for (const seat of active(stage)) seat.up = null;
-    this.#aggregate.begin(
-      stage.activity.stage,
-      active(stage).map(({ server }) => server.id),
-      this.#clock.runMs(),
-      "evidence-resumed",
-    );
-    this.#boundary(stage);
+    if (stage.activity.stage === "latency") return true;
+    for (const seat of stage.seats) seat.up = null;
+    this.#aggregate.begin(stage.activity.stage, stage.ids, this.#clock.runMs(), "evidence-resumed");
+    this.#aggregate.observe(this.#snapshot(stage));
+    return true;
   }
 
   /** A stall, dropout or gap restarts the steadiness window and rules out finishing this stage early. */
   #disturb(stage: StageRun): void {
-    stage.disturbed = true;
+    stage.early = "excluded";
     this.#aggregate.resetStability();
-    if (stage.activity.stage === "latency")
-      for (const server of this.#servers) server.latency.idle.reset();
+    for (const seat of stage.seats) seat.idle = undefined;
   }
 
   #breakContinuity(): void {
@@ -1351,11 +1163,11 @@ export class Run {
 
   /** A steady window starts at a tick, where lanes have not yet reported their latest bytes; their counts there replace it. */
   async #exactStart(stage: StageRun, start: Boundary): Promise<void> {
-    const seats = active(stage);
+    const seats = stage.seats;
     const at = this.#clock.start + start.atMs;
     const counts = await Promise.all(seats.map((seat) => seat.resources.countAt(at)));
     if (!this.#current(stage)) return;
-    const down: Record<string, number> = {};
+    const down: Record<string, number> = Object.create(null);
     seats.forEach((seat, index) => {
       const count = counts[index];
       if (count != null) down[seat.server.id] = count;
@@ -1365,215 +1177,156 @@ export class Run {
 
   /** Scores the measured window; true when that confirmed an early finish and cut the timeline there. */
   #evaluate(stage: StageRun): boolean {
-    const segment = this.#shown;
-    if (
-      !segment ||
-      !this.#segments.includes(segment) ||
-      segment.phase === "warmup" ||
-      stage.phase !== "measuring" ||
-      !this.#plan.adaptive
-    )
+    if (stage.phase !== "measuring" || stage.early !== "possible" || !this.#plan.adaptive)
       return false;
-    const latency = segment.phase === "latency";
-    const seats = latency
-      ? active(stage).filter((seat) => !seat.server.latency.failed.has("latency"))
-      : active(stage);
-    // Completion respects the least stable and least sampled path without pooling populations.
-    const scores: Confidence[] = latency
-      ? seats.map((seat) => seat.server.latency.idle.confidence())
-      : [];
-    const confidence = latency
-      ? scores.length
-        ? {
-            score: Math.min(...scores.map(({ score }) => score)),
-            sampleCount: Math.min(...scores.map(({ sampleCount }) => sampleCount)),
-          }
-        : { score: 0, sampleCount: 0 }
-      : this.#aggregate.confidence();
-    if (!latency) {
+    const durationMs = this.#duration(stage);
+    const elapsedMs = this.#elapsed - stage.start;
+    if (elapsedMs >= durationMs) return false;
+    let confirmed: boolean;
+    if (stage.activity.stage === "latency") {
+      stage.evaluatedAt = this.#clock.read();
+      const seats = stage.seats;
+      confirmed =
+        seats.length > 0 &&
+        seats.every(
+          (seat) =>
+            !seat.latencyStall &&
+            latencyMayFinish({
+              intervalMs: CADENCE_MS[this.#plan.pingCadence],
+              elapsedMs,
+              durationMs,
+              confidence: seat.idle!.confidence(),
+            }),
+        );
+    } else {
       const before = this.#aggregate.stableStart;
-      this.#aggregate.trackStable(confidence.score);
+      this.#aggregate.trackStable(this.#aggregate.confidence().score);
       const start = this.#aggregate.stableStart;
       if (start && start !== before && stage.activity.transfer.includes("down"))
         void this.#exactStart(stage, start);
+      confirmed = transferMayFinish(this.#aggregate.steadyError, elapsedMs, durationMs);
     }
-    stage.evaluatedAt = this.#clock.read();
-    const at = this.#clock.activeMs();
-    const durationMs = segment.end - segment.start;
-    const eligible =
-      !stage.disturbed &&
-      !seats.some((seat) => recovering(stage, seat, at)) &&
-      (latency
-        ? seats.length > 0 &&
-          latencyMayFinish({
-            intervalMs: CADENCE_MS[this.#plan.pingCadence],
-            elapsedMs: this.#elapsed - segment.start,
-            durationMs,
-            confidence,
-          })
-        : transferMayFinish(
-            this.#aggregate.steadyError,
-            this.#elapsed - segment.start,
-            durationMs,
-          ));
-    if (!eligible) return false;
-    const total = this.#segments.at(-1)!.end;
-    this.#segments = truncate(this.#segments, segment, this.#elapsed);
-    if (this.#segments.at(-1)!.end < total) stage.finishedEarly = true;
-    return true;
+    if (confirmed) stage.early = "confirmed";
+    return confirmed;
   }
 
   /** Each participant stops as soon as its own final evidence is known. */
   async #endStage(stage: StageRun): Promise<void> {
     if (stage.phase === "finalizing" || stage.phase === "settled") return;
     const preparing = stage.phase === "preparing";
+    const warmup = stage.phase === "warmup";
     stage.phase = "finalizing";
     const name = stage.activity.stage;
-    stage.plan = {
-      planned: planned(this.#plan, name),
-      durationMs: this.#plan.duration[`${name}Ms`],
-      early: stage.finishedEarly,
-    };
+    const durationMs = this.#duration(stage);
+    const plan = { planned: true, durationMs, early: stage.early === "confirmed" };
     stage.closedAt = this.#clock.activeMs();
     stage.sealedAt = this.#clock.read();
     this.#clock.hold();
-    const shown = this.#shown!;
+    this.#cancelTimer();
     if (!preparing) {
-      // An early finish cut the shown segment short; the stage shows where it ended.
-      const segment =
-        this.#segments.find(
-          (each) => each.phase === shown.phase && each.activity === shown.activity,
-        ) ?? shown;
-      this.#show(segment, "finalizing");
-      const budgetMs = segment.end - segment.start;
-      this.#emit({
-        type: "progress",
-        elapsedMs: Math.min(budgetMs, this.#elapsed - segment.start),
-        budgetMs,
-      });
+      const elapsedMs = this.#elapsed - stage.start;
+      const budgetMs = plan.early ? elapsedMs : warmup ? this.#plan.duration.warmupMs : durationMs;
+      this.#show(stage, warmup ? "warmup" : name, "finalizing");
+      if (!this.#current(stage)) return;
+      this.#emit({ type: "progress", elapsedMs: Math.min(elapsedMs, budgetMs), budgetMs });
+      if (!this.#current(stage)) return;
     }
-    const finishing = new Map<Seat, Promise<void>>();
-    const finish = (seat: Seat) => {
-      if (!finishing.has(seat))
-        finishing.set(
-          seat,
-          seat.resources.finish().catch(() => {}),
-        );
+    const finishing: Promise<void>[] = [];
+    const finish = ({ resources }: Seat) => {
+      finishing.push(resources.finish().catch(() => resources.discard(true)));
     };
-    if (stage.measured && stage.activity.transfer.length) await this.#finalBoundary(stage, finish);
+    if (!stage.measured) stage.release();
+    else if (stage.activity.transfer.length) await this.#finalBoundary(stage, finish);
+    else for (const seat of stage.seats) finish(seat);
     if (!this.#current(stage)) return;
-    for (const seat of active(stage))
-      if (seat.latencyStall) this.#failLatency(stage, seat, seat.latencyStall.detail);
-    for (const seat of active(stage)) finish(seat);
-    await abortable(Promise.all(finishing.values()), this.#stopped.signal).catch(() => {
+    if (stage.measured)
+      for (const seat of stage.seats)
+        if (seat.latencyStall) this.#failLatency(stage, seat, seat.latencyStall.detail);
+    await abortable(Promise.all(finishing), this.#stopped.signal).catch(() => {
+      if (!this.#current(stage)) return;
       stage.cut = true;
-      for (const seat of finishing.keys()) seat.resources.discard(true);
+      for (const seat of stage.seats) seat.resources.discard(true);
     });
     if (!this.#current(stage)) return;
     stage.phase = "settled";
-    // Readiness waits and checkpoints end with their stage.
-    stage.abort.abort();
+    this.#plans[name] = plan;
+    this.#settle(stage);
+    stage.release();
     for (const { buckets } of this.#servers) buckets.flush(this.#elapsed);
-    for (const seat of stage.seats.values()) {
-      seat.recovery?.abort.abort();
-      seat.recovery = seat.latencyStall = null;
-      const summary = seat.server.latency.summary(name);
-      this.#emit({ type: "summary", serverId: seat.server.id, stage: name, summary });
+    if (!this.#current(stage)) return;
+    for (const { id, latency } of this.#servers) {
+      const summary = latency.summary(name);
+      this.#emit({ type: "summary", serverId: id, stage: name, summary });
       if (!this.#current(stage)) return;
     }
-    if (this.#stalled) {
-      this.#stalled = false;
+    if (stage.stalled) {
       this.#emit({ type: "stall", stall: null });
       if (!this.#current(stage)) return;
     }
-    this.#settle(name);
-    const { stages } = graded({
+    const result = graded({
       ...this.#results,
       stages: this.#statuses(),
       multiServer: this.details(),
     });
-    this.#emit({
-      type: "stageEnd",
-      stage: name,
-      status: stages[name],
-      results: { ...this.#results },
-    });
-    // A handler may have ended or stopped the run.
+    this.#emit({ type: "stageEnd", stage: name, result });
     if (!this.#current(stage)) return;
-    this.#tickAt = this.#clock.resume();
-    // A live change during the stage end may have replaced or removed the next segment.
-    const next = segmentAt(this.#segments, this.#elapsed);
+    const next = activities(this.#plan).find(({ stage }) => changeable(name, stage));
     if (this.#finishing || !next) return this.#complete();
     if (this.#stopped.signal.aborted) return this.abort();
-    this.#prepare(next);
+    void this.#prepare(next);
   }
 
-  /** Terminal evidence after this boundary cannot change measured totals or rates. */
+  async #flush(stage: StageRun, seats: Seat[], boundary: Boundary): Promise<void> {
+    const reads = await Promise.all(
+      seats.map(async (seat) => {
+        seat.flushing = true;
+        const at = await seat.resources.flush(stage.sealedAt);
+        if (at !== null) seat.flushing = false;
+        return at ?? -Infinity;
+      }),
+    );
+    const last = Math.max(...reads);
+    boundary.atMs = Number.isFinite(last)
+      ? Math.max(last, stage.sealedAt) - this.#clock.start
+      : this.#clock.runMs();
+    for (const seat of seats) {
+      seat.flushing = false;
+      boundary.down[seat.server.id] = seat.down;
+    }
+  }
+
   async #finalBoundary(stage: StageRun, finish: (seat: Seat) => void): Promise<void> {
-    const seats = active(stage);
     const { transfer } = stage.activity;
-    const upload = transfer.includes("up");
     const boundary = this.#snapshot(stage);
     const at = stage.closedAt;
-    // Judged as the window closed: a final checkpoint answered late must not make a server that was moving silent.
-    const silent = new Set(seats.filter((seat) => silence(stage, seat, at)));
-    const retrying = new Set(seats.filter((seat) => recovering(stage, seat, at)));
-    // Bytes lanes counted but had not reported still count: every server's lanes answer at one cutoff, where the download boundary closes.
-    const flushed = transfer.includes("down")
-      ? (async () => {
-          for (const seat of seats) seat.flushing = true;
-          const cutoff = this.#clock.read();
-          const answers = await Promise.allSettled(
-            seats.map((seat) => seat.resources.flush(cutoff)),
-          );
-          const read = answers.flatMap((answer) =>
-            answer.status === "fulfilled" && answer.value !== null ? [answer.value] : [],
-          );
-          const readMs = read.length ? Math.max(...read) - this.#clock.start : this.#clock.runMs();
-          boundary.atMs = Math.max(boundary.atMs, readMs);
-          for (const seat of seats) {
-            seat.flushing = false;
-            boundary.down[seat.server.id] = seat.down;
-          }
-        })()
-      : null;
-    const answers = await Promise.allSettled(
+    const seats = stage.seats;
+    const flush = transfer.includes("down") ? this.#flush(stage, seats, boundary) : null;
+    const answers = await Promise.all(
       seats.map(async (seat) => {
-        try {
-          const [checkpoint] = await Promise.all([
-            upload ? seat.resources.checkpoint(stage.abort.signal, true) : null,
-            flushed,
-          ]);
-          return checkpoint;
-        } finally {
-          finish(seat);
-        }
+        const quiet = transfer.find((dir) => silent(seat, dir, at));
+        const retrying = recovering(stage, seat, at);
+        const [checkpoint] = await Promise.allSettled([
+          transfer.includes("up") ? seat.resources.checkpoint(stage.abort.signal, true) : null,
+          flush,
+        ]);
+        if (this.#current(stage) && stage.seats.includes(seat)) finish(seat);
+        boundary.up[seat.server.id] = checkpoint.status === "fulfilled" ? checkpoint.value : null;
+        return { seat, quiet, retrying, checkpoint };
       }),
     );
     if (!this.#current(stage)) return;
-    seats.forEach((seat, index) => {
-      if (!upload) return;
-      const answer = answers[index]!;
-      const checkpoint = answer.status === "fulfilled" ? answer.value : null;
-      if (checkpoint) this.#hear(seat, checkpoint);
-      boundary.up[seat.server.id] = checkpoint;
-    });
-    this.#observe(stage, boundary, true);
-    seats.forEach((seat, index) => {
-      const answer = answers[index]!;
-      if (answer.status === "rejected" && answer.reason instanceof SignInRequired)
-        this.#remove(seat.server, "sign-in-required", answer.reason.message);
-    });
-    // Whoever is still silent, or still retrying a failure, leaves here as it would have mid-stage.
-    for (const seat of seats) {
-      const dir = silent.has(seat) ? silence(stage, seat, at) : undefined;
-      if (dir || (retrying.has(seat) && recovering(stage, seat, this.#clock.activeMs())))
-        this.#leave(seat, dir);
+    this.#aggregate.observe(boundary, true);
+    for (const { seat, quiet, retrying, checkpoint } of answers) {
+      if (checkpoint.status === "rejected" && checkpoint.reason instanceof SignInRequired) {
+        this.#remove(seat.server, "sign-in-required", checkpoint.reason.message);
+        continue;
+      }
+      if (checkpoint.status === "fulfilled" && checkpoint.value)
+        seat.hear(checkpoint.value, this.#clock.activeMs());
+      const dir = quiet && silent(seat, quiet, at) ? quiet : undefined;
+      if (dir || (retrying && recovering(stage, seat, at))) this.#leave(seat, dir);
     }
-    this.#aggregate.dropout(
-      active(stage).map(({ server }) => server.id),
-      this.#clock.runMs(),
-    );
+    this.#aggregate.dropout(stage.ids, this.#clock.runMs());
     this.#aggregate.close();
   }
 
@@ -1588,94 +1341,66 @@ export class Run {
   }
 
   /** A stage's results and status are reduced once, the moment it ends. */
-  #settle(name: Stage): void {
-    if (this.#settled.has(name)) return;
-    const stage = this.#stages.get(name);
-    const plan = stage?.plan ?? {
-      planned: planned(this.#plan, name),
-      durationMs: this.#plan.duration[`${name}Ms`],
-      early: false,
-    };
-    if (!stage && !plan.planned) {
-      this.#settled.set(name, { status: "not-run", plan });
-      return;
-    }
-    if (stage) this.#reduce(name, plan.early);
-    const measured = lanes(this.#results, name).every(Boolean);
-    // A result that spans too little of its planned time is kept, never complete: the rule History checks.
+  #settle(stage: StageRun): void {
+    const name = stage.activity.stage;
+    const plan = this.#plans[name]!;
+    this.#reduce(name, plan.early);
+    const results = lanes(this.#results, name);
+    const measured = results.every(Boolean);
     const short =
       measured &&
       name !== "latency" &&
       this.#aggregate.coveredMs(name) < plan.durationMs * minCoverage(plan.early);
-    if (stage && !this.#failed(name) && (short || !measured)) {
-      const ids =
-        name === "latency"
-          ? [this.#focus().id]
-          : (this.#aggregate.intervals.findLast((interval) => interval.stage === name)
-              ?.participants ?? this.#participants().map(({ id }) => id));
-      const detail = short
-        ? "Measured too little of the planned time"
-        : "Too little measured evidence for a result";
-      // A stage cut short says so, as does a latency focus without a path to probe.
-      const missing = stage.activity.transfer.filter(
-        (_, index) => !lanes(this.#results, name)[index],
-      );
-      const direction = name === "bidirectional" && missing.length === 1 ? missing[0] : undefined;
-      for (const id of ids) {
-        const prepared = this.#servers.find((server) => server.id === id)?.prepared;
-        const server = prepared?.server.name ?? id;
-        const message = short
-          ? shortSentence(name as TransferStage, server)
-          : name === "latency" && prepared && !prepared.latency
-            ? `Latency probes had no path to ${server}.`
-            : "";
-        this.#record(id, failureScope(name), "insufficient-evidence", detail, name, {
-          message,
-          direction,
-        });
-      }
+    const incomplete = !measured && !this.#failed(name);
+    const detail = short
+      ? "Measured too little of the planned time"
+      : "Too little measured evidence for a result";
+    if (name === "latency" && incomplete && !stage.seats.length) {
+      const { server } = this.#focus().prepared;
+      this.#record(server, "latency", "insufficient-evidence", detail, name, {
+        message: `Latency probes had no path to ${server.name}.`,
+      });
     }
-    // A server that stayed but measured too little for its own result says so, as the run does; the stage's status counts it.
-    if (stage)
-      for (const [id, seat] of stage.seats) {
-        const own =
-          name === "latency"
-            ? [seat.server.latency.result()]
-            : stage.activity.transfer.map((dir) => {
-                const result = this.#aggregate.serverResult(name, dir, id);
-                const changes = stage.changes.get(id)?.[dir];
-                this.#own.set(
-                  `${name}\t${dir}\t${id}`,
-                  result && changes ? { ...result, changes } : result,
-                );
-                return result;
-              });
-        const missing = stage.activity.transfer.filter((_, index) => !own[index]);
-        if (!own.every(Boolean) && !this.#failed(name, id))
-          this.#record(
-            id,
-            failureScope(name),
-            "insufficient-evidence",
-            "Too little measured evidence for a result",
-            name,
-            { direction: missing.length === 1 ? missing[0] : undefined },
-          );
+    for (const { server } of stage.seats) {
+      let direction: Direction | undefined;
+      if (name === "latency") {
+        if (server.latency.result()) continue;
+      } else {
+        const missing = stage.activity.transfer.filter((dir, index) =>
+          incomplete ? !results[index] : !this.#aggregate.serverResult(name, dir, server.id),
+        );
+        if (!short && !missing.length) continue;
+        if (missing.length === 1) direction = missing[0];
       }
-    const status = stageStatus(lanes(this.#results, name), this.#failed(name));
-    this.#settled.set(name, { status, plan });
+      this.#record(
+        server.prepared.server,
+        failureScope(name),
+        "insufficient-evidence",
+        detail,
+        name,
+        {
+          message: short ? shortSentence(name, server.prepared.server.name) : undefined,
+          direction,
+        },
+      );
+    }
   }
 
-  #statuses(): Record<Stage, StageStatus> {
-    return Object.fromEntries(
-      STAGES.map((stage) => [stage, this.#settled.get(stage)?.status ?? "not-run"]),
-    ) as Record<Stage, StageStatus>;
+  #statuses(
+    evidence: Parameters<typeof lanes>[0] = this.#results,
+    id?: string,
+  ): Record<Stage, StageStatus> {
+    return perStage((name) => {
+      if (!this.#plans[name]?.planned) return "not-run";
+      const own = lanes(evidence, name);
+      const failed = this.#failed(name, id);
+      return id && !failed && !own.some(Boolean) ? "not-run" : stageStatus(own, failed);
+    });
   }
 
   #reduce(name: Stage, early: boolean): void {
-    if (name === "latency") {
-      this.#results.latency = this.#focus().latency.result();
-      return;
-    }
+    this.#results.latency = this.#focus().latency.result();
+    if (name === "latency") return;
     const { down, up } = this.#aggregate.settle(name, early);
     if (name === "bidirectional") {
       const both = down && up && this.#wire([...(down.window.down ?? []), ...(up.window.up ?? [])]);
@@ -1716,7 +1441,7 @@ export class Run {
   }
 
   #record(
-    serverId: string,
+    { id: serverId, name }: ServerIdentity,
     scope: Role,
     reason: FailureReason,
     detail: string,
@@ -1731,10 +1456,6 @@ export class Run {
       this.#failures.some((f) => f.serverId === serverId && f.stage === stage && f.scope === scope)
     )
       return null;
-    const name =
-      this.#servers.find(({ id }) => id === serverId)?.prepared.server.name ||
-      this.#startFailures.find(({ server }) => server.id === serverId)?.server.name ||
-      serverId;
     const failure = {
       serverId,
       stage,
@@ -1757,27 +1478,30 @@ export class Run {
     reason: FailureReason,
     message: string,
     direction?: Direction,
-  ): void {
+  ): ServerFailure | null {
     const stage = this.#stage?.activity.stage;
-    const failure = stage && this.#record(server.id, scope, reason, message, stage, { direction });
+    if (!stage) return null;
+    if (scope === "latency") server.latency.fail(stage);
+    const failure = this.#record(server.prepared.server, scope, reason, message, stage, {
+      direction,
+    });
     if (failure) this.#emit({ type: "failure", failure, start: false });
+    return failure;
   }
 
   #complete(): void {
     if (this.#state !== "running") return;
-    this.#state = "completed";
     const durationMs = this.#clock.runMs();
-    for (const stage of STAGES) this.#settle(stage);
-    const stages = this.#statuses();
-    const plans = Object.fromEntries(
-      STAGES.map((stage) => [stage, this.#settled.get(stage)!.plan]),
-    ) as StagePlans;
+    for (const stage of STAGES)
+      this.#plans[stage] ??= {
+        planned: planned(this.#plan, stage),
+        durationMs: this.#plan.duration[`${stage}Ms`],
+        early: false,
+      };
+    const plans = this.#plans as StagePlans;
     const focus = this.#focus().latency;
-    // The latency headline, its stages and the added latency all come from the one focus the result names.
-    if (this.#stages.has("latency")) {
-      this.#results.latency = focus.result();
-      stages.latency = stageStatus([this.#results.latency], this.#failed("latency"));
-    }
+    this.#results.latency = focus.result();
+    const stages = this.#statuses();
     // A stage measured without every selected server is partial, as History reads any record.
     const result: RunResult = graded({
       ...this.#results,
@@ -1788,55 +1512,43 @@ export class Run {
       startedAt: this.#clock.startedAt,
       durationMs,
     });
-    this.#release();
-    this.#emit({ type: "complete", result, plans });
+    this.#release({ type: "complete", result, plans });
   }
 
-  #release(): void {
-    this.#minting.abort();
+  #release(event: Extract<RunEvent, { type: "complete" | "aborted" }>): void {
+    this.#state = "done";
+    if (event.type === "aborted")
+      for (const { buckets } of this.#servers) buckets.flush(this.#elapsed);
+    this.#lifetime.abort();
+    this.#stopped.abort();
     this.#cancelTimer();
-    const stage = this.#stage;
-    if (stage) {
-      stage.abort.abort();
-      for (const seat of stage.seats.values()) {
-        seat.recovery?.abort.abort();
-        seat.recovery = seat.latencyStall = null;
-        if (stage.phase !== "settled") seat.resources.discard();
-      }
-    }
+    this.#stage?.release();
+    this.#stage = null;
     this.#aggregate.close();
     for (const server of this.#servers) {
       server.latency.close();
       server.prepared.link.bus.park();
     }
+    this.#emit(event);
+    this.#handlers.clear();
   }
 
   #summary(server: Participant): ServerMeasurementSummary {
     const { id, prepared, latency } = server;
     const { throughput } = prepared;
     const result = (stage: TransferStage, dir: Direction) => {
-      const key = `${stage}\t${dir}\t${id}`;
-      return this.#own.has(key)
-        ? this.#own.get(key)!
-        : this.#aggregate.serverResult(stage, dir, id);
+      const own = this.#aggregate.serverResult(stage, dir, id);
+      const changes = server.changes[stage]?.[dir];
+      return own && changes ? { ...own, changes } : own;
     };
     const evidence = {
       latency: latency.result(),
       download: result("download", "down"),
       upload: result("upload", "up"),
-      bidirectional: this.#stages.has("bidirectional")
+      bidirectional: this.#results.bidirectional
         ? { down: result("bidirectional", "down"), up: result("bidirectional", "up") }
         : null,
     };
-    // A server that left the run before a stage began did not run it, unless the stage was charged to it.
-    const joined = (stage: Stage) =>
-      !!this.#stages.get(stage)?.seats.has(id) || this.#failed(stage, id);
-    const status = (stage: Stage): StageStatus =>
-      (this.#settled.get(stage)?.status ?? "not-run") === "not-run" ||
-      (stage === "latency" && !prepared.latency && !this.#failed(stage, id)) ||
-      !joined(stage)
-        ? "not-run"
-        : stageStatus(lanes(evidence, stage), this.#failed(stage, id));
     return {
       server: prepared.server,
       engineVersion: prepared.discovery.engineVersion,
@@ -1856,10 +1568,7 @@ export class Run {
       latencyByStage: latency.summaries(),
       addedLatency: latency.addedLatency(),
       totalBytes: this.#aggregate.totals(id),
-      stages: Object.fromEntries(STAGES.map((stage) => [stage, status(stage)])) as Record<
-        Stage,
-        StageStatus
-      >,
+      stages: this.#statuses(evidence, id),
     };
   }
 }

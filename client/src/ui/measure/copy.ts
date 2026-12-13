@@ -32,7 +32,7 @@ export const CHIPS = {
   off: "Off",
   offNext: "Off next test",
   purpose: {
-    latency: "Round trip to the server",
+    latency: TIP.idleLatencyStage,
     download: "Data received from the server",
     upload: "Data sent to the server",
     bidirectional: "Both directions at once",
@@ -56,7 +56,7 @@ export const FACT = {
   range: { label: "Range", tip: TIP.latencyRange },
   replies: { label: "Replies", tip: TIP.replies },
   timeouts: { label: "Timeouts", tip: TIP.timeouts },
-  combined: { label: "Down + up", tip: "" },
+  combined: { label: "Down + up", tip: "Download and upload are added before rounding." },
 } as const;
 export type FactKey = keyof typeof FACT;
 
@@ -67,6 +67,9 @@ export const CARDS = {
   timeout: "timeout",
   probeTimeout: "Probe timeout",
   rate: "Rate",
+  sampling: "Collecting samples…",
+  graphScope: "Transfer graphs combine all servers.",
+  showAll: "Show all servers",
   idleOverTime: "Idle latency over time",
   overTime: (stage: string) => `${stage} over time`,
 } as const;

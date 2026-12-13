@@ -1,5 +1,5 @@
 // One HTTP fetch lane (api/upload.md): a counted download loop or an upload loop of sized POSTs.
-import { release } from "../../protocol/documents";
+import { readBody, release } from "../../protocol/documents";
 import type { LaneCommand, LaneReport } from "../../protocol/messages";
 import { ByteReports, countBytes, largestPost, partBytes, randomBlock } from "../lanes/bytes";
 import { downloadRefused, lost, refused } from "../lanes/endings";
@@ -15,8 +15,6 @@ const MIN_POST_BYTES = 128 * 1024;
 /** Initial POST size on high-RTT paths (>= 80 ms) so ramp completes inside warmup without oversized tail POSTs. */
 const HIGH_RTT_POST_BYTES = 512 * 1024;
 const HIGH_RTT_MS = 80;
-/** An upload's answer is a short record; a peer that sends more is not kept waiting for. */
-const MAX_ANSWER_BYTES = 64 * 1024;
 /** Bodies last at least this long: while the stage's end is unknown, so the last ends in its warmup, and past its end, so a stop waits for one. */
 const SHORT_BODY_MS = 250;
 /** A stop waits for a body ending this soon; a later one, as an early finish leaves, is cut. */
@@ -28,13 +26,13 @@ const ignore = () => {};
 /** The lane in this worker; a stop ends it and silences it, so the worker can carry another. */
 let lane = new AbortController();
 let running: Promise<unknown> = Promise.resolve();
-let stopping = false;
-let parking = false;
-const post = (report: LaneReport) => stopping || parking || postMessage(report);
+let ending: "park" | "stop" | null = null;
+const post = (report: LaneReport) => ending || postMessage(report);
 const counter = () =>
   new ByteReports(
-    (bytes, epoch, edges) =>
-      stopping || postMessage({ type: "bytes", bytes, epoch, edges } satisfies LaneReport),
+    (bytes, measured, edges) =>
+      ending === "stop" ||
+      postMessage({ type: "bytes", bytes, measured, edges } satisfies LaneReport),
   );
 let reports = counter();
 let body = new Blob();
@@ -46,45 +44,33 @@ let bodyEnd: number | null = null;
 self.onmessage = (event: MessageEvent<LaneCommand>) => {
   if (event.source !== null) return;
   const { data } = event;
-  if (data.type === "measure") {
-    reports.measure(data.epoch, data.at - performance.timeOrigin);
-    return reports.edgesFrom(data.at - performance.timeOrigin);
-  }
+  if (data.type === "measure") return reports.measure(data.at - performance.timeOrigin);
   if (data.type === "flush") return postMessage(reports.flushed(data.at));
   if (data.type === "until") return void (until = data.until);
-  if (data.type === "park") return void (stopping || parking || park());
-  if (data.type === "stop") return void (stopping ? lane.abort() : stop());
+  if (data.type === "park" || data.type === "stop") return void stop(data.type);
   const { signal } = lane;
-  // A rejection in a worker never reaches the owner's error handler, so it ends the lane as a break.
   running = (data.type === "download" ? download(data, signal) : upload(data, signal)).then(
     post,
     (error) => post({ type: "broken", detail: String(error) }),
   );
 };
 
-/** Aborts the active request to free its HTTP/1.1 connection slot for control traffic while keeping the epoch's byte ledger intact. */
-async function park(): Promise<void> {
-  parking = true;
-  lane.abort();
+/** A stop lets a timed body end soon. Parking cuts it at once but keeps its count for the final cutoff. */
+async function stop(reason: "park" | "stop"): Promise<void> {
+  if (ending || reason === "park" || bodyEnd === null || bodyEnd - performance.now() > STOP_WAIT_MS)
+    lane.abort();
+  if (ending === "stop") return;
+  ending = reason;
   await running;
-  reports.flush();
-  lane = new AbortController();
-  bodyEnd = null;
-  parking = false;
-  if (!stopping) postMessage({ type: "parked" } satisfies LaneReport);
-}
-
-/** A timed body ending soon ends on the server's clock, which keeps its connection; any other request is cut. */
-async function stop(): Promise<void> {
-  stopping = true;
-  if (bodyEnd === null || bodyEnd - performance.now() > STOP_WAIT_MS) lane.abort();
-  await running;
+  if (ending !== reason) return;
+  if (reason === "park") {
+    reports.flush();
+    return postMessage({ type: "parked" } satisfies LaneReport);
+  }
   lane = new AbortController();
   reports = counter();
   body = new Blob();
-  until = null;
-  stopping = false;
-  parking = false;
+  ending = null;
   postMessage({ type: "stopped" } satisfies LaneReport);
 }
 
@@ -92,21 +78,8 @@ async function download(
   command: Extract<LaneCommand, { type: "download" }>,
   signal: AbortSignal,
 ): Promise<LaneReport> {
+  const { url, request, streams, timed } = command;
   until = command.until;
-  try {
-    return await bodies(command, signal);
-  } finally {
-    bodyEnd = null;
-  }
-}
-
-/** Bodies fetched again until the lane stops: timed ones end on the server's clock at `until`, and a stop takes the
- *  current one's end; an untimed one is cut. */
-async function bodies(
-  { url, request, epoch, streams, timed }: Extract<LaneCommand, { type: "download" }>,
-  signal: AbortSignal,
-): Promise<LaneReport> {
-  reports.measure(epoch);
   reports.share(streams);
   const init: RequestInit = {
     ...request,
@@ -114,8 +87,8 @@ async function bodies(
     priority: "low",
     signal,
   } as RequestInit;
-  for (;;) {
-    try {
+  try {
+    for (;;) {
       const sentAt = performance.now();
       const left = until === null ? null : until - performance.timeOrigin - sentAt;
       const ms = !timed ? Infinity : Math.ceil(Math.max(SHORT_BODY_MS, left ?? 0));
@@ -125,7 +98,6 @@ async function bodies(
       const response = await fetch(timed ? `${url}&ms=${ms}${last}` : url, init);
       if (!response.ok || !response.body) {
         release(response);
-        reports.flush();
         return { type: "ended", ending: downloadRefused(response) };
       }
       let read = 0;
@@ -134,31 +106,15 @@ async function bodies(
         reports.count(bytes);
       });
       reports.flush();
-      if (stopping || parking) return { type: parking ? "parked" : "stopped" };
+      if (ending) return { type: "stopped" };
       // Fetching again at once would spin as fast as the short answers come; the owner paces a reopen.
       if (performance.now() - sentAt < ms && read < MIN_DOWNLOAD_BYTES)
         return { type: "ended", ending: lost("the download ended early") };
-    } catch (error) {
-      // Bytes counted before the break still count.
-      reports.flush();
-      return { type: "broken", detail: String(error) };
     }
+  } finally {
+    bodyEnd = null;
+    reports.flush();
   }
-}
-
-/** Reads an answer to its end without keeping it; false, the rest canceled, once past MAX_ANSWER_BYTES. */
-async function drained(response: Response): Promise<boolean> {
-  const reader = response.body?.getReader();
-  if (!reader) return true;
-  let seen = 0;
-  try {
-    for (let read = await reader.read(); !read.done; read = await reader.read())
-      if ((seen += read.value.byteLength) > MAX_ANSWER_BYTES) {
-        reader.cancel().catch(ignore);
-        return false;
-      }
-  } catch {}
-  return true;
 }
 
 function repeated(part: Blob, bytes: number): Blob {
@@ -200,40 +156,37 @@ async function upload(
   let turnaround = rttMs;
   for (;;) {
     const startedAt = performance.now();
-    try {
-      const response = await fetch(url, {
-        ...request,
-        method: "POST",
-        body: bytes === body.size ? body : body.slice(0, bytes),
-        priority: "low",
-        signal,
-      } as RequestInit);
-      // An unread echo pins the keep-alive connection the next POST needs; it is counted, never kept.
-      if (!(await drained(response)))
-        return { type: "broken", detail: "the upload answer was too large" };
-      if (!response.ok) return { type: "ended", ending: refused(response) };
-      const elapsedMs = performance.now() - startedAt;
-      post({ type: "posted", bytes, elapsedMs });
-      if (!(elapsedMs > 0)) continue;
-      let sendTimeMs = elapsedMs;
-      let sendMs = TARGET_POST_MS;
-      if (turnaround != null) {
-        turnaround = Math.min(turnaround, elapsedMs);
-        // Estimate wire send speed without turnaround overhead so small initial POSTs on long RTT paths ramp promptly.
-        sendTimeMs = Math.max(elapsedMs - turnaround, elapsedMs * 0.25);
-        sendMs = Math.min(MAX_POST_MS, Math.max(TARGET_POST_MS, TURNAROUNDS * turnaround));
-      }
-      const instant = (bytes * 1000) / sendTimeMs;
-      const weight = bytes < largest && elapsedMs < TARGET_POST_MS / 2 ? 0.5 : 0.3;
-      rate = rate ? weight * instant + (1 - weight) * rate : instant;
-      const want = (rate * sendMs * spread) / 1000;
-      const grow =
-        elapsedMs < sendMs / 4 ? bytes * 8 : elapsedMs < sendMs / 2 ? bytes * 4 : bytes * 2;
-      bytes = Math.floor(
-        Math.min(largest, Math.max(MIN_POST_BYTES, bytes / 2, Math.min(grow, want))),
-      );
-    } catch (error) {
-      return { type: "broken", detail: String(error) };
+    const response = await fetch(url, {
+      ...request,
+      method: "POST",
+      body: bytes === body.size ? body : body.slice(0, bytes),
+      priority: "low",
+      signal,
+    } as RequestInit);
+    // An unread echo pins the keep-alive connection the next POST needs; it is counted, never kept.
+    if ((await readBody(response)) === null)
+      return { type: "broken", detail: "the upload answer was too large" };
+    if (ending) return { type: "stopped" };
+    if (!response.ok) return { type: "ended", ending: refused(response) };
+    const elapsedMs = performance.now() - startedAt;
+    post({ type: "posted", bytes, elapsedMs });
+    if (!(elapsedMs > 0)) continue;
+    let sendTimeMs = elapsedMs;
+    let sendMs = TARGET_POST_MS;
+    if (turnaround != null) {
+      turnaround = Math.min(turnaround, elapsedMs);
+      // Estimate wire send speed without turnaround overhead so small initial POSTs on long RTT paths ramp promptly.
+      sendTimeMs = Math.max(elapsedMs - turnaround, elapsedMs * 0.25);
+      sendMs = Math.min(MAX_POST_MS, Math.max(TARGET_POST_MS, TURNAROUNDS * turnaround));
     }
+    const instant = (bytes * 1000) / sendTimeMs;
+    const weight = bytes < largest && elapsedMs < TARGET_POST_MS / 2 ? 0.5 : 0.3;
+    rate = rate ? weight * instant + (1 - weight) * rate : instant;
+    const want = (rate * sendMs * spread) / 1000;
+    const grow =
+      elapsedMs < sendMs / 4 ? bytes * 8 : elapsedMs < sendMs / 2 ? bytes * 4 : bytes * 2;
+    bytes = Math.floor(
+      Math.min(largest, Math.max(MIN_POST_BYTES, bytes / 2, Math.min(grow, want))),
+    );
   }
 }

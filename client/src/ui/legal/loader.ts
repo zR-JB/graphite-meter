@@ -8,13 +8,17 @@ import {
   type Decoded,
   type Decoder,
 } from "../../lib/decode";
-import { displayText, readJSON } from "../../protocol/documents";
+import { displayText, readJSON, release } from "../../protocol/documents";
 
 /** Decodes a link the page may follow, http(s), absolute or relative to the page. */
 const href: Decoder<string> = (value, path = "") => {
   const text = string(1, 2048)(value, path);
   const resolved = URL.parse(text, document.baseURI);
-  if (resolved?.protocol !== "https:" && resolved?.protocol !== "http:")
+  if (
+    (resolved?.protocol !== "https:" && resolved?.protocol !== "http:") ||
+    resolved.username ||
+    resolved.password
+  )
     throw new DecodeError(`${path} must be a web link`);
   return text;
 };
@@ -50,25 +54,15 @@ const LOAD_MS = 10_000;
 /** The server lists every crate it links, about 50 KiB of notices. This leaves room for many more. */
 const MAX_ABOUT_BYTES = 1024 * 1024;
 
-async function fetchAbout(): Promise<About> {
+export async function loadLegal(): Promise<About> {
   const response = await fetch(new URL("legal/about.json", document.baseURI), {
     credentials: "same-origin",
     headers: { Accept: "application/json" },
     signal: AbortSignal.timeout(LOAD_MS),
   });
   if (!response.ok) {
-    response.body?.cancel().catch(() => {});
+    await release(response);
     throw new Error(`legal notices returned ${response.status}`);
   }
   return about(await readJSON(response, MAX_ABOUT_BYTES));
-}
-
-let loaded: Promise<About> | null = null;
-
-export function loadLegal(): Promise<About> {
-  loaded ??= fetchAbout().catch((error: unknown) => {
-    loaded = null;
-    throw error;
-  });
-  return loaded;
 }

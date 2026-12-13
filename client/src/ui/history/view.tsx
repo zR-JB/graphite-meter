@@ -5,9 +5,10 @@ import { For } from "../../lib/dom";
 import { computed, signal, type Read } from "../../lib/signal";
 import { Icon } from "../kit/icon";
 import { roveTo } from "../kit/rove";
+import { Segments } from "../kit/segments";
 import { tip } from "../kit/tip";
 import type { Sort } from "./list";
-import { orders, SORT_LABEL } from "./model";
+import { orders, sortLabel } from "./model";
 
 // One History shows at a time, so one id serves its anchor.
 const ID = "history-view";
@@ -27,7 +28,6 @@ export function ViewControl(props: {
       props.onColumns(HISTORY_COLUMNS.filter((each) => each === column || shown.includes(each)));
     else if (shown.length > 1) props.onColumns(shown.filter((each) => each !== column));
   };
-  const check = (on: () => boolean) => <span>{() => on() && <Icon name="check" />}</span>;
   return (
     <div class="view-control">
       <button
@@ -37,7 +37,7 @@ export function ViewControl(props: {
         aria-expanded={() => String(open())}
         popovertarget={ID}
         style={`anchor-name: --${ID}`}
-        ref={tip(() => "Columns and sort order")}
+        ref={tip("Columns and sort order")}
       >
         <Icon name="columns" />
         Columns
@@ -52,12 +52,12 @@ export function ViewControl(props: {
         style={`position-anchor: --${ID}`}
         ontoggle={(event) => {
           open.set(event.newState === "open");
-          if (event.newState === "open")
+          if (event.newState === "open" && !event.currentTarget.contains(document.activeElement))
             event.currentTarget.querySelector<HTMLButtonElement>("button:enabled")?.focus();
         }}
       >
         <h3>
-          <span ref={tip(() => "Columns\nDate is always shown")}>Columns</span>
+          <span ref={tip("Columns\nDate is always shown")}>Columns</span>
         </h3>
         <div class="menu">
           {HISTORY_COLUMNS.map((column) => {
@@ -70,14 +70,14 @@ export function ViewControl(props: {
                 disabled={() => on() && props.columns().length === 1}
                 onclick={() => toggle(column)}
               >
-                {check(on)}
-                <span>{SORT_LABEL[column]}</span>
+                <span class="check" aria-hidden="true" />
+                <span>{sortLabel(column)}</span>
               </button>
             );
           })}
         </div>
         <h3>
-          <span ref={tip(() => "Sort by\nResults missing the value stay last")}>Sort by</span>
+          <span ref={tip("Sort by\nResults missing the value stay last")}>Sort by</span>
         </h3>
         {/* One tab stop, the chosen order; arrows, Home and End choose another. */}
         <div
@@ -105,26 +105,21 @@ export function ViewControl(props: {
                   tabindex={() => (chosen() ? 0 : -1)}
                   onclick={() => props.onSort(option(), naturalDescending(option()))}
                 >
-                  {check(chosen)}
-                  <span>{SORT_LABEL[option()]}</span>
+                  <span class="check" aria-hidden="true" />
+                  <span>{sortLabel(option())}</span>
                 </button>
               );
             }}
           </For>
         </div>
-        <div class="segmented" role="group" aria-label={() => `Order for ${SORT_LABEL[by()]}`}>
-          {() =>
-            orders(by()).map(({ descending, label }) => (
-              <button
-                type="button"
-                aria-pressed={() => String(props.sort().descending === descending)}
-                onclick={() => props.onSort(by.peek(), descending)}
-              >
-                {label}
-              </button>
-            ))
-          }
-        </div>
+        {() => (
+          <Segments
+            label={`Order for ${sortLabel(by())}`}
+            options={orders(by())}
+            value={() => props.sort().descending}
+            choose={(descending) => props.onSort(by.peek(), descending)}
+          />
+        )}
       </div>
     </div>
   );

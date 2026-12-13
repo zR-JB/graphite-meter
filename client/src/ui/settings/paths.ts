@@ -8,15 +8,12 @@ import {
   resolve,
   unresolvedReason,
 } from "../../engine/net/paths";
-import { TRANSPORT_KEY } from "../../engine/net/servers";
 import type {
   Discovery,
   HttpProtocol,
   LatencyTarget,
-  OriginTargets,
   Role,
   ServerIdentity,
-  TestConfig,
   ThroughputTarget,
 } from "../../engine/types";
 import { listed, READINESS, TRANSPORT, transportLabel, type Word } from "../../view/words";
@@ -78,9 +75,6 @@ export const pathSummary = (discovery: Discovery | null, role: Role, target: Pat
       ? "No path matches this choice"
       : null;
 
-const origins = (discovery: Discovery, role: Role) =>
-  discovery[role] as ReadonlyMap<string, OriginTargets<Target>>;
-
 function unavailable(
   discovery: Discovery | null,
   role: Role,
@@ -128,12 +122,11 @@ export function choices(
   role: Role,
   servers: readonly ServerIdentity[],
   views: ReadonlyMap<string, ServerView>,
-  config: TestConfig,
+  selected: string,
   page: Browser,
+  experimentalDatagrams = false,
 ): Choice[] {
-  const selected = config.transports[TRANSPORT_KEY[role]];
-  const datagrams =
-    role === "throughput" && (config.experimentalDatagramThroughput || selected === DATAGRAMS);
+  const datagrams = role === "throughput" && (experimentalDatagrams || selected === DATAGRAMS);
   const groups = datagrams
     ? [...GROUPS[role], [DATAGRAMS, TRANSPORT["webtransport-datagram"]] as const]
     : GROUPS[role];
@@ -141,24 +134,23 @@ export function choices(
     const view = servers[0] && views.get(servers[0].id);
     const known = view?.discovery ?? null;
     const observed = view?.[role].path?.target;
-    const targets = known
-      ? [...origins(known, role).values()]
-          .flatMap((entry) => entry.targets)
-          .filter(
-            (target) =>
-              target.transport !== "webtransport-datagram" || datagrams || target.id === selected,
-          )
-      : [];
-    const rows = [
-      ...groups
-        .filter(([value]) => value === "auto" || value === selected)
-        .map(([value, label]) => ({ value, label, group: value })),
-      ...targets.map((target) => ({
-        value: target.id,
-        label: describePath(known, role, observed?.id === target.id ? observed : target).label,
-        group: groupOf(target),
-      })),
-    ];
+    const rows = groups
+      .filter(([value]) => value === "auto" || value === selected)
+      .map(([value, label]) => ({ value, label, group: value }));
+    if (known) {
+      for (const { targets } of known[role].values()) {
+        for (const target of targets) {
+          if (target.transport === "webtransport-datagram" && !datagrams && target.id !== selected)
+            continue;
+          const shown = observed?.id === target.id ? observed : target;
+          rows.push({
+            value: target.id,
+            label: describePath(known, role, shown).label,
+            group: groupOf(target),
+          });
+        }
+      }
+    }
     // A saved exact path stays listed while its server is unchecked or unreachable.
     if (!rows.some((row) => row.value === selected))
       rows.push({ value: selected, label: "Selected origin", group: selected });
@@ -171,24 +163,26 @@ export function choices(
   const reachable = servers.filter((server) => views.get(server.id)?.readiness !== "failed");
   const counted = reachable.length ? reachable : servers;
   const names = (list: readonly ServerIdentity[]) => listed(list.map((server) => server.name));
+  const missing = counted.filter((server) => !views.get(server.id)?.discovery);
   return offered.map(([value, label]) => {
-    const missing = counted.filter((server) => !views.get(server.id)?.discovery);
-    const lacking = counted.filter((server) => {
+    if (value === "auto") return { value, label, group: value, unavailable: null };
+    const selection = parseSelection(value);
+    const restrictions: string[] = [];
+    const lacking: ServerIdentity[] = [];
+    for (const server of counted) {
       const discovery = views.get(server.id)?.discovery;
-      return discovery && unavailable(discovery, role, value, page) !== null;
-    });
-    const restrictions = lacking.flatMap((server) => {
-      const reason = blockedReason(views.get(server.id)!.discovery!, role, parseSelection(value));
-      return reason ? [`${server.name}: ${reason}`] : [];
-    });
-    const why =
-      value === "auto" || (!missing.length && !lacking.length)
-        ? null
-        : restrictions.length
-          ? restrictions.join(" ")
-          : lacking.length
-            ? `Unavailable on ${names(lacking)}`
-            : `Checking ${names(missing)}`;
+      if (!discovery || resolve(discovery, role, selection, page)) continue;
+      lacking.push(server);
+      const reason = blockedReason(discovery, role, selection);
+      if (reason) restrictions.push(`${server.name}: ${reason}`);
+    }
+    const why = restrictions.length
+      ? restrictions.join(" ")
+      : lacking.length
+        ? `Unavailable on ${names(lacking)}`
+        : missing.length
+          ? `Checking ${names(missing)}`
+          : null;
     return { value, label, group: value, unavailable: why };
   });
 }

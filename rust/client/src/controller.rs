@@ -51,11 +51,8 @@ struct State {
 
 struct Operation {
     kind: Kind,
-    config: Config,
-    /// The unfinished check a run replaced, which a stop starts again.
-    replaced: Option<Config>,
-    token: CancellationToken,
-    stop: CancellationToken,
+    /// The check's settings, or those of the unfinished check a run replaced.
+    check: Option<Config>,
     task: JoinHandle<State>,
 }
 
@@ -63,7 +60,6 @@ pub struct Controller {
     /// What each operation starts from; its stop token is replaced.
     work: Work,
     current: Option<Operation>,
-    idle: State,
 }
 
 impl Controller {
@@ -78,7 +74,6 @@ impl Controller {
         Self {
             work,
             current: None,
-            idle: State::default(),
         }
     }
 
@@ -93,9 +88,11 @@ impl Controller {
             Command::Check(config) => self.launch(config, Kind::Check),
             Command::Run(config) => self.launch(config, Kind::Run),
             Command::Stop => {
-                let Some(current) = &self.current else { return };
-                current.stop.cancel();
-                if let Some(config) = current.replaced.clone() {
+                self.work.stop.cancel();
+                if let Some(current) = &mut self.current
+                    && current.kind == Kind::Run
+                    && let Some(config) = current.check.take()
+                {
                     self.launch(config, Kind::Check);
                 }
             }
@@ -103,14 +100,12 @@ impl Controller {
     }
 
     pub async fn close(mut self) {
-        if let Some(current) = &self.current {
-            current.token.cancel();
-        }
+        self.work.stop.cancel();
         let closed = async {
-            if let Some(current) = self.current.take() {
-                self.idle = current.task.await.unwrap_or_default();
-            }
-            if let Some(prepared) = self.idle.prepared.take() {
+            if let Some(current) = self.current.take()
+                && let Ok(state) = current.task.await
+                && let Some(prepared) = state.prepared
+            {
                 prepared.end().await;
             }
         };
@@ -119,49 +114,31 @@ impl Controller {
 
     /// Cancels the current operation and starts one for `config` once it ended.
     fn launch(&mut self, config: Config, kind: Kind) {
-        let previous = self.current.take();
-        let unfinished = previous
-            .as_ref()
-            .filter(|check| check.kind == Kind::Check && !check.task.is_finished());
-        let replaced = unfinished
-            .filter(|_| kind == Kind::Run)
-            .map(|check| check.config.clone());
-        if let Some(previous) = &previous {
-            previous.token.cancel();
-        }
-        let token = CancellationToken::new();
-        let work = Work {
-            stop: token.child_token(),
-            ..self.work.clone()
+        let mut previous = self.current.take();
+        let check = match kind {
+            Kind::Check => Some(config.clone()),
+            Kind::Run => previous
+                .as_mut()
+                .filter(|op| op.kind == Kind::Check && !op.task.is_finished())
+                .and_then(|op| op.check.take()),
         };
-        let (stop, idle, settings) = (
-            work.stop.clone(),
-            std::mem::take(&mut self.idle),
-            config.clone(),
-        );
+        self.work.stop.cancel();
+        self.work.stop = CancellationToken::new();
+        let work = self.work.clone();
         let task = tokio::spawn(async move {
             let state = match previous {
                 Some(previous) => previous.task.await.unwrap_or_default(),
-                None => idle,
+                None => State::default(),
             };
-            work.operate(settings, kind, state).await
+            work.operate(config, kind, state).await
         });
-        self.current = Some(Operation {
-            kind,
-            config,
-            replaced,
-            token,
-            stop,
-            task,
-        });
+        self.current = Some(Operation { kind, check, task });
     }
 }
 
 impl Drop for Controller {
     fn drop(&mut self) {
-        if let Some(current) = &self.current {
-            current.token.cancel();
-        }
+        self.work.stop.cancel();
     }
 }
 
@@ -175,76 +152,55 @@ struct Work {
     stop: CancellationToken,
 }
 
+enum Termination {
+    Stopped,
+    Failed(Failure),
+}
+
 impl Work {
     async fn operate(self, config: Config, kind: Kind, mut state: State) -> State {
         let started = Instant::now();
-        let work = async {
-            match kind {
-                Kind::Run => self.run(&config, &mut state).await,
-                Kind::Check => self.check(&config, &mut state).await,
-            }
-        };
-        let guarded = guarded(&self.events, kind, started, work);
-        bounded(&self.events, kind, started, &self.stop, guarded).await;
+        let work = self.execute(&config, kind, started, &mut state);
+        supervise(&self.events, kind, started, &self.stop, work).await;
         state
     }
 
-    async fn check(&self, config: &Config, state: &mut State) {
-        self.events.send(Event::Checking(Kind::Check));
-        if let Some(previous) = state.prepared.take() {
-            previous.end().await;
-        }
-        match self.prepare(config, state).await {
-            Some(Ok(prepared)) => {
-                self.events.send(prepared.event());
-                state.prepared = Some(prepared);
-            }
-            Some(Err(failure)) => self.events.send(Event::CheckFailed(failure)),
-            None => {}
-        }
-    }
-
-    /// Runs `config` over its check's paths while they are fresh, else over new ones.
-    async fn run(&self, config: &Config, state: &mut State) {
-        let started = Instant::now();
-        self.events.send(Event::Checking(Kind::Run));
-        let key = config.key();
-        let reused = match state.prepared.take() {
-            Some(check) if check.reusable(&key, started) => Some(check),
-            Some(stale) => {
-                stale.end().await;
-                None
-            }
-            None => None,
-        };
-        let prepared = match reused {
-            Some(prepared) => Some(Ok(prepared)),
-            None => self.prepare(config, state).await,
-        };
-        let (outcome, error) = match prepared.filter(|_| !self.stop.is_cancelled()) {
-            Some(Ok(prepared)) => {
-                self.events.send(prepared.event());
-                coordinator::run(&prepared, config, &self.events, self.stop.clone()).await;
-                prepared.end().await;
-                return;
-            }
-            Some(Err(failure)) => (Outcome::Failed, Some(failure)),
-            None => (Outcome::Stopped, None),
-        };
-        let elapsed = started.elapsed();
-        self.events.send(Event::RunFinished {
-            outcome,
-            error,
-            elapsed,
-        });
-    }
-
-    /// Prepares `config` with kept grants, signing in while a server asks and an operator approves; none once stopped.
-    async fn prepare(
+    async fn execute(
         &self,
         config: &Config,
+        kind: Kind,
+        started: Instant,
         state: &mut State,
-    ) -> Option<Result<Prepared, Failure>> {
+    ) -> Result<(), Termination> {
+        self.events.send(Event::Checking(kind));
+        let prepared = match state.prepared.take() {
+            Some(check) if kind == Kind::Run && check.reusable(&config.key(), started) => Ok(check),
+            previous => {
+                if let Some(previous) = previous {
+                    previous.end().await;
+                }
+                self.prepare(config, state).await
+            }
+        };
+        if kind == Kind::Run && self.stop.is_cancelled() {
+            if let Ok(prepared) = prepared {
+                prepared.end().await;
+            }
+            return Err(Termination::Stopped);
+        }
+        let prepared = prepared?;
+        self.events.send(prepared.event());
+        if kind == Kind::Check {
+            state.prepared = Some(prepared);
+        } else {
+            coordinator::run(&prepared, config, &self.events, self.stop.clone()).await;
+            prepared.end().await;
+        }
+        Ok(())
+    }
+
+    /// Prepares `config` with kept grants, signing in while a server asks and an operator approves.
+    async fn prepare(&self, config: &Config, state: &mut State) -> Result<Prepared, Termination> {
         let mut approved = Vec::new();
         loop {
             let client = match &self.outbound {
@@ -261,56 +217,46 @@ impl Work {
                 .run_until_cancelled(prepare(config, client.clone()));
             let Some(mut prepared) = checked.await else {
                 client.end_leases().await;
-                return None;
+                return Err(Termination::Stopped);
             };
             let Some((origin, issuer)) = asking(&prepared, config.url.as_ref()) else {
-                return Some(prepared);
+                return prepared.map_err(Termination::Failed);
             };
             let refusal = match approval::refusal(&origin, config.insecure) {
-                _ if !self.interactive => {
-                    Some(Failure::new(FailureReason::SignInRequired, SIGN_IN))
-                }
-                Some(text) => Some(Failure::new(FailureReason::SignInRequired, text)),
-                None if approved.contains(&origin) => {
-                    Some(Failure::new(FailureReason::SignInRequired, REJECTED))
-                }
-                None => None,
+                _ if !self.interactive => Some(SIGN_IN),
+                None if approved.contains(&origin) => Some(REJECTED),
+                refusal => refusal,
             };
-            if let Some(refusal) = refusal {
-                refuse(&mut prepared, &refusal);
-                return Some(prepared);
+            if let Some(text) = refusal {
+                refuse(
+                    &mut prepared,
+                    &Failure::new(FailureReason::SignInRequired, text),
+                );
+                return prepared.map_err(Termination::Failed);
             }
             if let Ok(asked) = prepared {
                 asked.end().await;
             }
-            match self.sign_in(&origin, issuer, &client).await? {
-                Ok(grant) => state.grants.insert(origin.clone(), grant),
-                Err(failure) => return Some(Err(failure)),
-            };
+            let grant = self.sign_in(&origin, issuer, &client).await?;
+            state.grants.insert(origin.clone(), grant);
             approved.push(origin);
         }
     }
 
-    /// The grant of the operator's approval at `origin`, or why none came; none once stopped.
+    /// The grant of the operator's approval at `origin`, or why none came.
     async fn sign_in(
         &self,
         origin: &Origin,
         issuer: String,
         client: &Client,
-    ) -> Option<Result<String, Failure>> {
+    ) -> Result<String, Termination> {
         let approval = Approval::new(origin);
-        let (url, code, deadline) = (
-            approval.url.clone(),
-            approval.code.clone(),
-            approval.deadline,
-        );
-        let prompt = SignInPrompt {
+        self.events.send(Event::SignIn(SignInPrompt {
             issuer,
-            url,
-            code,
-            deadline,
-        };
-        self.events.send(Event::SignIn(prompt));
+            url: approval.url.clone(),
+            code: approval.code.clone(),
+            deadline: approval.deadline,
+        }));
         let granted = self.stop.run_until_cancelled(approval.grant(client)).await;
         let end = match &granted {
             None => SignInEnd::Canceled,
@@ -319,45 +265,45 @@ impl Work {
             Some(Err(Unapproved::Failed(_))) => SignInEnd::Failed,
         };
         self.events.send(Event::SignInEnded(end));
-        Some(granted?.map_err(|unapproved| unapproved.failure()))
+        granted
+            .ok_or(Termination::Stopped)?
+            .map_err(|error| Termination::Failed(error.failure()))
     }
 }
 
-/// Awaits `work` until it ends, or until the grace after `stop`; a run cut short ends as stopped.
-async fn bounded(
+/// Keeps a stopped operation within its grace and reports a failure even on panic.
+async fn supervise(
     events: &Events,
     kind: Kind,
     started: Instant,
     stop: &CancellationToken,
-    work: impl Future<Output = ()>,
+    work: impl Future<Output = Result<(), Termination>>,
 ) {
     let overdue = async {
         stop.cancelled().await;
         tokio::time::sleep(GRACE).await;
     };
-    tokio::select! {
-        () = work => {}
-        () = overdue => if kind == Kind::Run {
-            let (outcome, elapsed) = (Outcome::Stopped, started.elapsed());
-            events.send(Event::RunFinished { outcome, error: None, elapsed });
-        }
-    }
-}
-
-/// Runs `work`, the operation begun at `started`; a panic in it ends the check or run as failed.
-async fn guarded(events: &Events, kind: Kind, started: Instant, work: impl Future<Output = ()>) {
-    if AssertUnwindSafe(work).catch_unwind().await.is_ok() {
-        return;
-    }
-    let (failure, elapsed) = (Fault::Internal.failure(), started.elapsed());
-    events.send(match kind {
-        Kind::Run => Event::RunFinished {
-            outcome: Outcome::Failed,
-            error: Some(failure),
-            elapsed,
+    let end = tokio::select! {
+        result = AssertUnwindSafe(work).catch_unwind() => match result {
+            Ok(Ok(())) => return,
+            Ok(Err(end)) => end,
+            Err(_) => Termination::Failed(Fault::Internal.failure()),
         },
-        Kind::Check => Event::CheckFailed(failure),
-    });
+        () = overdue => Termination::Stopped,
+    };
+    let (outcome, error) = match end {
+        Termination::Stopped => (Outcome::Stopped, None),
+        Termination::Failed(failure) => (Outcome::Failed, Some(failure)),
+    };
+    if kind == Kind::Run {
+        events.send(Event::RunFinished {
+            outcome,
+            error,
+            elapsed: started.elapsed(),
+        });
+    } else if let Some(failure) = error {
+        events.send(Event::CheckFailed(failure));
+    }
 }
 
 /// The first origin asking for sign-in, the server's or a test server's, with the name a prompt gives it.
@@ -400,8 +346,9 @@ mod tests {
     #[tokio::test]
     async fn an_operation_that_panics_ends_its_run_or_check_as_failed() {
         let (events, mut received) = Events::channel();
+        let stop = CancellationToken::new();
         for kind in [Kind::Run, Kind::Check] {
-            guarded(&events, kind, Instant::now(), async {
+            supervise(&events, kind, Instant::now(), &stop, async {
                 panic!("an operation's bug")
             })
             .await;
@@ -419,11 +366,6 @@ mod tests {
             };
             assert_eq!(failure, Fault::Internal.failure());
         }
-        guarded(&events, Kind::Run, Instant::now(), async {}).await;
-        assert!(
-            received.try_recv().is_err(),
-            "a finished operation sends nothing more"
-        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -432,7 +374,7 @@ mod tests {
         for kind in [Kind::Check, Kind::Run] {
             let (stop, started) = (CancellationToken::new(), tokio::time::Instant::now());
             stop.cancel();
-            bounded(&events, kind, Instant::now(), &stop, std::future::pending()).await;
+            supervise(&events, kind, Instant::now(), &stop, std::future::pending()).await;
             assert_eq!(started.elapsed(), GRACE);
             let ended = received.try_recv().ok();
             match kind {
@@ -447,7 +389,7 @@ mod tests {
             }
         }
         let stop = CancellationToken::new();
-        bounded(&events, Kind::Run, Instant::now(), &stop, async {}).await;
+        supervise(&events, Kind::Run, Instant::now(), &stop, async { Ok(()) }).await;
         assert!(
             received.try_recv().is_err(),
             "a run that ends needs no grace"

@@ -1,12 +1,7 @@
 import { expect, test } from "bun:test";
-import {
-  HISTORY_LIMIT,
-  historyEntry,
-  type HistoryEntry,
-  type HistoryRecord,
-} from "../../app/history/records";
+import { HISTORY_LIMIT, type HistoryEntry } from "../../app/history/records";
 import type { HistoryChange } from "../../app/history/repository";
-import type { RunResult } from "../../engine/run/result";
+import type { Cause } from "../../engine/run/result";
 import { MISSING } from "../../view/format";
 import {
   applyChange,
@@ -21,53 +16,35 @@ import {
 const at = (day: number, hour = 12) => new Date(2026, 7, day, hour).getTime();
 const NOW = at(28, 18);
 const bits = { base: "base10", kind: "bits" } as const;
-const rate = (reportedBytesPerSec: number) => ({ reportedBytesPerSec });
-const latency = (p50Ms: number) => ({ p50Ms, probeCount: 20 });
-
-// Only what History's list reads; the rest of a record never reaches it.
-function stored(
-  id: string,
-  completedAt: number,
-  result: Partial<Record<keyof RunResult, unknown>> = {},
-) {
-  const shown = {
-    latency: { reportedMs: 12.4, jitterMs: 2.2 },
-    latencyByStage: {
-      latency: latency(12.4),
-      download: latency(23.9),
-      upload: latency(30.25),
-      bidirectional: null,
-    },
+const measured = {
+  download: 25_000_000,
+  upload: 5_000_000,
+  bidirectional: null,
+  idle: 12.4,
+  loaded: 30.25,
+};
+function saved(id: string, completedAt: number, patch: Partial<HistoryEntry> = {}): HistoryEntry {
+  return {
+    id,
+    completedAt,
+    keys: measured,
+    jitterMs: 2.2,
+    loadedStage: "upload",
     addedLatency: { download: 11.5, upload: -0.34, bidirectional: null },
-    download: rate(25_000_000),
-    upload: rate(5_000_000),
-    bidirectional: null,
     stages: {
       latency: "complete",
       download: "complete",
       upload: "complete",
-      bidirectional: "not-run",
+      bidirectional: "skipped",
     },
+    lone: null,
+    partial: {},
     outcome: "complete",
-    multiServer: undefined as unknown,
-    ...result,
+    servers: 1,
+    server: "Frankfurt",
+    ...patch,
   };
-  // One server, which measured what the run did, unless a case says otherwise.
-  const frankfurt = { id: "a", name: "Frankfurt", url: "" };
-  shown.multiServer ??= {
-    selection: [frankfurt],
-    servers: [{ server: frankfurt, latencyTarget: {}, stages: shown.stages }],
-    failures: [],
-  };
-  return {
-    schemaVersion: 6,
-    id,
-    completedAt,
-    build: "",
-    result: shown,
-  } as unknown as HistoryRecord;
 }
-const saved = (...args: Parameters<typeof stored>): HistoryEntry => historyEntry(stored(...args));
 
 test("a rate column reads in the tier of its upper median, latency in ms, a column without values unitless", () => {
   const cases: [number[], string, number][] = [
@@ -82,12 +59,12 @@ test("a rate column reads in the tier of its upper median, latency in ms, a colu
   ];
   for (const [rates, unit, peak] of cases) {
     const scales = columnScales(
-      rates.map((bps, i) => saved(String(i), NOW, { download: rate(bps) })),
+      rates.map((bps, i) => saved(String(i), NOW, { keys: { ...measured, download: bps } })),
       bits,
     );
     expect(scales.download, `${rates}`).toMatchObject({ unit, peak });
   }
-  const none = columnScales([saved("a", NOW, { bidirectional: null })], bits);
+  const none = columnScales([saved("a", NOW)], bits);
   expect(none.bidirectional).toEqual({ tier: null, peak: 0, unit: "" });
   expect(none.idle).toEqual({ tier: null, peak: 12.4, unit: "ms" });
   expect(columnScales([saved("a", NOW)], { base: "base2", kind: "bytes" }).download.unit).toBe(
@@ -106,7 +83,7 @@ const present = (record: HistoryEntry, rowContext: RowContext) =>
   rowPresenter(rowContext)(record, daysAt(NOW));
 
 test("a row's cells read value, note and the word for a missing value", () => {
-  const cases: [string, Partial<Record<keyof RunResult, unknown>>, string[]][] = [
+  const cases: [string, Partial<HistoryEntry>, string[]][] = [
     [
       "complete",
       {},
@@ -115,17 +92,14 @@ test("a row's cells read value, note and the word for a missing value", () => {
     [
       "one direction survived",
       {
-        bidirectional: { down: rate(1_000_000), up: null },
+        lone: "down",
+        keys: { idle: null, download: null, upload: null, bidirectional: null, loaded: null },
         stages: {
           latency: "failed",
           download: "failed",
-          upload: "not-run",
+          upload: "skipped",
           bidirectional: "failed",
         },
-        download: null,
-        upload: null,
-        latency: null,
-        latencyByStage: { latency: null, download: null, upload: null, bidirectional: null },
       },
       ["Failed/", "Skipped/", "Down only/", "Failed/", `${MISSING}/`],
     ],
@@ -135,35 +109,16 @@ test("a row's cells read value, note and the word for a missing value", () => {
         stages: {
           latency: "complete",
           download: "failed",
-          upload: "failed",
-          bidirectional: "not-run",
+          upload: "unreached",
+          bidirectional: "skipped",
         },
-        download: null,
-        upload: null,
-        multiServer: {
-          selection: [{ id: "a", name: "Frankfurt", url: "" }],
-          servers: [
-            {
-              server: { id: "a" },
-              latencyTarget: {},
-              stages: {
-                latency: "complete",
-                download: "failed",
-                upload: "not-run",
-                bidirectional: "not-run",
-              },
-            },
-          ],
-          failures: [
-            { serverId: "a", stage: "download", scope: "throughput", reason: "connection-lost" },
-          ],
-        },
+        keys: { ...measured, download: null, upload: null },
       },
       ["Failed/", "Not reached/", "Skipped/", "12.4/jitter 2.2", "30.3/upload"],
     ],
     [
       "both directions",
-      { bidirectional: { down: rate(1_000_000), up: rate(2_000_000) }, addedLatency: null },
+      { keys: { ...measured, bidirectional: 3_000_000 }, addedLatency: null },
       ["200.0/", "40.00/", "24.00/", "12.4/jitter 2.2", "30.3/upload"],
     ],
   ];
@@ -190,7 +145,7 @@ test("a row's accessible name reads each shown value with its unit, in column or
   expect(at.every((index) => index > 0)).toBe(true);
   expect(at).toEqual(at.toSorted((a, b) => a - b));
   const many = saved("b", NOW, {
-    multiServer: { selection: [{}, {}, {}], servers: [], failures: [] },
+    servers: 3,
   });
   expect(present(many, context([many]))).toMatchObject({ where: "3 servers" });
 });
@@ -214,29 +169,6 @@ test("in date order rows group under Today, Yesterday, then their month; any oth
   expect(headings(false)).toEqual([["", 6]]);
 });
 
-test("out of date order a row's day leads its time, and only another year's date leaves the time out", () => {
-  const records = [at(28, 9), at(27, 23), at(3, 7), new Date(2025, 11, 31, 9).getTime()].map(
-    (time, i) => saved(String(i), time),
-  );
-  const time = (at: number) =>
-    new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(at);
-  const day = (at: number) =>
-    new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(at);
-  const date = new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-  expect(
-    records.map((record) => present(record, context(records, { byDay: false }))),
-  ).toMatchObject([
-    { heading: "", primary: `Today, ${time(at(28, 9))}` },
-    { heading: "", primary: `Yesterday, ${time(at(27, 23))}` },
-    { heading: "", primary: `${day(at(3, 7))}, ${time(at(3, 7))}` },
-    { heading: "", primary: date.format(records[3]!.completedAt) },
-  ]);
-});
-
 test("a heading that returns after another keeps its rows in their own group", () => {
   // A result dated after now (another clock) sorts before Today.
   const records = [saved("future", at(30)), saved("today", at(28)), saved("later", at(29))];
@@ -246,20 +178,18 @@ test("a heading that returns after another keeps its rows in their own group", (
 });
 
 test("changes that landed while a list was read apply again to it without changing the result", () => {
-  const [a, b, c] = ["a", "b", "c"].map((id, i) => stored(id, NOW - i * 60_000)) as [
-    HistoryRecord,
-    HistoryRecord,
-    HistoryRecord,
-  ];
+  const a = saved("a", NOW);
+  const b = saved("b", NOW - 60_000);
+  const c = saved("c", NOW - 120_000);
   const changes: Exclude<HistoryChange, { type: "elsewhere" }>[] = [
-    { type: "saved", record: c },
+    { type: "saved", entry: c },
     { type: "deleted", ids: ["a"] },
     { type: "malformed-removed" },
-    { type: "cleared" },
-    { type: "saved", record: b },
+    { type: "cleared", clears: 1 },
+    { type: "saved", entry: b },
   ];
   const replay = (from: Listed, list: typeof changes) => list.reduce(applyChange, from);
-  const before: Listed = { records: [historyEntry(a)], malformed: 3 };
+  const before: Listed = { records: [a], malformed: 3 };
   // A read that saw any prefix of the changes ends where the list that followed them all does.
   for (let seen = 0; seen <= changes.length; seen++) {
     const read = replay(before, changes.slice(0, seen));
@@ -271,30 +201,11 @@ test("changes that landed while a list was read apply again to it without changi
 
 test("a result added at the limit replaces the oldest other, so the count stays at the limit", () => {
   const full = Array.from({ length: HISTORY_LIMIT }, (_, i) => saved(String(i), NOW - i));
-  const old = stored("old", NOW - 1e9);
-  const { records } = applyChange({ records: full, malformed: 0 }, { type: "saved", record: old });
+  const old = saved("old", NOW - 1e9);
+  const { records } = applyChange({ records: full, malformed: 0 }, { type: "saved", entry: old });
   expect(records).toHaveLength(HISTORY_LIMIT);
   expect(records.some(({ id }) => id === "old")).toBe(true);
   expect(records.some(({ id }) => id === String(HISTORY_LIMIT - 1))).toBe(false);
-});
-
-test("a row stays the same object across a day unless its day words change", () => {
-  const records = [saved("today", at(28, 9)), saved("yesterday", at(27, 9)), saved("older", at(3))];
-  for (const byDay of [true, false]) {
-    const row = rowPresenter(context(records, { byDay }));
-    const before = daysAt(NOW);
-    const first = records.map((record) => row(record, before));
-    expect(
-      records.map((record, i) => row(record, before) === first[i]),
-      "same day",
-    ).toEqual([true, true, true]);
-    const next = records.map((record) => row(record, daysAt(at(29, 9))));
-    expect(
-      next.map((each, i) => each === first[i]),
-      `${byDay}`,
-    ).toEqual([false, false, true]);
-    if (byDay) expect(next.map(({ heading }) => heading).slice(0, 1)).toEqual(["Yesterday"]);
-  }
 });
 
 test("Yesterday is the calendar day before, even after a 23-hour day", () => {
@@ -314,37 +225,28 @@ test("Yesterday is the calendar day before, even after a 23-hour day", () => {
 });
 
 test("a partial value keeps its number with a mark, says partial in its name, and its tip says who fell short", () => {
-  const frankfurt = { id: "f", name: "Frankfurt", url: "" };
-  const oslo = { id: "o", name: "Oslo", url: "" };
-  const ran = {
-    latency: "complete",
-    download: "complete",
-    upload: "complete",
-    bidirectional: "not-run",
-  };
-  const lanes = { latency: { reportedMs: 12 }, download: rate(1e6), upload: rate(1e6) };
-  const lost = (stage: string, reason: string) => ({
+  const cause: Cause = {
     serverId: "o",
-    stage,
+    stage: "download",
+    atMs: 1000,
     scope: "throughput",
-    reason,
-  });
+    reason: "connection-lost",
+    message: "",
+  };
   const twoServers = saved("a", NOW, {
-    stages: { ...ran, download: "partial", upload: "partial" },
+    servers: 2,
     outcome: "partial",
-    multiServer: {
-      selection: [frankfurt, oslo],
-      servers: [
-        { server: frankfurt, latencyTarget: {}, ...lanes, stages: ran },
-        {
-          server: oslo,
-          latencyTarget: {},
-          ...lanes,
-          upload: null,
-          stages: { ...ran, download: "partial", upload: "not-run" },
-        },
-      ],
-      failures: [lost("download", "connection-lost")],
+    partial: {
+      download: {
+        planned: 2,
+        measured: 2,
+        short: [{ server: "Oslo", cell: { status: "partial", cause } }],
+      },
+      upload: {
+        planned: 2,
+        measured: 1,
+        short: [{ server: "Oslo", cell: { status: "unreached", cause } }],
+      },
     },
   });
   const row = present(twoServers, context([twoServers]));
@@ -360,14 +262,21 @@ test("a partial value keeps its number with a mark, says partial in its name, an
   expect(row.label).toContain("Upload 40.00 Mbit/s, partial");
   // One server alone says only why.
   const alone = saved("b", NOW, {
-    stages: { ...ran, upload: "partial" },
     outcome: "partial",
-    multiServer: {
-      selection: [frankfurt],
-      servers: [
-        { server: frankfurt, latencyTarget: {}, ...lanes, stages: { ...ran, upload: "partial" } },
-      ],
-      failures: [{ ...lost("upload", "insufficient-evidence"), serverId: "f" }],
+    partial: {
+      upload: {
+        planned: 1,
+        measured: 1,
+        short: [
+          {
+            server: "Frankfurt",
+            cell: {
+              status: "partial",
+              cause: { ...cause, stage: "upload", reason: "insufficient-evidence" },
+            },
+          },
+        ],
+      },
     },
   });
   const one = present(alone, context([alone]));

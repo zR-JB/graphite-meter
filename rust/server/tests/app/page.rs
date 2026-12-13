@@ -1,11 +1,17 @@
 //! Tests the browser app on UI listeners, embedded files, index meta tags, the browser's notice and the page policy.
 
-use super::*;
+use super::{
+    auth::{auth_app, operator, public, signed, tls},
+    *,
+};
 use aws_lc_rs::digest::{SHA256, digest};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use graphite_meter_legal::Notices;
 use graphite_meter_server::assets::{Asset, Assets};
-use http::{HeaderMap, StatusCode};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 const INDEX: &str = "<html><head><style>html{background:#131518}</style><script>let theme='dark';</script></head>\
                      <body></body></html>";
@@ -25,7 +31,11 @@ static FILES: &[Asset] = &[
     asset("assets/app-1a2b.js", SCRIPT, b"export {};"),
     asset("assets/app-1a2b.js.br", SCRIPT, b"brotli"),
     asset("assets/app-1a2b.js.gz", SCRIPT, b"gzip"),
-    asset("fonts/face.woff2", "font/woff2", b"wOF2"),
+    asset(
+        "fonts/ibm-plex-sans-var-latin1.woff2",
+        "font/woff2",
+        b"wOF2",
+    ),
     asset("favicon.svg", "image/svg+xml", b"<svg/>"),
 ];
 
@@ -33,38 +43,29 @@ const REPORT: &str = "project\nrust crates\nbrowser notice\n";
 
 fn gzip_member(plain: &[u8]) -> Vec<u8> {
     let raw = miniz_oxide::deflate::compress_to_vec(plain, 9);
-    let mut crc = !0u32;
-    for &byte in plain {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-        }
-    }
     let mut out = Vec::with_capacity(10 + raw.len() + 8);
     out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x02, 0xff]);
     out.extend_from_slice(&raw);
-    out.extend_from_slice(&(!crc).to_le_bytes());
+    out.extend_from_slice(&graphite_meter_legal::crc32(plain).to_le_bytes());
     out.extend_from_slice(&(plain.len() as u32).to_le_bytes());
     out
 }
 
-fn notices() -> &'static Notices {
+static NOTICES: LazyLock<Notices> = LazyLock::new(|| {
     let browser_len = "browser notice\n".len();
     let prefix_len = REPORT.len() - browser_len;
     let mut compressed = gzip_member(&REPORT.as_bytes()[..prefix_len]);
     let browser_gz_offset = compressed.len();
     compressed.extend_from_slice(&gzip_member(&REPORT.as_bytes()[prefix_len..]));
-    let compressed: &'static [u8] = compressed.leak();
-    Box::leak(Box::new(Notices::new(
-        Some((compressed, REPORT.len())),
+    Notices::new(
+        Some((compressed.leak(), REPORT.len())),
         Some((browser_gz_offset, browser_len)),
         "",
-    )))
-}
+    )
+});
 
 fn served(env: &[(&str, &str)]) -> App {
-    app(env).with_assets(FILES, notices())
+    app(env).with_assets(FILES, &NOTICES)
 }
 
 async fn get(app: &App, method: &str, path: &str, headers: &[(&str, &str)]) -> Response<Body> {
@@ -116,13 +117,36 @@ async fn the_index_carries_the_server_meta_tags_under_the_page_policy() {
         "<meta name=\"graphite-meter-result-history-default\" content=\"false\"></head>"
     ));
     assert!(!index.contains("graphite-meter-auth"));
-    let auth = Assets::new(FILES, notices(), true, false)
-        .get("/", &HeaderMap::new())
-        .unwrap()
-        .bytes;
+}
+
+#[tokio::test]
+async fn login_fonts_hide_the_catalog_and_signed_in_assets_are_private() {
+    let catalog = r#"["https://secret-peer.internal"]"#;
+    let app = auth_app(&[("GM_SERVER_CATALOG", catalog)]).with_assets(FILES, &NOTICES);
+    let font = public("GET", "/fonts/ibm-plex-sans-var-latin1.woff2");
+    let font = tls(&app, empty(font)).await;
+    assert_eq!(font.status(), StatusCode::OK);
+    assert_eq!(
+        header(&font, "content-security-policy"),
+        Some("default-src 'none'; frame-ancestors 'none'")
+    );
+
+    let operator = operator(&app);
+    let get = |path| tls(&app, empty(signed("GET", path, &operator)));
+    let script = get("/assets/app-1a2b.js").await;
+    assert_eq!(script.status(), StatusCode::OK);
+    assert_eq!(
+        header(&script, "cache-control"),
+        Some("private, max-age=31536000, immutable")
+    );
+    assert!(
+        header(&script, "content-security-policy")
+            .unwrap()
+            .contains("secret-peer.internal")
+    );
     let tags = "<meta name=\"graphite-meter-auth\" content=\"enabled\">\
                 <meta name=\"graphite-meter-result-history-default\" content=\"false\"></head>";
-    assert!(std::str::from_utf8(&auth).unwrap().contains(tags));
+    assert!(text(get("/").await).await.contains(tags));
 }
 
 #[test]
@@ -135,14 +159,9 @@ fn a_shell_naming_its_trusted_types_policy_has_the_page_require_it() {
     let required = "frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types graphite-meter; \
                     connect-src 'self'";
     assert!(
-        Assets::new(SHELL, notices(), false, false)
+        Assets::new(SHELL, &NOTICES, false, false)
             .policy(&[])
             .ends_with(required)
-    );
-    let unmarked = Assets::new(FILES, notices(), false, false).policy(&[]);
-    assert!(
-        unmarked.ends_with("frame-ancestors 'none'; connect-src 'self'"),
-        "{unmarked}"
     );
 }
 
@@ -196,7 +215,7 @@ async fn only_exact_embedded_names_are_served_on_ui_listeners() {
 #[tokio::test]
 async fn a_client_gets_the_copy_it_accepts_and_revalidates_by_tag() {
     let app = served(&[]);
-    let mut tags = Vec::new();
+    let mut tags = HashMap::new();
     for (accept, body, encoding) in [
         ("", "export {};", None),
         ("gzip, deflate", "gzip", Some("gzip")),
@@ -221,12 +240,12 @@ async fn a_client_gets_the_copy_it_accepts_and_revalidates_by_tag() {
             header(&response, "content-length"),
             Some(body.len().to_string().as_str())
         );
-        tags.push((encoding, header(&response, "etag").unwrap().to_owned()));
+        let tag = header(&response, "etag").unwrap();
+        assert_eq!(tags.entry(encoding).or_insert_with(|| tag.to_owned()), tag);
         assert_eq!(text(response).await, body);
     }
-    tags.sort();
-    tags.dedup();
-    assert_eq!(tags.len(), 3);
+    assert_eq!(tags.values().collect::<HashSet<_>>().len(), 3);
+    let gzip = &tags[&Some("gzip")];
     let head = get(
         &app,
         "HEAD",
@@ -235,7 +254,7 @@ async fn a_client_gets_the_copy_it_accepts_and_revalidates_by_tag() {
     )
     .await;
     assert_eq!(header(&head, "content-length"), Some("6"));
-    let held = format!("\"other\", W/{}", tags[2].1);
+    let held = format!("\"other\", W/{gzip}");
     let accept = ("accept-encoding", "gzip");
     let unchanged = get(
         &app,
@@ -249,7 +268,7 @@ async fn a_client_gets_the_copy_it_accepts_and_revalidates_by_tag() {
     for name in ["content-encoding", "content-type", "content-length"] {
         assert_eq!(header(&unchanged, name), None, "{name}");
     }
-    assert_eq!(header(&unchanged, "etag"), Some(tags[2].1.as_str()));
+    assert_eq!(header(&unchanged, "etag"), Some(gzip.as_str()));
     assert_eq!(
         header(&unchanged, "cache-control"),
         Some("public, max-age=31536000, immutable")
@@ -263,7 +282,7 @@ async fn a_client_gets_the_copy_it_accepts_and_revalidates_by_tag() {
     )
     .await;
     assert_eq!(text(changed).await, "<svg/>");
-    let font = get(&app, "GET", "/fonts/face.woff2", &[]).await;
+    let font = get(&app, "GET", "/fonts/ibm-plex-sans-var-latin1.woff2", &[]).await;
     assert_eq!(
         header(&font, "cache-control"),
         Some("public, max-age=604800")

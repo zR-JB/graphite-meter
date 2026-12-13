@@ -1,5 +1,5 @@
 // Builds what Details says of one server, from its load and the HTTP version each side saw to what it advertises.
-import type { Discovery, OriginTargets, Probe, Role } from "../../engine/types";
+import type { Discovery, Probe, Role } from "../../engine/types";
 import { httpVersionLabel, transportLabel } from "../../view/words";
 
 /** Past this share of its slots, concurrent tests share the bandwidth this run measures. */
@@ -24,37 +24,25 @@ export function evidence(browser: string | null, server: string | null, unknown:
   return text ? text[0]!.toUpperCase() + text.slice(1) : unknown;
 }
 
-const origins = (discovery: Discovery, role: Role) => [
-  ...(
-    discovery[role] as ReadonlyMap<
-      string,
-      OriginTargets<{ transport: string; protocol: string; tls: boolean }>
-    >
-  ).values(),
-];
-
-/** Lists the HTTP version and security of every fetch target the server advertises, or null before discovery. */
-export function httpPaths(discovery: Discovery | null): string[] | null {
+export function httpPaths(discovery: Pick<Discovery, Role> | null): string[] | null {
   if (!discovery) return null;
-  const targets = origins(discovery, "throughput").flatMap((entry) => entry.targets);
-  return [
-    ...new Set(
-      targets
-        .filter((target) => target.transport === "fetch-stream")
-        .map((target) => `${httpVersionLabel(target.protocol)} (${target.tls ? "TLS" : "clear"})`),
-    ),
-  ];
+  const paths = new Set<string>();
+  for (const { targets } of discovery.throughput.values())
+    for (const target of targets)
+      if (target.transport === "fetch-stream")
+        paths.add(`${httpVersionLabel(target.protocol)} (${target.tls ? "TLS" : "clear"})`);
+  return [...paths];
 }
 
-/** Lists the mechanisms the server advertises for `role`, noting origins this page cannot reach; null before discovery. */
-export function capabilities(discovery: Discovery | null, role: Role): string[] | null {
+export function capabilities(discovery: Pick<Discovery, Role> | null, role: Role): string[] | null {
   if (!discovery) return null;
-  const entries = origins(discovery, role);
-  const names = new Set(
-    entries.flatMap((entry) =>
-      entry.targets.map((target) => transportLabel(target.transport, role) ?? target.transport),
-    ),
-  );
-  if (entries.some((entry) => entry.blocked)) names.add("Some clear origins blocked by this page");
+  const names = new Set<string>();
+  let blocked = false;
+  for (const origin of discovery[role].values()) {
+    blocked ||= !!origin.blocked;
+    for (const { transport } of origin.targets)
+      names.add(transportLabel(transport, role) ?? transport);
+  }
+  if (blocked) names.add("Some clear origins blocked by this page");
   return [...names];
 }

@@ -28,17 +28,10 @@ import {
   type TestConfig,
   SignInRequired,
 } from "../types";
-import {
-  ApprovalLimitError,
-  beginApproval,
-  exchangeGrant,
-  grantAuth,
-  initialAuth,
-  type Grant,
-} from "./auth";
+import { ApprovalLimitError, beginApproval, exchangeGrant, grantAuth, initialAuth } from "./auth";
 import { CHECK_FAILED } from "./checks";
 import { abortable } from "../run/clock";
-import { LeaseRefused, type Need } from "./lease";
+import { LEASE_MS, LeaseRefused } from "./lease";
 import {
   createConnection,
   FRESH_MS,
@@ -49,7 +42,7 @@ import {
 import { createLimiter } from "./limiter";
 import { CoverageError, type PageConfig, type PageSession } from "./page";
 import { allowsOrigin, parseSelection, portable, selectionText } from "./paths";
-import { describeStreams, needsPings, planError, planStreams, type PlanServer } from "./streams";
+import { ceilings, describeStreams, needsPings, planError, type PlanServer } from "./streams";
 
 interface ServersEnv {
   page: PageConfig;
@@ -227,32 +220,6 @@ function reserveWindow(signal: AbortSignal): { navigate(url: string): void; clos
   };
 }
 
-/** The most a run holds at once on each server: a stage's lanes, or a session per direction, and an upload's feed and
- *  finalize; the lease holds the bus beside it. */
-function ceilings(config: TestConfig, servers: readonly PreparedServer[]): Map<string, Need> {
-  const most = new Map<string, Need>(
-    servers.map(({ server }) => [server.id, { measurements: 0, sessions: 0 }]),
-  );
-  for (const activity of stageActivities(config)) {
-    if (!activity.transfer.length) continue;
-    const plan = planStreams(servers, activity, config.transferStreams);
-    for (const { server, throughput } of servers) {
-      const lanes = plan.get(server.id)!;
-      const session = throughput.target.transport !== "fetch-stream";
-      const sessions = session ? activity.transfer.length : 0;
-      const carried = activity.transfer.reduce(
-        (sum, direction) => sum + lanes[direction].planned,
-        0,
-      );
-      const control = activity.transfer.includes("up") ? 2 : 0;
-      const need = most.get(server.id)!;
-      need.measurements = Math.max(need.measurements, (session ? sessions : carried) + control);
-      need.sessions = Math.max(need.sessions, sessions);
-    }
-  }
-  return most;
-}
-
 export function stageLimit(servers: readonly { name: string; discovery: Discovery | null }[]) {
   let limit = { ms: MAX_STAGE_LIMIT_MS, server: null as string | null };
   for (const { name, discovery } of servers)
@@ -274,7 +241,7 @@ export function createServers(env: ServersEnv): Servers {
   const approval = signal(IDLE);
   const metadata = signal(false);
   // Grants outlive a catalog reload while their server keeps its ID and origin; reloading the page drops them.
-  const grants = new Map<string, { url: string; grant: Grant; auth: ServerAuth }>();
+  const grants = new Map<string, { url: string; maximumLifetimeMs: number; auth: ServerAuth }>();
   const limiter = createLimiter();
   const lifetime = new AbortController();
   let loadRequest: AbortController | null = null;
@@ -298,7 +265,7 @@ export function createServers(env: ServersEnv): Servers {
     (): ReadonlyMap<string, ServerView> =>
       new Map([...connections()].map(([id, connection]) => [id, connection.view()])),
   );
-  const selectedViews = () => selected().flatMap((id) => views().get(id) ?? []);
+  const selectedViews = computed(() => selected().flatMap((id) => views().get(id) ?? []));
   const planServer = (view: ServerView): PlanServer | null =>
     view.throughput.path &&
     view.discovery && {
@@ -312,19 +279,13 @@ export function createServers(env: ServersEnv): Servers {
   );
 
   const connectionEnv: ConnectionEnv = {
-    page,
-    session: env.session,
+    ...env,
     limiter,
-    openProbeChannel: env.openProbeChannel,
     active: computed(() => env.active() && !loading()),
-    hidden: env.hidden,
-    online: env.online,
     metadata,
     latencyServer,
     selections,
     latencyNeeded,
-    idleLatency: env.idleLatency,
-    now,
   };
   const connect = (entry: CatalogEntry) => {
     const held = grants.get(entry.id);
@@ -453,17 +414,15 @@ export function createServers(env: ServersEnv): Servers {
     )
       throw new Error(SELECTION_REFUSED);
     const next = inCatalogOrder(known, ids);
+    const previous = selected.peek();
+    const same = next.length === previous.length && next.every((id, i) => id === previous[i]);
     if (env.busy.peek()) {
-      const same =
-        next.length === selected.peek().length && next.every((id, i) => id === selected.peek()[i]);
       waitingSelection.set(same ? null : next);
       return true;
     }
     waitingSelection.set(null);
-    const previous = selected.peek();
     batch(() => {
-      if (next.length !== previous.length || next.some((id, i) => id !== previous[i]))
-        travel(ROLES);
+      if (!same) travel(ROLES);
       const current = approval.peek();
       if (current.state !== "idle" && !next.includes(current.id)) cancelSignIn();
       selected.set(next);
@@ -512,7 +471,11 @@ export function createServers(env: ServersEnv): Servers {
         catalog.peek()?.servers.find((each) => each.id === entry.id)?.url !== entry.url
       )
         return;
-      grants.set(entry.id, { url: entry.url, grant, auth: grantAuth(entry, grant, now) });
+      grants.set(entry.id, {
+        url: entry.url,
+        maximumLifetimeMs: grant.maximumLifetimeMs,
+        auth: grantAuth(entry, grant, now),
+      });
       // Approval owns the grant exchange; the new connection owns every later path error.
       const granted = connect(entry);
       batch(() => {
@@ -553,7 +516,7 @@ export function createServers(env: ServersEnv): Servers {
       const held = grants.get(entry.id);
       if (!held || connection.auth !== held.auth) continue;
       const { name } = connection.view.peek().server;
-      if (requiredMs > held.grant.maximumLifetimeMs)
+      if (requiredMs > held.maximumLifetimeMs)
         throw new CoverageError(
           `${name}: this test is longer than its sign-in can last. Shorten it before starting.`,
         );
@@ -582,77 +545,73 @@ export function createServers(env: ServersEnv): Servers {
   async function prepare(signal: AbortSignal, plan: TestConfig) {
     const chosen = chosenConnections();
     const since = now() - FRESH_MS;
-    const attempts = new Map(
-      chosen.map((connection) => [
-        connection.entry.id,
-        AbortSignal.any([signal, AbortSignal.timeout(START_TIMEOUT_MS)]),
-      ]),
-    );
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(START_TIMEOUT_MS)]);
+    const releases: (() => void)[] = [];
+    const release = () => {
+      for (const each of releases.splice(0)) each();
+    };
+    const ensureCurrent = () => {
+      const changed = chosen.some(
+        (connection) => connections.peek().get(connection.entry.id) !== connection,
+      );
+      if (!signal.aborted && !changed) return;
+      release();
+      signal.throwIfAborted();
+      throw new DOMException("Connection selection changed", "AbortError");
+    };
+    // Slow peers cannot spend the time everyone needs for admission.
+    const checking =
+      chosen.length > 1
+        ? AbortSignal.any([bounded, AbortSignal.timeout(START_TIMEOUT_MS - LEASE_MS)])
+        : bounded;
+    const timedOut = new Set<Connection>();
     await Promise.all(
-      chosen.map((connection) => {
-        const bounded = attempts.get(connection.entry.id)!;
-        return abortable(connection.check({ since, start: true, signal: bounded }), bounded).catch(
-          (error) => {
-            if (!bounded.aborted) throw error;
-          },
-        );
+      chosen.map(async (connection) => {
+        try {
+          await abortable(connection.check({ since, start: true, signal: checking }), checking);
+        } catch (error) {
+          if (!checking.aborted) throw error;
+          timedOut.add(connection);
+        }
       }),
     );
-    signal.throwIfAborted();
-    if (chosen.some((connection) => connections.peek().get(connection.entry.id) !== connection))
-      throw new DOMException("Connection selection changed", "AbortError");
+    ensureCurrent();
     const servers: PreparedServer[] = [];
-    const failures: StartFailure[] = [];
+    const failures = new Map<string, StartFailure>();
     const activities = stageActivities(plan);
     const transfer = activities.some((activity) => activity.transfer.length > 0);
     for (const connection of chosen) {
-      if (attempts.get(connection.entry.id)!.aborted) {
-        failures.push({
-          server: connection.view.peek().server,
-          scope: "throughput",
+      const { server, throughput, latency, message, readiness } = connection.view.peek();
+      const ready = connection.prepared(since);
+      if (!bounded.aborted && ready && (transfer || ready.latency)) {
+        servers.push(ready);
+        if (ready.latency || !activities.some(needsPings)) continue;
+      }
+      const scope = ready && !bounded.aborted ? "latency" : "throughput";
+      if (timedOut.has(connection)) {
+        failures.set(server.id, {
+          server,
+          scope,
           reason: "timeout",
           message: "Connection preparation timed out",
         });
         continue;
       }
-      const ready = connection.prepared(since);
-      const view = connection.view.peek();
-      if (ready && (transfer || ready.latency)) {
-        servers.push(ready);
-        if (!ready.latency && activities.some(needsPings))
-          failures.push({
-            server: view.server,
-            scope: "latency",
-            reason: view.latency.reason ?? "path-failed",
-            message: view.latency.message ?? CHECK_FAILED,
-          });
-        continue;
-      }
-      const scope = view.throughput.state === "verified" ? "latency" : "throughput";
-      const failed = [view.throughput, view.latency].find(({ state }) => state === "failed");
       const reason =
-        view.readiness === "sign-in" ? "sign-in-required" : (failed?.reason ?? "path-failed");
-      // Evidence lost while the checks ran, as to a network change, leaves no message of its own.
-      failures.push({ server: view.server, scope, reason, message: view.message ?? CHECK_FAILED });
+        readiness === "sign-in"
+          ? "sign-in-required"
+          : (throughput.reason ?? latency.reason ?? "path-failed");
+      failures.set(server.id, { server, scope, reason, message: message ?? CHECK_FAILED });
     }
     // The run's admission is taken now, so a server without room for it leaves before anything is measured.
-    const needs = ceilings(plan, servers);
+    const needs = ceilings(servers, activities, plan.transferStreams);
     const uploads = activities.filter(({ transfer }) => transfer.includes("up")).length;
-    const releases: (() => void)[] = [];
-    const release = () => {
-      for (const each of releases.splice(0)) each();
-    };
     const leased = await Promise.all(
       servers.map(async (ready) => {
-        const connection = chosen.find((each) => each.entry.id === ready.server.id)!;
+        const { id } = ready.server;
+        const connection = connections.peek().get(id)!;
         try {
-          releases.push(
-            await ready.link.lease.hold(
-              needs.get(ready.server.id)!,
-              attempts.get(ready.server.id)!,
-              uploads,
-            ),
-          );
+          releases.push(await ready.link.lease.hold(needs.get(id)!, bounded, uploads));
           return ready;
         } catch (error) {
           if (signal.aborted || connections.peek().get(ready.server.id) !== connection) return null;
@@ -668,27 +627,23 @@ export function createServers(env: ServersEnv): Servers {
           else if (reason === "path-failed" || reason === "timeout" || reason === "protocol-error")
             connection.controlFailed(error);
           const message = error instanceof Error ? error.message : CHECK_FAILED;
-          const previous = failures.findIndex(({ server }) => server.id === ready.server.id);
-          if (previous !== -1) failures.splice(previous, 1);
-          failures.push({ server: ready.server, scope: "throughput", reason, message });
+          failures.set(id, { server: ready.server, scope: "throughput", reason, message });
           return null;
         }
       }),
     );
-    if (signal.aborted) {
-      release();
-      signal.throwIfAborted();
-    }
-    if (chosen.some((connection) => connections.peek().get(connection.entry.id) !== connection)) {
-      release();
-      throw new DOMException("Connection selection changed", "AbortError");
-    }
+    ensureCurrent();
     const kept = leased.filter((ready) => ready !== null);
     const shown =
       kept.find(({ server, latency }) => server.id === latencyServer.peek() && latency) ??
       kept.find(({ latency }) => latency) ??
       kept[0];
-    return { servers: kept, failures, focus: shown?.server.id ?? "", release };
+    return {
+      servers: kept,
+      failures: [...failures.values()],
+      focus: shown?.server.id ?? "",
+      release,
+    };
   }
 
   return {

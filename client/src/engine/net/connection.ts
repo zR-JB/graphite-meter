@@ -136,13 +136,9 @@ type Task = { abort: AbortController; quiet: boolean; promise: Promise<void> };
 /** A failure and when to retry it. `due` is Infinity when only the user, a start or a changed server can clear it. */
 type Fault = { failure: Failure; due: number };
 type Outcome<P> =
-  | { state: "none"; until?: { selection: string; generation: string } }
   | { state: "verified"; path: P }
+  | { state: "held"; selection: string; generation: string }
   | { state: "failed"; fault: Fault; selection: string; generation: string };
-interface RoleCheck<P> {
-  outcome: Signal<Outcome<P>>;
-  task: Signal<Task | null>;
-}
 
 export function createConnection(
   entry: CatalogEntry,
@@ -192,62 +188,103 @@ function connect(
   const discovering = signal<Task | null>(null);
   const connectivity = signal<ServerView["connectivity"]>(null);
   const quiet = signal(false);
-  const roleCheck = <P>(): RoleCheck<P> => ({
-    outcome: signal<Outcome<P>>({ state: "none" }),
-    task: signal(null),
-  });
-  const throughput = roleCheck<ThroughputPath>();
-  const latency = roleCheck<LatencyPath>();
-  const roles = { throughput, latency };
-  const eachRole = (
-    fn: <P extends ThroughputPath | LatencyPath>(check: RoleCheck<P>, role: Role) => void,
-  ) => {
-    fn(throughput, "throughput");
-    fn(latency, "latency");
-  };
   let disposed = false;
 
   // The browser's offline word is advisory: a link without a gateway reads offline yet reaches its server.
   const loopback = isLoopback(new URL(entry.url).hostname);
   const offline = computed(() => !loopback && !env.online());
   const required = (role: Role) => selected() && (role === "throughput" || env.latencyNeeded());
-  const name = computed(() => discovery()?.server.name || entry.name);
-  const location = computed(() => {
-    const known = discovery();
-    return known ? known.server.location : entry.location;
-  });
-  const identity = computed(() => identityOf({ ...entry, name: name(), location: location() }));
-
-  const validPath = <P extends ThroughputPath | LatencyPath>(role: Role, check: RoleCheck<P>) =>
-    computed((): P | null => {
-      const outcome = check.outcome();
-      const known = discovery();
-      const fits =
-        outcome.state === "verified" &&
-        known &&
-        stillValid(outcome.path, known, role, env.selections[role](), page);
-      return fits ? outcome.path : null;
+  const identity = computed(() => {
+    const known = discovery()?.server;
+    return identityOf({
+      ...entry,
+      name: known?.name || entry.name,
+      location: known ? known.location : entry.location,
     });
-  const valid = {
-    throughput: validPath("throughput", throughput),
-    latency: validPath("latency", latency),
+  });
+
+  function roleCheck<P extends ThroughputPath | LatencyPath>(
+    role: Role,
+    verify: (...args: Parameters<typeof checkThroughput>) => Promise<P>,
+  ) {
+    const task = signal<Task | null>(null);
+    const outcome = signal<Outcome<P> | null>(null);
+    const selection = env.selections[role];
+    const intent = computed(() => (required(role) ? selectionText(selection()) : null));
+    effect(() => {
+      intent();
+      untrack(() => cancel(task));
+    });
+    const current = computed(() => {
+      const result = outcome();
+      const known = discovery();
+      if (!result || !known) return null;
+      const matches =
+        result.state === "verified"
+          ? stillValid(result.path, known, role, selection(), page)
+          : known.generation === result.generation &&
+            selectionText(selection()) === result.selection;
+      return matches ? result : null;
+    });
+    function probe(owner: AbortSignal | undefined, start: boolean) {
+      const running = task.peek();
+      if (running) return running.promise;
+      const known = discovery.peek()!;
+      const chosen = selection.peek();
+      return job(
+        task,
+        false,
+        ROLE_BUDGET_MS,
+        owner,
+        (signal) => verify(context, known, chosen, signal, start),
+        (path) => outcome.set({ state: "verified", path }),
+        (error) =>
+          outcome.set({
+            state: "failed",
+            fault: faultAfter(error),
+            selection: selectionText(chosen),
+            generation: known.generation,
+          }),
+      );
+    }
+    const path = () => {
+      const result = current();
+      return result?.state === "verified" ? result.path : null;
+    };
+    return {
+      task,
+      outcome,
+      current,
+      path,
+      probe,
+      busy: computed(() => task() !== null),
+      due: computed(() => {
+        if (!required(role) || task()) return Infinity;
+        const result = current();
+        if (!result) return 0;
+        return result.state === "failed" ? result.fault.due : Infinity;
+      }),
+      prove() {
+        const verified = current.peek();
+        if (verified?.state === "verified")
+          outcome.set({ state: "verified", path: { ...verified.path, verifiedAt: now() } });
+      },
+    };
+  }
+  const roles = {
+    throughput: roleCheck("throughput", checkThroughput),
+    latency: roleCheck("latency", checkLatency),
   };
-  /** The role's failure while it still answers the current choice on the current discovery. */
-  const failureHere = (role: Role): Fault | null => {
-    const outcome = roles[role].outcome();
-    const known = discovery();
-    return outcome.state === "failed" &&
-      known?.generation === outcome.generation &&
-      selectionText(env.selections[role]()) === outcome.selection
-      ? outcome.fault
-      : null;
-  };
+  function failureHere(role: Role) {
+    const result = roles[role].current();
+    return result?.state === "failed" ? result.fault : null;
+  }
 
   function paths(since: number): Pick<PreparedServer, "throughput" | "latency"> | null {
     if (!selected() || !discovery() || fault()) return null;
-    const throughputPath = valid.throughput();
+    const throughputPath = roles.throughput.path();
     if (!throughputPath || throughputPath.verifiedAt < since) return null;
-    const latencyPath = valid.latency();
+    const latencyPath = roles.latency.path();
     return {
       throughput: throughputPath,
       latency:
@@ -257,32 +294,17 @@ function connect(
 
   const watchedPath = computed(() =>
     env.latencyServer() === entry.id && env.active() && required("latency") && !fault()
-      ? valid.latency()
+      ? roles.latency.path()
       : null,
   );
 
-  // These say what falls due, in page ms. Infinity means nothing, or what waits on the user.
-  const held = (role: Role): boolean => {
-    const outcome = roles[role].outcome();
-    const until = outcome.state === "none" ? outcome.until : undefined;
-    return (
-      !!until &&
-      until.generation === discovery()?.generation &&
-      until.selection === selectionText(env.selections[role]())
-    );
-  };
-  const roleDue = (role: Role): number => {
-    if (!required(role) || roles[role].task() || valid[role]() || held(role)) return Infinity;
-    return failureHere(role)?.due ?? 0;
-  };
   const discoveryDue = computed((): number => {
     if (discovering() || (!selected() && !env.metadata())) return Infinity;
     const failed = fault();
     if (failed) return failed.due;
     const known = discovery();
     if (!known) return 0;
-    if (!selected()) return known.readAt + FRESH_MS;
-    return known.readAt + LIVENESS_MS;
+    return known.readAt + (selected() ? LIVENESS_MS : FRESH_MS);
   });
   const signedOut = () => auth.left() <= 0 && !fault.peek()?.failure.signIn;
   const dueAt = computed((): number => {
@@ -290,7 +312,7 @@ function connect(
     // A grant's end falls due on the page clock. Its wall-clock end is caught where anything is checked.
     if (!fault()?.failure.signIn) at = Math.min(at, now() + auth.left());
     if (discovery() && !fault() && !discovering())
-      for (const role of ROLES) at = Math.min(at, roleDue(role));
+      for (const role of ROLES) at = Math.min(at, roles[role].due());
     return at;
   });
 
@@ -303,12 +325,12 @@ function connect(
   function cancelAll(): void {
     batch(() => {
       cancel(discovering);
-      eachRole((check) => cancel(check.task));
+      for (const role of ROLES) cancel(roles[role].task);
     });
   }
 
   function faultAfter(error: unknown, readAgainMs = Infinity): Fault {
-    const failure = failureOf(error, name.peek());
+    const failure = failureOf(error, identity.peek().name);
     // The page's own login ends for the whole page; the app navigates to sign-in.
     if (failure.signIn && auth.kind === "session") env.session.end("expired");
     return { failure, due: failure.retry === "retryable" ? now() + readAgainMs : Infinity };
@@ -332,20 +354,17 @@ function connect(
         if (!disposed && !signal.aborted) apply();
         slot.set(null);
       });
-    const promise = (async () => {
-      let release: (() => void) | undefined;
-      try {
-        const value = await withinBudget(signal, budgetMs, async (bounded) => {
-          release = await env.limiter.acquire(entry.url, () => (selected.peek() ? 0 : 1), bounded);
-          return run(bounded);
-        });
-        settle(() => succeeded(value));
-      } catch (error) {
-        settle(() => failed(error));
-      } finally {
-        release?.();
-      }
-    })();
+    let release: (() => void) | undefined;
+    const promise = withinBudget(signal, budgetMs, async (bounded) => {
+      release = await env.limiter.acquire(entry.url, () => (selected.peek() ? 0 : 1), bounded);
+      bounded.throwIfAborted();
+      return run(bounded);
+    })
+      .then(
+        (value) => settle(() => succeeded(value)),
+        (error) => settle(() => failed(error)),
+      )
+      .finally(() => release?.());
     slot.set({ abort, quiet, promise });
     return promise;
   }
@@ -361,7 +380,7 @@ function connect(
         const previous = discovery.peek();
         const same = previous?.generation === next.generation;
         // A restarted server answers for its new generation; checks against the old one are moot.
-        if (previous && !same) eachRole((check) => cancel(check.task));
+        if (previous && !same) for (const role of ROLES) cancel(roles[role].task);
         // Automatic ranks by the hop first seen for a generation, so a late or upgraded one never moves its head.
         discovery.set(
           same && previous.protocol !== null ? { ...next, protocol: previous.protocol } : next,
@@ -370,45 +389,6 @@ function connect(
       },
       (error) => fault.set(faultAfter(error, LIVENESS_MS)),
     );
-  }
-
-  function verify<P>(
-    check: RoleCheck<P>,
-    known: Discovery,
-    selection: Selection,
-    owner: AbortSignal | undefined,
-    run: (signal: AbortSignal) => Promise<P>,
-  ): Promise<void> {
-    const text = selectionText(selection);
-    return job(
-      check.task,
-      false,
-      ROLE_BUDGET_MS,
-      owner,
-      run,
-      (path) => check.outcome.set({ state: "verified", path }),
-      (error) =>
-        check.outcome.set({
-          state: "failed",
-          fault: faultAfter(error),
-          selection: text,
-          generation: known.generation,
-        }),
-    );
-  }
-
-  function probe(role: Role, owner?: AbortSignal, start = false): Promise<void> {
-    const running = roles[role].task.peek();
-    if (running) return running.promise;
-    const known = discovery.peek()!;
-    const selection = env.selections[role].peek();
-    return role === "throughput"
-      ? verify(throughput, known, selection, owner, (signal) =>
-          checkThroughput(context, known, selection, signal, start),
-        )
-      : verify(latency, known, selection, owner, (signal) =>
-          checkLatency(context, known, selection, signal),
-        );
   }
 
   async function check({
@@ -422,11 +402,10 @@ function connect(
     if (signedOut()) return requireSignIn();
     const fresh = since !== undefined;
     const forced = (each: Role) => force && (!role || each === role);
-    batch(() =>
-      eachRole((check, each) => {
-        if (forced(each)) cancel(check.task);
-      }),
-    );
+    if (force)
+      batch(() => {
+        for (const each of ROLES) if (forced(each)) cancel(roles[each].task);
+      });
     // A retry is seen to re-read, rather than joining a quiet liveness read.
     if (force && discovering.peek()?.quiet) cancel(discovering);
     const running = discovering.peek();
@@ -443,52 +422,52 @@ function connect(
       !force && !fresh && selected.peek() && (discovery.peek() !== null || failed !== null);
     if (running) await running.promise;
     else if (reread) await rediscover(quiet, owner);
-    if (disposed || owner?.aborted || !selected.peek() || fault.peek() || !discovery.peek()) return;
+    const active = () =>
+      !disposed && !owner?.aborted && selected.peek() && !fault.peek() && discovery.peek();
+    if (!active()) return;
     const at = now();
-    const stale = since ?? at - FRESH_MS;
-    const due = ROLES.filter((each) =>
-      untrack(() => {
+    const due = untrack(() =>
+      ROLES.filter((each) => {
         if (!required(each)) return false;
-        if (forced(each) || roles[each].task()) return true;
-        const path = valid[each]();
-        if (path) return (force || fresh) && path.verifiedAt < stale;
-        const failure = failureHere(each);
-        // Retrying one role leaves another role's failure alone.
-        if (!failure) return force || fresh || !held(each);
-        return (
-          !role && failure.failure.retry === "retryable" && (force || fresh || failure.due <= at)
-        );
+        const check = roles[each];
+        if (forced(each) || check.busy()) return true;
+        const result = check.current();
+        if (!result) return true;
+        if (result.state === "failed")
+          return (
+            !role &&
+            result.fault.failure.retry === "retryable" &&
+            (force || fresh || check.due() <= at)
+          );
+        if (!force && !fresh) return false;
+        return result.state === "held" || result.path.verifiedAt < (since ?? at - FRESH_MS);
       }),
     );
-    await Promise.all(due.map((each) => probe(each, owner, start)));
-    // A transient failure at Start gets one more attempt within the start's own deadline.
-    if (!start || disposed || owner?.aborted || !selected.peek()) return;
-    const retry = due.filter((each) => failureHere(each)?.failure.retry === "retryable");
-    if (!retry.length) return;
+    const probe = (each: Role) => roles[each].probe(owner, start);
+    await Promise.all(due.map(probe));
+    const retryable = (each: Role) =>
+      required(each) && failureHere(each)?.failure.retry === "retryable";
+    if (!start || !active() || !due.some(retryable)) return;
     await delay(300, owner ?? new AbortController().signal);
-    if (disposed || owner?.aborted || !selected.peek() || fault.peek() || !discovery.peek()) return;
-    await Promise.all(
-      retry
-        .filter((each) => required(each) && failureHere(each)?.failure.retry === "retryable")
-        .map((each) => probe(each, owner, start)),
-    );
+    if (active()) await Promise.all(due.filter(retryable).map(probe));
   }
 
   function invalidate(which: readonly Role[], deferred = false): void {
     const generation = discovery.peek()?.generation ?? "";
-    batch(() =>
-      eachRole((check, role) => {
-        if (!which.includes(role) || check.outcome.peek().state !== "verified") return;
+    batch(() => {
+      for (const role of which) {
+        const check = roles[role];
+        if (check.outcome.peek()?.state !== "verified") continue;
         cancel(check.task);
         const selection = selectionText(env.selections[role].peek());
-        check.outcome.set({ state: "none", ...(deferred && { until: { selection, generation } }) });
-      }),
-    );
+        check.outcome.set(deferred ? { state: "held", selection, generation } : null);
+      }
+    });
   }
 
   function requireSignIn(message?: string): void {
     const failure: Failure = {
-      message: message ?? `Sign in to ${name.peek()}`,
+      message: message ?? `Sign in to ${identity.peek().name}`,
       retry: "needs-user",
       signIn: true,
       reason: "sign-in-required",
@@ -507,45 +486,29 @@ function connect(
     batch(() => {
       const failed = fault.peek();
       if (failed) fault.set(reset(failed));
-      eachRole((check) => {
-        const outcome = check.outcome.peek();
-        if (outcome.state === "failed")
-          check.outcome.set({ ...outcome, fault: reset(outcome.fault) });
-      });
+      for (const role of ROLES) {
+        const { outcome } = roles[role];
+        const result = outcome.peek();
+        if (result?.state === "failed") outcome.set({ ...result, fault: reset(result.fault) });
+      }
     });
     if (selected.peek() && !watchedPath.peek() && env.active.peek())
       void check({ since: now() - FRESH_MS });
   }
 
-  // A changed choice cancels only its own role's check. The old outcome stays, answering the old choice.
-  for (const role of ROLES) {
-    const intent = computed(() => (required(role) ? selectionText(env.selections[role]()) : null));
-    effect(() => {
-      intent();
-      untrack(() => cancel(roles[role].task));
-    });
-  }
   effect(() => {
     if (!selected() && !env.metadata()) untrack(() => cancel(discovering));
   });
-  // A server selected again never promotes evidence older than FRESH_MS.
-  let wasSelected = false;
   effect(() => {
-    const isSelected = selected();
-    if (isSelected && !wasSelected)
-      untrack(() => {
-        const at = now();
-        batch(() => {
-          const known = discovery.peek();
-          if (known && at - known.readAt > FRESH_MS) discovery.set(null);
-          eachRole((check) => {
-            const outcome = check.outcome.peek();
-            if (outcome.state === "verified" && at - outcome.path.verifiedAt > FRESH_MS)
-              check.outcome.set({ state: "none" });
-          });
-        });
-      });
-    wasSelected = isSelected;
+    if (!selected()) return;
+    const since = now() - FRESH_MS;
+    const known = discovery.peek();
+    if (known && known.readAt < since) discovery.set(null);
+    for (const role of ROLES) {
+      const { outcome } = roles[role];
+      const result = outcome.peek();
+      if (result?.state === "verified" && result.path.verifiedAt < since) outcome.set(null);
+    }
   });
   // Paths proven before the network went away are no evidence for the one that comes back.
   let wasOnline = env.online.peek();
@@ -585,7 +548,7 @@ function connect(
     const { bus } = link;
     let watched = true;
     // A bus that cannot even open is a path to prove again.
-    const unopened = () => queueMicrotask(() => disposed || invalidate(["latency"]));
+    const unopened = () => queueMicrotask(() => watched && !disposed && invalidate(["latency"]));
     const open = () => {
       if (!watched) return;
       try {
@@ -638,10 +601,6 @@ function connect(
 
   // The view reads settled booleans, so a quiet re-read that starts and ends changes nothing it shows.
   const loud = computed(() => discovering()?.quiet === false);
-  const busy = {
-    throughput: computed(() => throughput.task() !== null),
-    latency: computed(() => latency.task() !== null),
-  };
   const view = computed((): ServerView => {
     const known = discovery();
     const failed = loud() ? null : fault();
@@ -653,45 +612,31 @@ function connect(
     const shown = <P>(role: Role, path: P | null): RoleView<P> => {
       const selection = selectionText(env.selections[role]());
       const needed = required(role);
-      if (needed && loud()) return { selection, state: "checking", path: null, message: null };
-      if (needed && standing)
-        return {
-          selection,
-          state: "failed",
-          path: null,
-          message: standing,
-          waits: failed!.failure.retry !== "retryable",
-          reason: failed!.failure.reason,
-        };
-      if (needed && busy[role]())
+      if (needed && (loud() || (!failed && roles[role].busy())))
         return { selection, state: "checking", path: null, message: null };
-      if (path) return { selection, state: "verified", path, message: null };
-      const failure = needed ? failureHere(role) : null;
-      if (failure) {
-        const { retry, reason } = failure.failure;
-        const message = words(failure.failure);
+      const failure = needed ? (failed ?? failureHere(role))?.failure : null;
+      if (failure)
         return {
           selection,
           state: "failed",
           path: null,
-          message,
-          waits: retry !== "retryable",
-          reason,
+          message: words(failure),
+          waits: failure.retry !== "retryable",
+          reason: failure.reason,
         };
-      }
+      if (path) return { selection, state: "verified", path, message: null };
       return { selection, state: "unchecked", path: null, message: null };
     };
-    const throughputView = shown("throughput", valid.throughput());
-    const latencyView = shown("latency", valid.latency());
-    const roleViews = ROLES.filter(required).map((role) =>
-      role === "throughput" ? throughputView : latencyView,
-    );
-    const message = standing ?? roleViews.find((each) => each.message)?.message ?? null;
+    const throughputView = shown("throughput", roles.throughput.path());
+    const latencyView = shown("latency", roles.latency.path());
+    const message = standing ?? throughputView.message ?? latencyView.message;
     const signIn =
-      !!failed?.failure.signIn ||
-      ROLES.some((role) => required(role) && !busy[role]() && failureHere(role)?.failure.signIn);
-    const ready = paths(-Infinity) !== null && (!env.latencyNeeded() || !!valid.latency());
-    const checking = loud() || ROLES.some((role) => required(role) && busy[role]());
+      failed?.failure.signIn ||
+      throughputView.reason === "sign-in-required" ||
+      latencyView.reason === "sign-in-required";
+    const ready = paths(-Infinity) !== null && (!env.latencyNeeded() || !!roles.latency.path());
+    const checking =
+      loud() || throughputView.state === "checking" || latencyView.state === "checking";
     return {
       server: identity(),
       discovery: known,
@@ -730,13 +675,9 @@ function connect(
         );
       }),
     proved(which) {
-      batch(() =>
-        eachRole((check, role) => {
-          const outcome = check.outcome.peek();
-          if (which.includes(role) && outcome.state === "verified" && valid[role].peek())
-            check.outcome.set({ state: "verified", path: { ...outcome.path, verifiedAt: now() } });
-        }),
-      );
+      batch(() => {
+        for (const role of which) roles[role].prove();
+      });
     },
     controlFailed(error) {
       fault.set(faultAfter(error));

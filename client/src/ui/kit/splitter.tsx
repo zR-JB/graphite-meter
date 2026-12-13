@@ -1,30 +1,6 @@
 // A window splitter: drag, arrows (16 px, 48 px with Shift), Home and End, and Enter, Space or a double-click reset.
 import { onCleanup, type Read } from "../../lib/signal";
 
-let ids = 0;
-
-/** Where a key takes the panel's width, within its limits; "reset" for Enter or Space; null for a key it leaves. */
-export function keyed(
-  key: string,
-  shift: boolean,
-  edge: "left" | "right",
-  [value, min, max]: readonly [number, number, number],
-): number | "reset" | null {
-  if (key === "Enter" || key === " ") return "reset";
-  const step = (shift ? 48 : 16) * (edge === "right" ? 1 : -1);
-  const next =
-    key === "ArrowRight"
-      ? value + step
-      : key === "ArrowLeft"
-        ? value - step
-        : key === "Home"
-          ? min
-          : key === "End"
-            ? max
-            : null;
-  return next === null ? null : Math.min(max, Math.max(min, Math.round(next)));
-}
-
 export function Splitter(props: {
   /** Which edge of the panel the splitter sits on: the panel grows toward it. */
   edge: "left" | "right";
@@ -35,71 +11,65 @@ export function Splitter(props: {
   onChange(px: number): void;
   onReset(): void;
 }): Node {
-  const clamp = (px: number) =>
-    Math.min(props.max.peek(), Math.max(props.min.peek(), Math.round(px)));
   const grows = props.edge === "right" ? 1 : -1;
-  // A move that lands where the panel already is writes nothing, so a limit never rewrites a preference.
   const change = (px: number) => {
-    if (px !== props.value.peek()) props.onChange(px);
+    const next = Math.min(props.max.peek(), Math.max(props.min.peek(), Math.round(px)));
+    if (next !== props.value.peek()) props.onChange(next);
   };
-  let drag: { start: number; width: number; release: () => void } | null = null;
-  onCleanup(() => drag?.release());
-  const help = `splitter-${++ids}-help`;
+  let drag: { id: number; start: number; width: number; select: string; cursor: string } | null =
+    null;
+  const release = (event?: PointerEvent) => {
+    if (!drag || (event && drag.id !== event.pointerId)) return;
+    document.body.style.userSelect = drag.select;
+    document.body.style.cursor = drag.cursor;
+    drag = null;
+  };
+  onCleanup(release);
   return (
-    <>
-      <div
-        class="resize-handle"
-        data-edge={props.edge}
-        role="separator"
-        aria-orientation="vertical"
-        aria-label={props.label}
-        aria-describedby={help}
-        aria-valuemin={() => String(props.min())}
-        aria-valuemax={() => String(props.max())}
-        aria-valuenow={() => String(props.value())}
-        aria-valuetext={() => `${props.value()} pixels wide`}
-        tabindex="0"
-        onpointerdown={(event) => {
-          if (!event.isPrimary || event.button !== 0) return;
-          drag?.release();
-          event.preventDefault();
-          const handle = event.currentTarget;
-          handle.setPointerCapture(event.pointerId);
-          const body = document.body.style;
-          const [select, cursor] = [body.userSelect, body.cursor];
-          body.userSelect = "none";
-          body.cursor = "col-resize";
-          const move = (moved: PointerEvent) => {
-            if (drag) change(clamp(drag.width + grows * (moved.clientX - drag.start)));
-          };
-          const release = () => {
-            handle.removeEventListener("pointermove", move);
-            for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
-              handle.removeEventListener(type, release);
-            [body.userSelect, body.cursor] = [select, cursor];
-            drag = null;
-          };
-          drag = { start: event.clientX, width: props.value.peek(), release };
-          handle.addEventListener("pointermove", move);
-          for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
-            handle.addEventListener(type, release);
-        }}
-        onkeydown={(event) => {
-          const next = keyed(event.key, event.shiftKey, props.edge, [
-            props.value.peek(),
-            props.min.peek(),
-            props.max.peek(),
-          ]);
-          if (next === null) return;
-          if (next === "reset") props.onReset();
-          else change(next);
-          event.preventDefault();
-        }}
-        ondblclick={() => props.onReset()}
-      />
-      <span hidden id={help}>
-        Arrow keys resize, Enter or a double-click resets.
-      </span>
-    </>
+    <div
+      class="resize-handle"
+      data-edge={props.edge}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={props.label}
+      aria-description="Arrow keys resize, Enter or a double-click resets."
+      aria-valuemin={props.min}
+      aria-valuemax={props.max}
+      aria-valuenow={props.value}
+      aria-valuetext={() => `${props.value()} pixels wide`}
+      tabindex="0"
+      onpointerdown={(event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        release();
+        const body = document.body.style;
+        drag = {
+          id: event.pointerId,
+          start: event.clientX,
+          width: props.value.peek(),
+          select: body.userSelect,
+          cursor: body.cursor,
+        };
+        body.userSelect = "none";
+        body.cursor = "col-resize";
+      }}
+      onpointermove={(event) => {
+        if (drag?.id === event.pointerId) change(drag.width + grows * (event.clientX - drag.start));
+      }}
+      onlostpointercapture={release}
+      onkeydown={(event) => {
+        const { key, shiftKey } = event;
+        if (key === "Enter" || key === " ") props.onReset();
+        else if (key === "Home") change(props.min.peek());
+        else if (key === "End") change(props.max.peek());
+        else if (key === "ArrowRight" || key === "ArrowLeft") {
+          const step = grows * (shiftKey ? 48 : 16);
+          change(props.value.peek() + (key === "ArrowRight" ? step : -step));
+        } else return;
+        event.preventDefault();
+      }}
+      ondblclick={() => props.onReset()}
+    />
   );
 }

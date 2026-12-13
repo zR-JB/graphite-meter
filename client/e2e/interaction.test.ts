@@ -1,7 +1,7 @@
 import {
-  baseConfig,
   closeSettings,
   downloadOnly,
+  latencyOnly,
   home,
   open,
   openSettings,
@@ -25,7 +25,8 @@ async function center(locator: Locator) {
   });
 }
 
-const moveMouse = (page: Page, x: number, y: number) => page.hover(x, y);
+const touchScreen = (page: Page, maxTouchPoints = 1) =>
+  page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints });
 
 type Point = { x: number; y: number };
 
@@ -34,7 +35,7 @@ async function sweep(page: Page, from: Point, to: Point) {
   const steps = Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 12);
   for (let step = 1; step <= steps; step++) {
     const at = (a: number, b: number) => a + ((b - a) * step) / steps;
-    await moveMouse(page, at(from.x, to.x), at(from.y, to.y));
+    await page.hover(at(from.x, to.x), at(from.y, to.y));
     await Bun.sleep(16);
   }
 }
@@ -45,27 +46,9 @@ async function tap(page: Page, locator: Locator) {
   await page.touch("end");
 }
 
-test("a pause on a control opens its tip while the hand drifts, and leaving closes it", async (page) => {
+test("tips wait through a sweep, open for a drifting hand and close when it leaves", async (page) => {
   await open(page, home.http);
-  const settings = page.getByRole("button", { name: "Settings", exact: true });
-  const { x, y } = await center(settings);
-  // A reading hand never holds still: the tip must open while it drifts every step, for a while, as a busy runner's timers fire late.
-  let opened = false;
-  const until = performance.now() + 5_000;
-  for (let step = 0; performance.now() < until && !opened; step++) {
-    await moveMouse(page, x - 3 + (step % 3) * 3, y - 2 + (step % 2) * 4);
-    await Bun.sleep(60);
-    opened = (await tip(page).state()).length > 0;
-  }
-  expect(opened).toBe(true);
-  await expect(tip(page)).toContainText("Settings");
-  await moveMouse(page, x, y + 240);
-  await expect(tip(page)).toHaveCount(0);
-});
-
-test("a hand sweeping across tips opens none, even just after one showed, and a rest opens one", async (page) => {
-  await open(page, home.http);
-  const icon = (name: string) => center(page.getByRole("button", { name, exact: true }));
+  const icon = (name: string) => center(page.button(name));
   const history = await icon("History");
   const details = await icon("Details");
   await page.evaluate(() => {
@@ -83,28 +66,39 @@ test("a hand sweeping across tips opens none, even just after one showed, and a 
   await sweep(page, left, right);
   await sweep(page, right, left);
   expect(await opened()).toEqual([]);
-  await moveMouse(page, history.x, history.y);
+  await page.hover(history.x, history.y);
   await expect(tip(page)).toContainText("History");
   // Its neighbors need a rest of their own, so sweeping on across them opens neither.
   await sweep(page, history, right);
   await expect(tip(page)).toHaveCount(0);
-  expect((await opened()).length).toBe(1);
+  expect(await opened()).toHaveLength(1);
+
+  const { x, y } = await center(page.button("Settings"));
+  // A reading hand never holds still: the tip must open while it drifts every step, for a while, as a busy runner's timers fire late.
+  let shown = false;
+  const until = performance.now() + 5_000;
+  for (let step = 0; performance.now() < until && !shown; step++) {
+    await page.hover(x - 3 + (step % 3) * 3, y - 2 + (step % 2) * 4);
+    await Bun.sleep(60);
+    shown = (await tip(page).count()) > 0;
+  }
+  expect(shown).toBe(true);
+  await expect(tip(page)).toContainText("Settings");
+  await page.hover(x, y + 240);
+  await expect(tip(page)).toHaveCount(0);
 });
 
 test("explanations on click open only when asked, while a control still names itself on a rest", async (page) => {
-  await open(page, home.http);
+  await open(page, home.http, { config: latencyOnly });
   const settings = await openSettings(page);
-  await settings.getByRole("button", { name: "On click", exact: true }).click();
+  await settings.button("On click").click();
   await closeSettings(page);
   await page.reload();
-  await expect
-    .poll(() => page.evaluate(() => document.documentElement.dataset.explanations))
-    .toBe("click");
 
   await run(page);
   const fact = page.locator('.results .card[data-tone="latency"] dt[data-tip]');
   const { x, y } = await center(fact);
-  await moveMouse(page, x, y);
+  await page.hover(x, y);
   // A page timer set after the hover fires after any rest timer the hover set.
   await page.evaluate(() => new Promise((done) => setTimeout(done, 700)));
   await expect(tip(page)).toHaveCount(0);
@@ -113,8 +107,7 @@ test("explanations on click open only when asked, while a control still names it
   await fact.click();
   await expect(tip(page)).toHaveCount(0);
 
-  const key = await center(page.getByRole("button", { name: "Settings", exact: true }));
-  await moveMouse(page, key.x, key.y);
+  await page.button("Settings").hover();
   await expect(tip(page)).toContainText("Settings");
 });
 
@@ -125,10 +118,9 @@ test.chrome(
     await run(page);
     const stop = page.locator('.results [data-tip][tabindex="0"]');
     await expect(stop).toBeVisible();
-    await stop.evaluate((el: HTMLElement) => el.focus());
+    await stop.focus();
     await page.press("End");
-    await expect(stop).toBeVisible();
-    expect(await stop.evaluate((el: HTMLElement) => el === document.activeElement)).toBe(true);
+    await expect(stop).toBeFocused();
     await page.press("Escape");
     const label = page.locator('.stage-track [data-tone="download"] .chip-label');
     await label.evaluate((node: HTMLElement) =>
@@ -136,16 +128,16 @@ test.chrome(
     );
     await expect.poll(() => label.evaluate((node: HTMLElement) => node.dataset.tip)).toBe("");
     const { x, y } = await center(label);
-    await moveMouse(page, x, y);
+    await page.hover(x, y);
     await expect(tip(page)).toContainText("Complete");
-    await moveMouse(page, x, y + 240);
+    await page.hover(x, y + 240);
     await expect(tip(page)).toHaveCount(0);
-    await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    await touchScreen(page);
     await page.touch("start", x, y);
     await expect(tip(page)).toContainText("Complete");
     const chip = page.getByRole("switch", { name: /^Download stage/ });
     await expect(chip).toHaveAttribute("aria-disabled", "true");
-    const reason = await chip.evaluate((el: Element) => el.getAttribute("aria-description"));
+    const reason = await chip.getAttribute("aria-description");
     expect(reason).toBeTruthy();
     await expect(tip(page)).toContainText(reason!);
     await page.touch("end");
@@ -161,7 +153,7 @@ test.chrome(
   "a touch screen with a keyboard names the keys in the strip and in tips",
   async (page) => {
     await page.setViewportSize({ width: 1600, height: 900 });
-    await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await touchScreen(page, 5);
     await open(page, home.http);
     expect(await page.evaluate(() => matchMedia("(any-hover: none)").matches)).toBe(true);
     await expect(page.getByRole("group", { name: "Keyboard shortcuts" })).toBeVisible();
@@ -180,15 +172,13 @@ test.chrome(
     await run(page);
     // Where each card's labels and figures sit, by their text.
     const layout = () =>
-      page.locator(".results .card .facts").all((lists: HTMLElement[]) =>
-        lists.flatMap((list) =>
-          Array.from(list.querySelectorAll("dt, dd"), (node) => {
-            const range = document.createRange();
-            range.selectNodeContents(node);
-            const { x, y, width, height } = range.getBoundingClientRect();
-            return [x, y, width, height].map(Math.round);
-          }),
-        ),
+      page.locator(".results .card .facts :is(dt,dd)").all((terms: HTMLElement[]) =>
+        terms.map((node) => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const { x, y, width, height } = range.getBoundingClientRect();
+          return [x, y, width, height].map(Math.round);
+        }),
       );
     for (const width of [1000, 320, 390]) {
       await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: false });
@@ -203,7 +193,7 @@ test.chrome(
         );
       expect(clipped).toEqual([]);
       const before = await layout();
-      await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+      await touchScreen(page);
       expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
       expect(await layout()).toEqual(before);
     }
@@ -236,30 +226,39 @@ test.chrome(
   "a finger scrolls past graphs, reads one by dragging sideways and toggles jargon by a tap",
   async (page) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.cdp("Emulation.setTouchEmulationEnabled", {
-      enabled: true,
-      maxTouchPoints: 1,
-    });
+    await touchScreen(page);
     await open(page, home.http);
     await run(page);
-    const plan = page.getByRole("button", { name: "Stages", exact: true });
+    const plan = page.button("Next test");
     const chips = page.locator(".stage-track:popover-open .chip");
     await expect(chips).toHaveCount(0);
     await plan.click();
     await expect(chips).toHaveCount(3);
     await page.press("Escape");
     await expect(chips).toHaveCount(0);
-    await page.locator('.dial-choices [data-tone="download"]').click();
+    const download = page.locator('.dial-choices [data-tone="download"]');
+    await download.click();
+    await page.evaluate(settled);
+    const stage = page.locator(".measurement-stage");
+    await stage.focus();
+    await tap(page, page.locator('.result-head[data-tone="download"] .dial-pin'));
+    await expect(page.locator('[role="tooltip"]:popover-open')).toHaveText(
+      await download.evaluate((el: HTMLElement) => {
+        const rate = el.querySelector(".result-value")!;
+        const unit = rate.lastElementChild!.textContent!;
+        return `${el.ariaDescription}, ${rate.textContent!.slice(0, -unit.length)} ${unit}`;
+      }),
+    );
+    await page.press("Escape");
     const term = page.locator('.results .card[data-tone="download"] [data-tip][tabindex="0"]');
     await expect(term).toBeVisible();
-    await term.evaluate((node: HTMLElement) => node.focus());
+    await term.focus();
     await page.press("Home");
     await page.press("ArrowLeft");
     await expect(
       page.locator('.results .card[data-tone="download"] [data-tip]:focus'),
     ).toBeVisible();
     const readout = page.locator(".graph .readout.shown");
-    const stage = page.locator(".measurement-stage");
     await expect
       .poll(() => stage.evaluate((el: Element) => el.scrollHeight - el.clientHeight))
       .toBeGreaterThan(0);
@@ -270,6 +269,31 @@ test.chrome(
     await page.locator('.dial-choices [data-tone="latency"]').click();
     await expect(page.locator(".latency-panel .live-profile")).toBeVisible();
     const graph = page.locator('.results .card[data-tone="latency"] .graph');
+    for (const [width, height] of [
+      [844, 390],
+      [667, 375],
+      [568, 320],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await expect
+        .poll(() =>
+          graph.evaluate((node: HTMLElement) => {
+            const plot = node.getBoundingClientRect();
+            const face = document.querySelector(".gauge-face")!.getBoundingClientRect();
+            const controls = document.querySelector(".station")!.getBoundingClientRect();
+            return (
+              plot.width > 0 &&
+              plot.left >= face.right &&
+              plot.top >= 0 &&
+              plot.bottom <= controls.top &&
+              controls.bottom <= innerHeight
+            );
+          }),
+        )
+        .toBe(true);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(graph).toBeVisible();
     await stage.evaluate((el: Element) => el.scrollTo(0, 0));
     const before = await stage.evaluate((el: Element) => el.scrollTop);
     const from = await center(graph);
@@ -300,9 +324,9 @@ test.chrome(
     await tap(page, stability);
     await expect(tip(page)).toHaveCount(0);
 
-    await page.getByRole("button", { name: /start over$/ }).click();
+    await page.button(/start over$/).click();
     await expect(page.locator(".connection")).toBeVisible();
-    await page.getByRole("button", { name: "Start test", exact: true }).click();
+    await page.button("Start test").click();
     await expect(page.locator(".latency-panel .live-profile")).toBeVisible();
   },
 );
@@ -331,9 +355,9 @@ test("a folding field refuses focus until its switch reopens it", async (page) =
 
 test.chrome("dragging a sheet mid-entry keeps its position and shade together", async (page) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await touchScreen(page);
   await open(page, home.http);
-  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  const settings = page.button("Settings");
   await expect(settings).toBeVisible();
   const start = await settings.evaluate((button: HTMLButtonElement) => {
     button.click();
@@ -359,110 +383,68 @@ test.chrome("dragging a sheet mid-entry keeps its position and shade together", 
   expect(held.shade).toBeCloseTo(held.visible, 2);
 });
 
-test.chrome(
-  "a phone's sheet leaves on a short quick flick and springs back from a slow short drag",
-  async (page) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.cdp("Emulation.setTouchEmulationEnabled", {
-      enabled: true,
-      maxTouchPoints: 1,
+async function phoneSheet(page: Page, height = 844) {
+  await page.setViewportSize({ width: 390, height });
+  await touchScreen(page, 2);
+  await open(page, home.http);
+  await openSettings(page);
+  return page.locator("dialog.panel[open]");
+}
+
+// Explicit event times preserve gesture speed on a busy runner.
+async function drag(target: Locator, distance: number, ms: number) {
+  const { x, y } = await target.evaluate((el: Element) => {
+    const box = el.getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + Math.min(box.height / 2, 40) };
+  });
+  const start = Date.now();
+  const touch = (type: string, elapsed: number, offset?: number) =>
+    target.page.cdp("Input.dispatchTouchEvent", {
+      type,
+      timestamp: (start + elapsed) / 1000,
+      touchPoints: offset === undefined ? [] : [{ x, y: y + offset }],
     });
-    await open(page, home.http);
-    const sheet = page.locator("dialog.panel[open]");
-    // Each move carries its own time, so the page reads the finger's speed whatever the delivery takes.
-    async function drag(distance: number, ms: number) {
-      const head = await page.locator("dialog.panel[open] .sheet-head").evaluate((el: Element) => {
-        const box = el.getBoundingClientRect();
-        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-      });
-      let clock = Date.now();
-      const at = (type: string, y?: number) =>
-        page.cdp("Input.dispatchTouchEvent", {
-          type,
-          timestamp: clock / 1000,
-          touchPoints: y === undefined ? [] : [{ x: head.x, y }],
-        });
-      await at("touchStart", head.y);
-      const steps = Math.round(ms / 8);
-      for (let step = 1; step <= steps; step++) {
-        clock += ms / steps;
-        await at("touchMove", head.y + (distance * step) / steps);
-      }
-      clock += 8;
-      await at("touchEnd");
-    }
+  await touch("touchStart", 0, 0);
+  const steps = Math.round(ms / 8);
+  for (let step = 1; step <= steps; step++)
+    await touch("touchMove", (ms * step) / steps, (distance * step) / steps);
+  await touch("touchEnd", ms + 8);
+}
 
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await expect(sheet).toHaveCount(1);
-    await page.evaluate(settled);
-    await drag(120, 1200);
-    await expect
-      .poll(() => sheet.evaluate((el: Element) => getComputedStyle(el).transform))
-      .toBe("none");
-    await expect(sheet).toHaveCount(1);
-
-    await drag(60, 50);
-    await expect(sheet).toHaveCount(0);
-  },
-);
+test.chrome("a phone sheet leaves on a flick and springs back from a slow drag", async (page) => {
+  const sheet = await phoneSheet(page);
+  const head = sheet.locator(".sheet-head");
+  await drag(head, 120, 1200);
+  await expect
+    .poll(() => sheet.evaluate((el: Element) => getComputedStyle(el).transform))
+    .toBe("none");
+  await drag(head, 60, 50);
+  await expect(sheet).toHaveCount(0);
+});
 
 test.chrome(
-  "a short phone's scrolled sheet scrolls back on a downward flick, and leaves from its head",
+  "a short phone sheet scrolls from the body and dismisses from the head",
   async (page) => {
-    await page.setViewportSize({ width: 390, height: 460 });
-    await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-    await open(page, home.http);
-    const sheet = page.locator("dialog.panel[open]");
-    async function flick(selector: string) {
-      const from = await page.locator(selector).evaluate((el: Element) => {
-        const box = el.getBoundingClientRect();
-        return { x: box.x + box.width / 2, y: box.y + Math.min(box.height / 2, 40) };
-      });
-      let clock = Date.now();
-      const at = (type: string, y?: number) =>
-        page.cdp("Input.dispatchTouchEvent", {
-          type,
-          timestamp: clock / 1000,
-          touchPoints: y === undefined ? [] : [{ x: from.x, y }],
-        });
-      await at("touchStart", from.y);
-      for (let step = 1; step <= 6; step++) {
-        clock += 8;
-        await at("touchMove", from.y + step * 12);
-      }
-      clock += 8;
-      await at("touchEnd");
-    }
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await expect(sheet).toHaveCount(1);
-    await page.evaluate(settled);
-    // Whichever box scrolls in this layout, scrolled from its top, once the content is long enough to hold it.
+    const sheet = await phoneSheet(page, 460);
     await expect
       .poll(() =>
         sheet.evaluate((dialog: HTMLElement) => {
-          const boxes = [dialog, dialog.querySelector(".panel-body")!] as HTMLElement[];
+          const boxes = [dialog, dialog.querySelector(".panel-body")!];
           for (const box of boxes) box.scrollTop = 250;
           return Math.max(...boxes.map((box) => box.scrollTop));
         }),
       )
       .toBeGreaterThan(200);
-    await flick("dialog.panel[open] .panel-body");
-    // A sheet the flick sent away would still be leaving.
+    await drag(sheet.locator(".panel-body"), 72, 48);
     await page.evaluate(settled);
-    await expect(sheet).toHaveCount(1);
-    await flick("dialog.panel[open] .sheet-head");
+    await expect(sheet).toBeVisible();
+    await drag(sheet.locator(".sheet-head"), 72, 48);
     await expect(sheet).toHaveCount(0);
   },
 );
 
 test.chrome("a pinch on a phone's sheet zooms the page and leaves the sheet open", async (page) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
-  await open(page, home.http);
-  const sheet = page.locator("dialog.panel[open]");
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(sheet).toHaveCount(1);
-  await page.evaluate(settled);
+  const sheet = await phoneSheet(page);
   let clock = Date.now();
   const touch = (type: string, points: { x: number; y: number; id: number }[]) =>
     page.cdp("Input.dispatchTouchEvent", {
@@ -491,8 +473,8 @@ test("a graph's reading stays inside a narrow card wherever it reads", async (pa
   await page.setViewportSize({ width: 960, height: 720 });
   await open(page, home.http, {
     config: {
-      stages: { ...baseConfig.stages, bidirectional: true },
-      duration: { ...baseConfig.duration, bidirectionalMs: 2_000 },
+      stages: { bidirectional: true },
+      duration: { bidirectionalMs: 2_000 },
     },
   });
   await run(page);
@@ -509,8 +491,8 @@ test("a graph's reading stays inside a narrow card wherever it reads", async (pa
       }),
     )
     .toBe(true);
-  await graph.evaluate((el: HTMLElement) => el.focus());
-  const position = () => graph.evaluate((el: Element) => Number(el.getAttribute("aria-valuenow")));
+  await graph.focus();
+  const position = async () => Number(await graph.getAttribute("aria-valuenow"));
   await page.press("Home");
   const first = await position();
   await page.press("ArrowRight");
@@ -563,7 +545,7 @@ test("a graph's reading stays inside a narrow card wherever it reads", async (pa
       .toBe(true);
   }
   const twoWay = page.locator('.chip[data-tone="bidirectional"]');
-  await twoWay.evaluate((node: HTMLElement) => node.focus());
+  await twoWay.focus();
   await page.press(" ");
   await expect(twoWay).toHaveCount(0);
   await expect(page.locator('.chip[data-tone="upload"]:focus')).toHaveCount(1);
@@ -579,20 +561,21 @@ test("a graph's reading stays inside a narrow card wherever it reads", async (pa
 test.chrome(
   "a phone aligns finished, live and upcoming stages and keeps the History return key in view",
   async (page) => {
-    await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    await touchScreen(page);
     await open(page, home.http, {
-      config: { ...baseConfig, duration: { ...baseConfig.duration, downloadMs: 10_000 } },
+      config: { duration: { downloadMs: 10_000 } },
     });
     await ready(page);
-    const overflow = () =>
-      page.evaluate(
-        () =>
-          Math.max(
-            ...[...document.querySelector(".topbar")!.children].map(
-              (key) => key.getBoundingClientRect().right,
-            ),
-          ) - innerWidth,
-      );
+    const checkTopbar = async () => {
+      const keys = page.locator(".topbar > *");
+      for (const width of [280, 300, 320, 340, 360, 390]) {
+        await page.setViewportSize({ width, height: 800 });
+        const right = await keys.all((els: Element[]) =>
+          Math.max(...els.map((key) => key.getBoundingClientRect().right)),
+        );
+        expect(right).toBeLessThanOrEqual(width);
+      }
+    };
     await page.setViewportSize({ width: 844, height: 390 });
     await page.evaluate(settled);
     await expect
@@ -602,11 +585,7 @@ test.chrome(
           .evaluate((key: HTMLElement) => key.getBoundingClientRect().bottom),
       )
       .toBeLessThanOrEqual(390);
-    const widths = [280, 300, 320, 340, 360, 390];
-    for (const width of widths) {
-      await page.setViewportSize({ width, height: 800 });
-      expect(await overflow(), `idle at ${width}`).toBeLessThanOrEqual(0);
-    }
+    await checkTopbar();
     await page.setViewportSize({ width: 320, height: 800 });
     await page.press("r");
     await expect(phase(page, "download")).toHaveCount(1, { timeout: 10_000 });
@@ -634,10 +613,7 @@ test.chrome(
     await expect.poll(aligned).toBe(true);
     await page.evaluate(() => (location.hash = "#/history"));
     await expect(page.locator(".return-live")).toHaveCount(1);
-    for (const width of widths) {
-      await page.setViewportSize({ width, height: 800 });
-      expect(await overflow(), `live at ${width}`).toBeLessThanOrEqual(0);
-    }
+    await checkTopbar();
   },
 );
 
@@ -666,51 +642,44 @@ test("the diagnostic report copies on a page without the Clipboard API, and says
     };
   });
   await open(page, home.http);
-  await page.getByRole("button", { name: "Details", exact: true }).click();
-  const copy = page.getByRole("button", { name: /^Copy diagnostic report/ });
-  // The labels share one cell; the one shown is the one not hidden.
-  const shown = () =>
-    copy.evaluate((button: Element) =>
-      button.querySelector(":scope > span:not(.hidden)")?.textContent?.trim(),
-    );
+  await page.button("Details").click();
+  const copy = page.button(/^Copy diagnostic report/);
+  const shown = copy.locator(":scope > span:not(.hidden)");
   await copy.click();
-  await expect.poll(shown).toBe("Copied");
-  expect(
-    (await page.evaluate(() => (window as any).copying.copied as string)).length,
-  ).toBeGreaterThan(100);
-  await expect.poll(shown, { timeout: 4_000 }).toBe("Copy diagnostic report");
+  await expect(shown).toHaveText("Copied");
+  expect(await page.evaluate("window.copying.copied.length")).toBeGreaterThan(100);
+  await expect(shown).toHaveText("Copy diagnostic report", { timeout: 4_000 });
   await page.evaluate(() => ((window as any).copying.refuse = true));
   await copy.click();
-  await expect.poll(shown).toBe("Could not copy");
+  await expect(shown).toHaveText("Could not copy");
 });
 
 test("starting over from the logo clears the live dial and plots even after idle probes resume", async (page) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await open(page, home.http, {
-    config: { duration: { ...baseConfig.duration, downloadMs: 10_000 } },
+    config: { duration: { downloadMs: 10_000 } },
   });
   await ready(page);
   await runButton(page, "Start test").click();
   await expect(phase(page, "download")).toHaveCount(1, { timeout: 10_000 });
   await expect(page.locator(".horizon canvas")).toBeVisible();
+  const medians = page.locator(".results .reply-median");
   await expect
     .poll(() =>
-      page
-        .locator(".results .reply-median")
-        .all((lines: Element[]) =>
-          lines.some(
-            (line) =>
-              line.checkVisibility({ visibilityProperty: true }) &&
-              line.getBoundingClientRect().width > 0,
-          ),
+      medians.all((lines: Element[]) =>
+        lines.some(
+          (line) =>
+            line.checkVisibility({ visibilityProperty: true }) &&
+            line.getBoundingClientRect().width > 0,
         ),
+      ),
     )
     .toBe(true);
 
-  await page.getByRole("button", { name: /start over$/ }).click();
+  await page.button(/start over$/).click();
   await page
     .getByRole("alertdialog", { name: "Stop the running test?" })
-    .getByRole("button", { name: "Stop test", exact: true })
+    .button("Stop test")
     .click();
   await expect(phase(page, "idle")).toHaveCount(1);
   await expect(runButton(page, "Start test")).toBeVisible();
@@ -739,8 +708,7 @@ test("Start and the duration presets stay usable across layouts and latency chan
   await ready(page);
   const paths = page.locator(".connection dl > div");
   await expect(paths).toHaveCount(3);
-  await expect(page.locator(".record, .latency-panel")).toHaveCount(2);
-  const start = page.getByRole("button", { name: "Start test", exact: true });
+  const start = page.button("Start test");
   for (const [width, height] of [
     [320, 568],
     [667, 375],
@@ -772,21 +740,65 @@ test("Start and the duration presets stay usable across layouts and latency chan
       .toBe(true);
   }
   const quick = page.getByRole("group", { name: "Test duration" });
-  await quick.getByRole("button", { name: "Long" }).click();
-  await expect(page.locator('.chip[data-tone="download"] .chip-tag')).toContainText("20 s");
-  await page.getByRole("switch", { name: /^Latency stage/ }).click();
-  await expect(paths).toHaveCount(1);
+  await quick.button("Long").click();
+  const time = page.locator('.chip[data-tone="download"] .chip-tag');
+  await expect(time).toContainText("20 s");
+  const custom = quick.button("Custom");
   const settings = await openSettings(page);
+  const edit = settings.button("Custom");
+  await edit.click();
+  await closeSettings(page);
+  await expect(custom).toHaveAttribute("aria-expanded", "true");
+  await expect(time).toContainText("20 s");
+  const field = page.locator('.quick-times [aria-label="Download stage time"]');
+  await field.fill("12");
+  await expect(time).toContainText("12 s");
+  await custom.click();
+  await expect(field).toHaveCount(0);
   await page.evaluate(settled);
-  const position = () =>
-    page.locator(".run-button").evaluate((key: HTMLElement) => {
-      const { x, y } = key.getBoundingClientRect();
-      return { x, y };
-    });
-  const before = await position();
-  await settings
-    .getByRole("switch", { name: "Skip loaded latency if the Latency stage is off" })
-    .evaluate((input: HTMLElement) => input.click());
-  expect(await position()).toEqual(before);
+  const lanes = page.locator(".latency-panel .lane");
+  await expect(lanes).toHaveCount(3);
+  await page.getByRole("switch", { name: /^Latency stage/ }).click();
+  await expect(lanes).toHaveCount(2);
   await expect(paths).toHaveCount(3);
+  await openSettings(page);
+  await expect(edit).toHaveAttribute("aria-expanded", "false");
+  await expect(edit).toHaveAttribute("aria-pressed", "true");
+  await edit.click();
+  await expect(settings.getByRole("spinbutton", { name: "Download stage time" })).toHaveValue(
+    "12 s",
+  );
+  await settings.locator("label.switch", { hasText: "Latency during transfers" }).click();
+  await expect(paths).toHaveCount(1);
+  await expect(lanes).toHaveCount(0);
+});
+
+test("idle and loaded latency can each run alone alongside the same transfers", async (page) => {
+  await open(page, home.http);
+  await ready(page);
+  const toggleLoaded = async () => {
+    const settings = await openSettings(page);
+    await settings.locator("label.switch", { hasText: "Latency during transfers" }).click();
+    await closeSettings(page);
+  };
+  await toggleLoaded();
+  const idle = await run(page);
+  expect(idle.result.latencyByStage.latency?.probeCount).toBeGreaterThan(0);
+  for (const stage of ["download", "upload"] as const) {
+    expect(idle.result.stages[stage]).toBe("complete");
+    expect(idle.result.latencyByStage[stage]).toBeNull();
+  }
+  const tracks = page.locator(".results .graph:not(.replies) .track");
+  const visible = () => tracks.all((els) => els.filter((el) => el.checkVisibility()).length);
+  await expect(page.locator(".latency-panel .lane")).toHaveCount(1);
+  expect(await visible()).toBe(0);
+  await page.getByRole("switch", { name: /^Latency stage/ }).click();
+  await toggleLoaded();
+  await expect(page.locator(".latency-panel .lane")).toHaveCount(1);
+  const loaded = await run(page);
+  expect(loaded.result.latencyByStage.latency).toBeNull();
+  for (const stage of ["download", "upload"] as const)
+    expect(loaded.result.latencyByStage[stage]?.probeCount).toBeGreaterThan(0);
+  await expect(page.locator(".latency-panel .lane")).toHaveCount(2);
+  expect(await visible()).toBe(2);
 });

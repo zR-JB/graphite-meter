@@ -1,34 +1,6 @@
 import { expect, test } from "bun:test";
 import { parseRoute } from "./navigation";
-import { focusMove, moves } from "./shell";
-
-const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
-const OTHER = "1f8fad5b-d9cb-469f-a165-70867728950e";
-const DOCKS = ["stage", "sheet-left", "sheet-right"];
-const PANES = ["history-list", "history-detail"];
-
-test("a route change moves the docks when the docked panels change, the panes when a result does", () => {
-  for (const [from, to, docked, multiple, expected] of [
-    ["#/", "#/settings", true, true, DOCKS],
-    ["#/settings", "#/?panels=settings,endpoint", true, true, DOCKS],
-    // The order of two docked panels decides which closes first, not where they stand.
-    ["#/?panels=settings,endpoint", "#/?panels=endpoint,settings", true, true, null],
-    // Where one panel fits, a route naming two shows its last, so closing the hidden one moves nothing.
-    ["#/?panels=settings,endpoint", "#/endpoint", true, false, null],
-    ["#/settings", "#/endpoint", true, false, DOCKS],
-    ["#/", "#/settings", false, false, null],
-    ["#/settings", "#/history?panels=settings", true, true, null],
-    ["#/history", `#/history/${ID}`, true, true, PANES],
-    [`#/history/${ID}`, `#/history/${OTHER}`, true, true, PANES],
-    [`#/history/${ID}`, "#/history", false, false, PANES],
-    [`#/history/${ID}`, "#/", true, true, null],
-    ["#/history", `#/history/${ID}?panels=settings`, true, true, DOCKS],
-    ["#/not-found", "#/", true, true, null],
-  ] as const)
-    expect(moves(parseRoute(from), parseRoute(to), docked, multiple), `${from} → ${to}`).toEqual(
-      expected,
-    );
-});
+import { focusMove } from "./shell";
 
 test("focus goes to an opened panel's title, back from a closed panel it was in, and to a workspace reached by Back", () => {
   const facts = {

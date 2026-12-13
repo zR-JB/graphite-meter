@@ -1,5 +1,5 @@
 // Coordinated throughput (docs/MEASUREMENTS.md#coordinated-servers, api/aggregation.testvectors.json).
-import type { TransferStage } from "../run/schedule";
+import { directions, type TransferStage } from "../run/schedule";
 import type { Checkpoint, Direction } from "../types";
 import {
   type Mark as SeriesMark,
@@ -91,11 +91,10 @@ interface Mark {
   series: [RateSeries, SeriesMark][];
 }
 
-/** A result kept from an interval the log let go: what a stage or a server measured stays measured. */
-interface Kept {
-  window: AggregateWindow | null;
-  bytesPerSec: number;
-  peakBytesPerSec: number;
+interface Candidate {
+  record: Interval;
+  window: AggregateWindow;
+  peak: number;
   stabilityPct: number;
 }
 
@@ -118,9 +117,6 @@ interface Open {
   moved: Map<string, Partial<Record<Direction, Mark>>>;
 }
 
-export const directions = (stage: TransferStage): Direction[] =>
-  stage === "bidirectional" ? ["down", "up"] : [stage === "download" ? "down" : "up"];
-
 const rateOf = (window: AggregateWindow, dir: Direction) =>
   dir === "down" ? window.downBytesPerSec : window.upBytesPerSec;
 
@@ -130,14 +126,13 @@ export class Aggregate {
   intervals: Interval[] = [];
   omittedIntervals = 0;
   #open: Open | null = null;
-  #closed = new Map<number, Open>();
+  #headlines = new Map<string, Candidate>();
+  #servers = new Map<string, Omit<ThroughputResult, "totalBytes">>();
   #stageTotals = new Map<TransferStage, Map<string, Totals>>();
   /** The highest byte count credited per server and upload id. */
   #ledgers = new Map<string, Map<string, number>>();
   /** Where each stage's first interval began, once the interval limit let it go. */
   #evictedStart = new Map<TransferStage, number>();
-  /** The latest results of intervals the limit let go, by stage and direction, and by server. */
-  #kept = new Map<string, Kept>();
   #latest: { boundary: Boundary; final: boolean } | null = null;
 
   get current(): Interval | null {
@@ -151,14 +146,9 @@ export class Aggregate {
     reason: Interval["reason"] = "stage-start",
   ): void {
     this.close();
-    if (reason === "stage-start") {
-      this.#ledgers.clear();
-      this.#latest = null;
-    }
+    if (reason === "stage-start") this.#ledgers.clear();
     if (this.intervals.length >= INTERVAL_LIMIT) {
       const evicted = this.intervals.shift()!;
-      this.#keep(evicted);
-      this.#closed.delete(evicted.id);
       if (!this.#evictedStart.has(evicted.stage))
         this.#evictedStart.set(evicted.stage, evicted.startMs);
       this.omittedIntervals++;
@@ -222,8 +212,35 @@ export class Aggregate {
   }
 
   close(): void {
-    if (this.#open) this.#closed.set(this.#open.record.id, this.#open);
+    const open = this.#open;
     this.#open = null;
+    this.#latest = null;
+    if (!open?.record.complete || !open.record.full) return;
+    const { record, peaks, total } = open;
+    const { stage, headline } = record;
+    const full = open.record.full;
+    // Only the latest eligible measurements outlive the rollback marks and series.
+    const steady = sufficient(headline) ? headline! : full;
+    for (const dir of directions(stage)) {
+      const key = `${stage}:${dir}`;
+      const peak = peaks.get(COMBINED)?.[dir] ?? 0;
+      for (const window of [full, steady]) {
+        if (!rateOf(window, dir) || !sufficient(window, dir)) continue;
+        const candidate = {
+          record,
+          window,
+          peak,
+          stabilityPct: total[dir].stability(window !== full),
+        };
+        if (window === full) this.#headlines.set(key, candidate);
+        if (window === steady) this.#headlines.set(`${key}:steady`, candidate);
+        if (steady === full) break;
+      }
+      for (const component of full[dir] ?? []) {
+        const result = componentResult(open, dir, component);
+        if (result) this.#servers.set(`${key}:${component.serverId}`, result);
+      }
+    }
   }
 
   /** Unique measured bytes per server, never counting overlapping evidence twice. */
@@ -335,10 +352,11 @@ export class Aggregate {
       };
     record.headline = open.stable ? headline : full;
     if (!sample) return null;
-    const mark = this.#mark(open, boundary);
+    let mark: Mark | undefined;
     for (const dir of dirs)
       for (const component of sample[dir]!)
-        if (component.bytes > 0) open.moved.get(component.serverId)![dir] = mark;
+        if (component.bytes > 0)
+          open.moved.get(component.serverId)![dir] = mark ??= this.#mark(open, boundary);
     return sample;
   }
 
@@ -423,43 +441,25 @@ export class Aggregate {
 
   /** Each direction's headline from the latest complete interval with enough evidence; `stable` prefers the steady window for both. */
   settle(stage: TransferStage, stable: boolean): Record<Direction, Headline | null> {
-    const intervals = this.intervals.filter((interval) => interval.stage === stage);
-    const dirs = directions(stage);
+    if (this.current?.stage === stage) this.close();
+    const last = this.intervals.findLast((record) => record.stage === stage);
     const reduce = (dir: Direction): Headline | null => {
-      if (!dirs.includes(dir) || !intervals.at(-1)?.participants.length) return null;
-      for (const record of intervals.toReversed()) {
-        const open = this.#interval(record);
-        if (!record.complete || !record.full || !open) continue;
-        const steady = stable && dirs.every((each) => sufficient(record.headline, each));
-        const window = steady ? record.headline! : record.full;
-        const rate = rateOf(window, dir);
-        if (!rate || !sufficient(window, dir)) continue;
-        record.headline = window;
-        return {
-          window,
-          result: {
-            reportedBytesPerSec: rate,
-            totalBytes: this.#stageTotal(stage, dir),
-            peakBytesPerSec: Math.max(open.peaks.get(COMBINED)?.[dir] ?? 0, rate),
-            // The steady window's moments opened where it began.
-            stabilityPct: open.total[dir].stability(window !== record.full),
-            quietTotalMs: window.quietMs?.[dir] ?? 0,
-          },
-        };
-      }
-      const kept = this.#kept.get(`${stage}:${dir}`);
-      return kept?.window
-        ? {
-            window: kept.window,
-            result: {
-              reportedBytesPerSec: kept.bytesPerSec,
-              totalBytes: this.#stageTotal(stage, dir),
-              peakBytesPerSec: kept.peakBytesPerSec,
-              stabilityPct: kept.stabilityPct,
-              quietTotalMs: kept.window.quietMs?.[dir] ?? 0,
-            },
-          }
-        : null;
+      if (!last?.participants.length) return null;
+      const best = this.#headlines.get(`${stage}:${dir}${stable ? ":steady" : ""}`);
+      if (!best) return null;
+      const { record, window, peak, stabilityPct } = best;
+      record.headline = window;
+      const rate = rateOf(window, dir)!;
+      return {
+        window,
+        result: {
+          reportedBytesPerSec: rate,
+          totalBytes: this.#stageTotal(stage, dir),
+          peakBytesPerSec: Math.max(peak, rate),
+          stabilityPct,
+          quietTotalMs: window.quietMs?.[dir] ?? 0,
+        },
+      };
     };
     return { down: reduce("down"), up: reduce("up") };
   }
@@ -471,55 +471,16 @@ export class Aggregate {
 
   /** One server's share: the latest complete interval where its own component has enough evidence. */
   serverResult(stage: TransferStage, dir: Direction, id: string): ThroughputResult | null {
-    for (const record of this.intervals.toReversed()) {
-      if (record.stage !== stage || !record.complete) continue;
-      const component = record.full?.[dir]?.find((c) => c.serverId === id);
-      const open = this.#interval(record);
-      if (!component?.bytes || !open || component.durationMs < MIN_EVIDENCE_MS) continue;
-      return {
-        reportedBytesPerSec: component.bytesPerSec,
-        totalBytes: this.#stageTotal(stage, dir, id),
-        peakBytesPerSec: Math.max(open.peaks.get(id)?.[dir] ?? 0, component.bytesPerSec),
-        stabilityPct: open.servers.get(id)![dir].stability(),
-      };
-    }
-    const kept = this.#kept.get(`${stage}:${dir}:${id}`);
-    return kept
-      ? {
-          reportedBytesPerSec: kept.bytesPerSec,
-          totalBytes: this.#stageTotal(stage, dir, id),
-          peakBytesPerSec: kept.peakBytesPerSec,
-          stabilityPct: kept.stabilityPct,
-        }
-      : null;
-  }
-
-  /** Keeps what an evicted interval measured where nothing later did; totals come from the ledgers, which go on counting. */
-  #keep(record: Interval): void {
-    const open = this.#interval(record);
-    if (!open || !record.complete || !record.full) return;
-    const full = record.full;
-    for (const dir of directions(record.stage)) {
-      const rate = rateOf(full, dir);
-      if (rate && sufficient(full, dir))
-        this.#kept.set(`${record.stage}:${dir}`, {
-          window: full,
-          bytesPerSec: rate,
-          peakBytesPerSec: Math.max(open.peaks.get(COMBINED)?.[dir] ?? 0, rate),
-          stabilityPct: open.total[dir].stability(),
-        });
-      for (const component of full[dir] ?? [])
-        if (component.bytes && component.durationMs >= MIN_EVIDENCE_MS)
-          this.#kept.set(`${record.stage}:${dir}:${component.serverId}`, {
-            window: null,
-            bytesPerSec: component.bytesPerSec,
-            peakBytesPerSec: Math.max(
-              open.peaks.get(component.serverId)?.[dir] ?? 0,
-              component.bytesPerSec,
-            ),
-            stabilityPct: open.servers.get(component.serverId)![dir].stability(),
-          });
-    }
+    const open = this.#open;
+    const current = open?.record;
+    const component =
+      current?.complete &&
+      current.stage === stage &&
+      current.full?.[dir]?.find((c) => c.serverId === id);
+    const result =
+      (component ? componentResult(open!, dir, component) : null) ??
+      this.#servers.get(`${stage}:${dir}:${id}`);
+    return result ? { ...result, totalBytes: this.#stageTotal(stage, dir, id) } : null;
   }
 
   #start(open: Open, boundary: Boundary): void {
@@ -532,22 +493,16 @@ export class Aggregate {
 
   #mark(open: Open, boundary: Boundary): Mark {
     const { record } = open;
+    const dirs = directions(record.stage);
     return {
       boundary,
       full: record.full,
       headline: record.headline,
       peaks: new Map([...open.peaks].map(([id, peak]) => [id, { ...peak }])),
       series: [open.total, ...open.servers.values()].flatMap((each) =>
-        directions(record.stage).map((dir): [RateSeries, SeriesMark] => [
-          each[dir],
-          each[dir].mark,
-        ]),
+        dirs.map((dir): [RateSeries, SeriesMark] => [each[dir], each[dir].mark]),
       ),
     };
-  }
-
-  #interval(record: Interval): Open | undefined {
-    return this.#open?.record === record ? this.#open : this.#closed.get(record.id);
   }
 
   #credit(stage: TransferStage, id: string, dir: Direction, bytes: number): void {
@@ -560,9 +515,11 @@ export class Aggregate {
   }
 
   #stageTotal(stage: TransferStage, dir: Direction, id?: string): number {
+    const totals = this.#stageTotals.get(stage);
+    if (!totals) return 0;
+    if (id !== undefined) return totals.get(id)?.[dir] ?? 0;
     let sum = 0;
-    for (const [server, totals] of this.#stageTotals.get(stage) ?? [])
-      if (!id || server === id) sum += totals[dir];
+    for (const bytes of totals.values()) sum += bytes[dir];
     return sum;
   }
 }
@@ -575,6 +532,16 @@ export function coveredMs(
 ): number {
   const spans = intervals.filter((interval) => interval.stage === stage);
   return spans.length ? spans.at(-1)!.endMs - (firstStart ?? spans[0]!.startMs) : 0;
+}
+
+function componentResult(open: Open, dir: Direction, component: ComponentWindow) {
+  const { serverId, bytesPerSec } = component;
+  if (!component.bytes || component.durationMs < MIN_EVIDENCE_MS) return null;
+  return {
+    reportedBytesPerSec: bytesPerSec,
+    peakBytesPerSec: Math.max(open.peaks.get(serverId)?.[dir] ?? 0, bytesPerSec),
+    stabilityPct: open.servers.get(serverId)![dir].stability(),
+  };
 }
 
 const shortestMs = (window: AggregateWindow) =>

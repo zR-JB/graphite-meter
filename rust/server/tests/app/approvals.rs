@@ -1,21 +1,15 @@
 //! Tests sign-in approvals over the app, with the browser page, approval and verifier exchanges bound to their origin.
 
 use super::{
-    auth::{BROWSER, auth_app, login, public, signed, store, tls},
+    auth::{BROWSER, auth_app, form, location, operator, public, signed, store, tls},
     *,
 };
 use graphite_meter_proto::approval::challenge;
-use graphite_meter_server::auth::{BrowserOrigin, NewLogin, Principal};
-use http::{HeaderValue, StatusCode};
-use http_body_util::Full;
+use graphite_meter_server::auth::{BrowserOrigin, NewLogin};
+use http::HeaderValue;
 use std::time::Duration;
 
 const VERIFIER: &str = "a-verifier-that-never-leaves-the-requester";
-
-fn location(response: &Response<Body>) -> &str {
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    header(response, "location").unwrap()
-}
 
 async fn page(app: &App, path: &str, login: Option<&NewLogin>) -> Response<Body> {
     let request = match login {
@@ -26,42 +20,34 @@ async fn page(app: &App, path: &str, login: Option<&NewLogin>) -> Response<Body>
 }
 
 async fn approve(app: &App, path: &str, login: &NewLogin, challenge: &str) -> Response<Body> {
-    let request = signed("POST", path, login)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(Full::new(Bytes::from(format!(
-            "csrf={}&challenge={challenge}",
-            login.csrf.as_str()
-        ))))
-        .unwrap();
+    let request = form(
+        signed("POST", path, login),
+        login.csrf.as_str(),
+        &format!("challenge={challenge}"),
+    );
     tls(app, request).await
 }
 
-async fn exchange(app: &App, path: &str, origin: Option<&str>, document: &str) -> Response<Body> {
+async fn exchange(app: &App, path: &str, origin: Option<&str>, body: Value) -> Response<Body> {
     let mut request = public("POST", path).header("content-type", "application/json");
     if let Some(origin) = origin {
         request = request.header("origin", origin);
     }
-    tls(
-        app,
-        request
-            .body(Full::new(Bytes::from(document.to_owned())))
-            .unwrap(),
-    )
-    .await
+    tls(app, document(request, body)).await
 }
 
-fn verifier(verifier: &str) -> String {
-    format!("{{\"verifier\":\"{verifier}\"}}")
+fn verifier(verifier: &str) -> Value {
+    json!({"verifier": verifier})
 }
 
 async fn pending(response: Response<Body>) -> bool {
     response.status() == StatusCode::ACCEPTED && text(response).await == r#"{"status":"pending"}"#
 }
 
-#[tokio::test]
-async fn a_browser_approval_binds_its_grant_to_the_requesting_origin() {
+#[tokio::test(start_paused = true)]
+async fn a_browser_approval_is_replayable_briefly_and_only_at_its_origin() {
     let app = auth_app(&[]);
-    let operator = login(&app, Principal::operator());
+    let operator = operator(&app);
     let approval = challenge(VERIFIER);
     let path =
         format!("/auth/browser?challenge={approval}&client_origin=https%3A%2F%2Fapp.example");
@@ -100,10 +86,8 @@ async fn a_browser_approval_binds_its_grant_to_the_requesting_origin() {
     .await;
     assert_eq!(elsewhere.status(), StatusCode::FORBIDDEN);
     let token = "/auth/browser/token";
-    assert!(
-        pending(exchange(&app, token, Some(BROWSER), &verifier(VERIFIER)).await).await,
-        "not yet approved"
-    );
+    let redeem = || exchange(&app, token, Some(BROWSER), verifier(VERIFIER));
+    assert!(pending(redeem().await).await, "not yet approved");
     assert_eq!(
         approve(&app, "/auth/cli/approve", &operator, &approval)
             .await
@@ -116,36 +100,36 @@ async fn a_browser_approval_binds_its_grant_to_the_requesting_origin() {
             .contains("Browser client approved")
     );
 
-    let other = exchange(
-        &app,
-        token,
-        Some("https://other.example"),
-        &verifier(VERIFIER),
-    )
-    .await;
-    assert_eq!(
-        header(&other, "access-control-allow-origin"),
-        Some("https://other.example")
-    );
-    assert!(pending(other).await, "another origin's exchange");
-    assert!(
-        pending(exchange(&app, "/auth/cli/token", None, &verifier(VERIFIER)).await).await,
-        "a native exchange"
-    );
+    let check_origin = async || {
+        let other = "https://other.example";
+        let response = exchange(&app, token, Some(other), verifier(VERIFIER)).await;
+        assert_eq!(
+            header(&response, "access-control-allow-origin"),
+            Some(other)
+        );
+        assert!(pending(response).await, "another origin's exchange");
+        assert!(
+            pending(exchange(&app, "/auth/cli/token", None, verifier(VERIFIER)).await).await,
+            "a native exchange"
+        );
+    };
+    check_origin().await;
     for (origin, document) in [
         (None, verifier(VERIFIER)),
         (Some("http://app.example"), verifier(VERIFIER)),
         (Some("https://app.example:443"), verifier(VERIFIER)),
         (Some(BROWSER), verifier(&VERIFIER[..31])),
-        (Some(BROWSER), "{}".to_owned()),
+        (Some(BROWSER), json!({})),
     ] {
         assert_eq!(
-            exchange(&app, token, origin, &document).await.status(),
+            exchange(&app, token, origin, document.clone())
+                .await
+                .status(),
             StatusCode::FORBIDDEN,
             "{origin:?} {document}"
         );
     }
-    let issued = exchange(&app, token, Some(BROWSER), &verifier(VERIFIER)).await;
+    let issued = redeem().await;
     assert_eq!(
         header(&issued, "access-control-allow-origin"),
         Some(BROWSER)
@@ -162,42 +146,9 @@ async fn a_browser_approval_binds_its_grant_to_the_requesting_origin() {
         grant.browser().map(BrowserOrigin::header),
         Some(&HeaderValue::from_static(BROWSER))
     );
-}
-
-/// A lost answer asked again gets the same grant for 30 s, spending one of the login's eight once.
-#[tokio::test]
-async fn a_repeated_exchange_returns_the_same_grant_briefly() {
-    let app = auth_app(&[]);
-    let operator = login(&app, Principal::operator());
-    let approval = challenge(VERIFIER);
-    let path =
-        format!("/auth/browser?challenge={approval}&client_origin=https%3A%2F%2Fapp.example");
-    assert_eq!(
-        page(&app, &path, Some(&operator)).await.status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        approve(&app, "/auth/browser/approve", &operator, &approval)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    let token = "/auth/browser/token";
-    let issued = json(exchange(&app, token, Some(BROWSER), &verifier(VERIFIER)).await).await;
-    let again = json(exchange(&app, token, Some(BROWSER), &verifier(VERIFIER)).await).await;
+    let again = json(redeem().await).await;
     assert_eq!(again["token"], issued["token"]);
-    let other = exchange(
-        &app,
-        token,
-        Some("https://other.example"),
-        &verifier(VERIFIER),
-    )
-    .await;
-    assert!(pending(other).await, "another origin's exchange");
-    assert!(
-        pending(exchange(&app, "/auth/cli/token", None, &verifier(VERIFIER)).await).await,
-        "a native exchange"
-    );
+    check_origin().await;
     assert_eq!(
         page(&app, &path, Some(&operator)).await.status(),
         StatusCode::FORBIDDEN
@@ -216,17 +167,39 @@ async fn a_repeated_exchange_returns_the_same_grant_briefly() {
         store(&app).grant(operator.key, browser).is_err(),
         "the login holds eight grants"
     );
-    let full = json(exchange(&app, token, Some(BROWSER), &verifier(VERIFIER)).await).await;
+    let full = json(redeem().await).await;
     assert_eq!(full["token"], issued["token"]);
 
-    tokio::time::pause();
     tokio::time::advance(Duration::from_secs(30)).await;
-    tokio::time::resume();
-    let late = exchange(&app, token, Some(BROWSER), &verifier(VERIFIER)).await;
+    let late = redeem().await;
     assert_eq!(late.status(), StatusCode::GONE);
     assert!(
         store(&app)
             .bearer(issued["token"].as_str().unwrap())
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn a_terminal_approval_needs_at_least_32_verifier_bytes() {
+    let app = auth_app(&[]);
+    let operator = operator(&app);
+    for length in [31, 32] {
+        let proof = &VERIFIER[..length];
+        let approval = challenge(proof);
+        let path = format!("/auth/cli?challenge={approval}");
+        assert_eq!(
+            page(&app, &path, Some(&operator)).await.status(),
+            StatusCode::OK
+        );
+        let approved = approve(&app, "/auth/cli/approve", &operator, &approval).await;
+        assert_eq!(approved.status(), StatusCode::OK);
+        let exchanged = exchange(&app, "/auth/cli/token", None, verifier(proof)).await;
+        if length == 31 {
+            assert!(pending(exchanged).await);
+        } else {
+            assert_eq!(exchanged.status(), StatusCode::OK);
+            assert!(json(exchanged).await["token"].is_string());
+        }
+    }
 }

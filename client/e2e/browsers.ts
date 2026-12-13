@@ -87,8 +87,13 @@ async function chromeDriver(events: DriverEvents): Promise<Driver> {
         args.map((arg) => (arg as { description?: string })?.description ?? arg).join(" "),
       ),
   });
-  await view.navigate("about:blank");
-  await view.cdp("Runtime.enable");
+  try {
+    await view.navigate("about:blank");
+    await view.cdp("Runtime.enable");
+  } catch (error) {
+    view.close();
+    throw error;
+  }
   view.addEventListener("Runtime.exceptionThrown", (event: any) => {
     const details = event.data.exceptionDetails;
     events.exception(details.exception?.description ?? details.text);
@@ -125,12 +130,15 @@ async function chromeDriver(events: DriverEvents): Promise<Driver> {
       Buffer.from((await view.cdp<{ data: string }>("Page.captureScreenshot")).data, "base64"),
     async close() {
       // A page with a test still running asks before it is left; leaving answers yes.
-      await view.cdp("Page.enable");
-      view.addEventListener("Page.javascriptDialogOpening", () =>
-        view.cdp("Page.handleJavaScriptDialog", { accept: true }).catch(() => {}),
-      );
-      await view.navigate("about:blank");
-      view.close();
+      try {
+        await view.cdp("Page.enable");
+        view.addEventListener("Page.javascriptDialogOpening", () =>
+          view.cdp("Page.handleJavaScriptDialog", { accept: true }).catch(() => {}),
+        );
+        await view.navigate("about:blank");
+      } finally {
+        view.close();
+      }
     },
     cdp: (method, params) => view.cdp(method, params),
     onCdp: (event, listener) => view.addEventListener(event, listener),
@@ -180,7 +188,8 @@ function launchFirefox(): Promise<Bidi> {
   };
   process.on("exit", remove);
   async function stop(): Promise<void> {
-    if (firefox === launch) firefox = undefined;
+    if (firefox !== launch) return;
+    firefox = undefined;
     process.off("exit", remove);
     if (child) {
       child.kill();
@@ -319,6 +328,7 @@ async function firefoxDriver(events: DriverEvents): Promise<Driver> {
     });
   async function begin() {
     const previous = userContext;
+    if (previous && (await evaluate("location.href")) === "about:blank") return;
     ({ userContext } = await bidi.send("browser.createUserContext"));
     ({ context } = await bidi.send("browsingContext.create", {
       type: "tab",
@@ -334,29 +344,22 @@ async function firefoxDriver(events: DriverEvents): Promise<Driver> {
   let interception: { intercept: string; subscription: string } | undefined;
   async function intercept(on: boolean) {
     if (interception) {
-      await bidi.send("network.removeIntercept", {
-        intercept: interception.intercept,
-      });
-      await bidi.send("session.unsubscribe", {
-        subscriptions: [interception.subscription],
-      });
+      const { intercept, subscription } = interception;
+      await bidi.send("network.removeIntercept", { intercept });
+      await bidi.send("session.unsubscribe", { subscriptions: [subscription] });
       interception = undefined;
     }
-    if (on)
-      interception = {
-        subscription: (
-          await bidi.send("session.subscribe", {
-            events: ["network.beforeRequestSent"],
-            contexts: [context],
-          })
-        ).subscription,
-        intercept: (
-          await bidi.send("network.addIntercept", {
-            phases: ["beforeRequestSent"],
-            contexts: [context],
-          })
-        ).intercept,
-      };
+    if (!on) return;
+    const contexts = [context];
+    const { subscription } = await bidi.send("session.subscribe", {
+      events: ["network.beforeRequestSent"],
+      contexts,
+    });
+    const { intercept } = await bidi.send("network.addIntercept", {
+      phases: ["beforeRequestSent"],
+      contexts,
+    });
+    interception = { intercept, subscription };
   }
   await begin();
   const off = bidi.on((method, params) => {
@@ -389,7 +392,7 @@ async function firefoxDriver(events: DriverEvents): Promise<Driver> {
         .catch(() => {});
     }
   });
-  const evaluate = async <T>(source: string): Promise<T> => {
+  async function evaluate<T>(source: string): Promise<T> {
     const result = await bidi.send("script.evaluate", {
       expression: `(async () => JSON.stringify(await (${source})))()`,
       target: { context },
@@ -399,71 +402,40 @@ async function firefoxDriver(events: DriverEvents): Promise<Driver> {
       throw new Error(result.exceptionDetails.text.replace(/^\w*Error: /, ""));
     const value = result.result.value;
     return value === undefined ? (undefined as T) : JSON.parse(value);
-  };
+  }
+  const input = (source: object) =>
+    bidi.send<void>("input.performActions", { context, actions: [source] });
   const pointer = (actions: object[], pointerType = "mouse") =>
-    bidi.send("input.performActions", {
-      context,
-      actions: [
-        {
-          type: "pointer",
-          id: pointerType,
-          parameters: { pointerType },
-          actions,
-        },
-      ],
-    });
+    input({ type: "pointer", id: pointerType, parameters: { pointerType }, actions });
+  const move = (x: number, y: number) => ({
+    type: "pointerMove",
+    x: Math.round(x),
+    y: Math.round(y),
+  });
+  const down = { type: "pointerDown", button: 0 };
+  const up = { type: "pointerUp", button: 0 };
   return {
     evaluate,
-    async activate() {
-      await bidi.send("browsingContext.activate", { context });
-    },
-    async navigate(url) {
-      await bidi.send("browsingContext.navigate", {
-        context,
-        url,
-        wait: "complete",
-      });
-    },
-    async reload() {
-      await bidi.send("browsingContext.reload", { context, wait: "complete" });
-    },
+    activate: () => bidi.send("browsingContext.activate", { context }),
+    navigate: (url) => bidi.send("browsingContext.navigate", { context, url, wait: "complete" }),
+    reload: () => bidi.send("browsingContext.reload", { context, wait: "complete" }),
     url: () => evaluate<string>("location.href"),
-    async click(x, y) {
-      await pointer([
-        { type: "pointerMove", x: Math.round(x), y: Math.round(y) },
-        { type: "pointerDown", button: 0 },
-        { type: "pointerUp", button: 0 },
-      ]);
-    },
-    async hover(x, y) {
-      await pointer([{ type: "pointerMove", x: Math.round(x), y: Math.round(y) }]);
-    },
-    async press(key) {
+    click: (x, y) => pointer([move(x, y), down, up]),
+    hover: (x, y) => pointer([move(x, y)]),
+    press(key) {
       const value = KEYS[key] ?? key;
-      await bidi.send("input.performActions", {
-        context,
+      return input({
+        type: "key",
+        id: "keyboard",
         actions: [
-          {
-            type: "key",
-            id: "keyboard",
-            actions: [
-              { type: "keyDown", value },
-              { type: "keyUp", value },
-            ],
-          },
+          { type: "keyDown", value },
+          { type: "keyUp", value },
         ],
       });
     },
-    async touch(phase, x, y) {
-      const at = { type: "pointerMove", x: Math.round(x), y: Math.round(y) };
-      await pointer(
-        phase === "start"
-          ? [at, { type: "pointerDown", button: 0 }]
-          : phase === "move"
-            ? [at]
-            : [{ type: "pointerUp", button: 0 }],
-        "touch",
-      );
+    touch(phase, x, y) {
+      const at = move(x, y);
+      return pointer(phase === "start" ? [at, down] : phase === "move" ? [at] : [up], "touch");
     },
     async resize(width, height) {
       viewport = { width, height };
@@ -475,15 +447,13 @@ async function firefoxDriver(events: DriverEvents): Promise<Driver> {
     },
     clearStorage: begin,
     async blockRequests(patterns) {
-      blocked = patterns.map(
-        (pattern) =>
-          new RegExp(
-            `^${pattern
-              .split("*")
-              .map((part) => RegExp.escape(part))
-              .join(".*")}$`,
-          ),
-      );
+      blocked = patterns.map((pattern) => {
+        const source = pattern
+          .split("*")
+          .map((part) => RegExp.escape(part))
+          .join(".*");
+        return new RegExp(`^${source}$`);
+      });
       if (!blocked.length || !interception) await intercept(blocked.length > 0);
     },
     screenshot: async () =>

@@ -23,6 +23,7 @@ test("stored preferences are read field by field, older shapes migrate and unkno
   });
   expect(read.config).toEqual({
     ...DEFAULT_CONFIG,
+    loadedLatency: false,
     stages: { latency: false, download: true, upload: true, bidirectional: false },
     duration: {
       warmupMs: 4_000,
@@ -45,6 +46,20 @@ test("stored preferences are read field by field, older shapes migrate and unkno
   expect(readPreferences("{corrupt")).toEqual(readPreferences(undefined));
 });
 
+test("loading a saved test preserves the effective probe choice independently of the idle stage", () => {
+  for (const latency of [false, true]) {
+    const stages = { latency };
+    for (const skipLoadedLatencyWhenStageOff of [false, true]) {
+      const config = { stages, skipLoadedLatencyWhenStageOff };
+      const loaded = readPreferences({ config }).config;
+      expect(loaded.loadedLatency).toBe(latency || !skipLoadedLatencyWhenStageOff);
+      expect(
+        readPreferences({ config: { ...loaded, loadedLatency: !latency } }).config.loadedLatency,
+      ).toBe(!latency);
+    }
+  }
+});
+
 function storage(): Storage {
   const items = new Map<string, string>();
   return {
@@ -56,16 +71,22 @@ const stored = (shared: Storage) => JSON.parse(shared.getItem(STORAGE_KEY)!);
 
 test("two tabs never take back each other's choices", () => {
   const shared = storage();
+  const raw = JSON.stringify({ theme: "light", latencySelection: "a" });
+  shared.setItem(STORAGE_KEY, raw);
   const [a, b] = [new EventTarget(), new EventTarget()];
   const tabA = createPreferences(shared, a);
   const tabB = createPreferences(shared, b);
   for (const tab of [a, b]) tab.dispatchEvent(new Event("pagehide"));
+  expect(shared.getItem(STORAGE_KEY)).toBe(raw);
   tabA.set({ theme: "dark" });
   a.dispatchEvent(new Event("pagehide"));
   tabB.set({ unitKind: "bytes" });
   b.dispatchEvent(new Event("pagehide"));
-  expect(stored(shared)).toMatchObject({ theme: "dark", unitKind: "bytes" });
-  expect(Object.keys(stored(shared))[0]).toBe("config");
+  expect(stored(shared)).toEqual({
+    ...readPreferences(undefined),
+    theme: "dark",
+    unitKind: "bytes",
+  });
 
   // Only the History choices follow another tab, and following one writes nothing back.
   tabA.set({ resultHistoryPreference: "enabled", unitBase: "base2" });
@@ -76,23 +97,6 @@ test("two tabs never take back each other's choices", () => {
   shared.setItem(STORAGE_KEY, JSON.stringify({ ...stored(shared), keyShortcuts: false }));
   b.dispatchEvent(new Event("pagehide"));
   expect(stored(shared).keyShortcuts).toBe(false);
-  tabA.dispose();
-  tabB.dispose();
-});
-
-test("loading writes nothing; a save normalizes what is stored without taking back another tab's change", () => {
-  const shared = storage();
-  const raw = JSON.stringify({ theme: "light", latencySelection: "a" });
-  shared.setItem(STORAGE_KEY, raw);
-  const [a, b] = [new EventTarget(), new EventTarget()];
-  const tabA = createPreferences(shared, a);
-  const tabB = createPreferences(shared, b);
-  a.dispatchEvent(new Event("pagehide"));
-  expect(shared.getItem(STORAGE_KEY)).toBe(raw);
-  tabB.set({ theme: "dark" });
-  b.dispatchEvent(new Event("pagehide"));
-  a.dispatchEvent(new Event("pagehide"));
-  expect(stored(shared)).toEqual({ ...readPreferences(undefined), theme: "dark" });
   tabA.dispose();
   tabB.dispose();
 });

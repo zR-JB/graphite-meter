@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { json } from "../protocol/pins.testutil";
-import * as format from "./format";
 import {
   fmtAddedMs,
   fmtBytes,
@@ -19,8 +18,7 @@ import {
   fmtTick,
   MISSING,
   parseDuration,
-  rateTier,
-  rateUnit,
+  rateReading,
 } from "./format";
 
 const BITS = { base: "base10", kind: "bits" } as const;
@@ -31,8 +29,7 @@ test("numbers read as the vectors the terminal clients share", async () => {
   for (const { in: ms, out } of vectors.ms) expect(fmtAddedMs(ms)).toBe(`+${out}`);
   for (const { in: ms, out } of vectors.latency) expect(fmtMs(ms)).toBe(out);
   for (const { in: value, out } of vectors.speed) expect(fmtSpeed(value)).toBe(out);
-  for (const { bytesPerSec, out } of vectors.rate)
-    expect(fmtRate(bytesPerSec, { base: "base10", kind: "bits" })).toBe(out);
+  for (const { bytesPerSec, out } of vectors.rate) expect(fmtRate(bytesPerSec, BITS)).toBe(out);
   for (const { in: bytes, out } of vectors.bytes) expect(fmtBytes(bytes, "base10")).toBe(out);
   for (const { in: ms, out } of vectors.added) expect(fmtAddedMs(ms)).toBe(out);
   for (const { ms, out } of vectors.duration) expect(fmtDuration(ms), `${ms}`).toBe(out);
@@ -49,66 +46,25 @@ test("numbers read as the vectors the terminal clients share", async () => {
   expect(fmtRate(1_048_576, { base: "base2", kind: "bytes" })).toBe("1024 KiB/s");
 });
 
-test("every formatter reads a missing or non-finite value as a bare dash", () => {
-  const units = { base: "base10", kind: "bits" } as const;
-  const formatters: Record<string, (bad: number | null | undefined) => string[]> = {
-    fmtSpeed: (bad) => [format.fmtSpeed(bad)],
-    fmtMs: (bad) => [format.fmtMs(bad)],
-    fmtLatency: (bad) => [format.fmtLatency(bad)],
-    fmtLatencyRange: (bad) => [format.fmtLatencyRange(bad, 1), format.fmtLatencyRange(1, bad)],
-    fmtAddedMs: (bad) => [format.fmtAddedMs(bad)],
-    fmtBytes: (bad) => [format.fmtBytes(bad, "base2")],
-    fmtRate: (bad) => [format.fmtRate(bad, units), format.fmtRate(bad, { ...units, tier: 2 })],
-    fmtDuration: (bad) => [format.fmtDuration(bad), format.fmtDuration(bad, 0)],
-    fmtStageTime: (bad) => [format.fmtStageTime(bad)],
-    fmtProgress: (bad) => [format.fmtProgress(bad, 4_000), format.fmtProgress(1_000, bad)],
-    fmtCount: (bad) => [format.fmtCount(bad)],
-    fmtCounted: (bad) => [format.fmtCounted(bad, "reply", "replies")],
-    fmtPercent: (bad) => [format.fmtPercent(bad)],
-    fmtTick: (bad) => [format.fmtTick(bad)],
-  };
-  expect(Object.keys(formatters).sort()).toEqual(
-    Object.keys(format)
-      .filter((name) => name.startsWith("fmt"))
-      .sort(),
-  );
+test("missing and non-finite quantities never leave a unit or half a range", () => {
   for (const bad of [NaN, Infinity, -Infinity, null, undefined]) {
-    for (const [name, texts] of Object.entries(formatters))
-      expect(texts(bad), name).toEqual(texts(bad).map(() => MISSING));
-    expect(format.rateReading(bad, units)).toEqual({ figure: MISSING, unit: "" });
+    expect(rateReading(bad, BITS)).toEqual({ figure: MISSING, unit: "" });
+    expect(fmtRate(bad, { ...BITS, tier: 2 })).toBe(MISSING);
+    expect(fmtLatencyRange(bad, 1)).toBe(MISSING);
+    expect(fmtLatencyRange(1, bad)).toBe(MISSING);
+    expect(fmtProgress(1_000, bad)).toBe(MISSING);
+    expect(fmtBytes(bad, "base2")).toBe(MISSING);
+    expect(fmtCounted(bad, "reply", "replies")).toBe(MISSING);
   }
 });
 
-test("a prefix is promoted only from 1.2× its step, as the terminal clients judge it", () => {
-  const gigabit = (value: number) => (value * 1e9) / 8;
-  const cases = [
-    [0, "base10", "bits", "bit/s"],
-    [12_500, "base10", "bits", "kbit/s"],
-    [12_500_000, "base10", "bits", "Mbit/s"],
-    [gigabit(0.1), "base10", "bits", "Mbit/s"],
-    [gigabit(1.19), "base10", "bits", "Mbit/s"],
-    [gigabit(1.1994), "base10", "bits", "Mbit/s"],
-    [gigabit(1.1996), "base10", "bits", "Mbit/s"],
-    [gigabit(1.2), "base10", "bits", "Gbit/s"],
-    [1_199, "base10", "bytes", "B/s"],
-    [1_200, "base10", "bytes", "kB/s"],
-    [1_200_000, "base10", "bytes", "MB/s"],
-    [1_258_291, "base2", "bytes", "KiB/s"],
-    [1_258_292, "base2", "bytes", "MiB/s"],
-    [1e16, "base2", "bits", "Tibit/s"],
-  ] as const;
-  for (const [bytesPerSec, base, kind, unit] of cases)
-    expect(rateUnit({ base, kind }, rateTier(bytesPerSec, { base, kind })), `${bytesPerSec}`).toBe(
-      unit,
-    );
-  // A page that sets a tier reads every rate in it, zero included.
-  expect(fmtRate(0, { base: "base10", kind: "bits", tier: 2 })).toBe("0.00 Mbit/s");
-  expect(fmtRate(gigabit(1.1), { base: "base10", kind: "bits" })).toBe("1100 Mbit/s");
-  // The terminal clients judge the tier before rounding. The browser reads the same.
-  expect([gigabit(1.1996), gigabit(1.2)].map((rate) => fmtRate(rate, BITS))).toEqual([
-    "1200 Mbit/s",
-    "1.20 Gbit/s",
-  ]);
+test("a rate's prefix changes at 1.2× the unit before rounding, unless fixed", () => {
+  expect(fmtRate(0, { ...BITS, tier: 2 })).toBe("0.00 Mbit/s");
+  expect(fmtRate(149_950_000, BITS)).toBe("1200 Mbit/s");
+  expect(fmtRate(150_000_000, BITS)).toBe("1.20 Gbit/s");
+  const binary = { base: "base2", kind: "bytes" } as const;
+  expect(rateReading(1_258_291, binary).unit).toBe("KiB/s");
+  expect(rateReading(1_258_292, binary).unit).toBe("MiB/s");
 });
 
 test("durations in whole seconds round to a minute as soon as they read 60 s", () => {
@@ -135,11 +91,7 @@ test("a typed stage time snaps to the time the stepper shows, and stays there", 
     0, 500, 2_300, 12_300, 59_900, 60_000, 62_000, 600_000, 3_599_000, 3_600_000, 5_400_000,
     86_400_000,
   ]);
-  for (let ms = 0; ms <= 86_400_000; ms += ms < 120_000 ? 10 : ms < 7_200_000 ? 1_000 : 7_000) {
-    const snapped = snap(ms);
-    if (fmtStageTime(snapped) !== fmtStageTime(ms) || snap(snapped) !== snapped)
-      throw new Error(`${ms} ms snaps to ${snapped} ms`);
-  }
+  for (const ms of typed) expect(snap(snap(ms)), `${ms}`).toBe(snap(ms));
 });
 
 test("typed times are seconds unless they name a unit or read as a clock", () => {

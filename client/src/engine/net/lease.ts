@@ -8,9 +8,9 @@ import { CheckError } from "./checks";
 import { abortable } from "../run/clock";
 
 const LEASE_HEADER = "Graphite-Meter-Lease";
-const REQUEST_MS = 5_000;
+export const LEASE_MS = 5_000;
 /** The bus the lease holds whenever it is held. */
-const STANDING = { measurements: 1, sessions: 0 };
+export const LEASE_BUS = 1;
 
 export interface Need {
   measurements: number;
@@ -45,7 +45,7 @@ export function createLease(url: string, auth: ServerAuth): Lease {
   let queue: Promise<unknown> = Promise.resolve();
   const field = (): Record<string, string> => (token ? { [LEASE_HEADER]: token } : {});
   const total = () => {
-    const sum = { ...STANDING };
+    const sum = { measurements: LEASE_BUS, sessions: 0 };
     for (const need of held) {
       sum.measurements += need.measurements;
       sum.sessions += need.sessions;
@@ -60,8 +60,8 @@ export function createLease(url: string, auth: ServerAuth): Lease {
   /** Asks for what is held now, answering whether the lease holds all of it; a lowering asks nothing once it ended. */
   const post = (uploads: number, signal?: AbortSignal, lowering = false) => {
     const bounded = signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_MS)])
-      : AbortSignal.timeout(REQUEST_MS);
+      ? AbortSignal.any([signal, AbortSignal.timeout(LEASE_MS)])
+      : AbortSignal.timeout(LEASE_MS);
     return abortable(
       serially(async () => {
         bounded.throwIfAborted();
@@ -84,7 +84,11 @@ export function createLease(url: string, auth: ServerAuth): Lease {
           );
         }
         const answer = leaseDocument(await readJSON(response));
+        bounded.throwIfAborted();
+        if (token !== answer.token) minted.length = 0;
         token = answer.token;
+        if (answer.uploads.length !== uploads || new Set(answer.uploads).size !== uploads)
+          throw new CheckError("Unexpected upload ids in the lease", "retryable");
         minted.push(...answer.uploads);
         return answer.measurements >= asked.measurements && answer.sessions >= asked.sessions;
       }),
@@ -112,7 +116,9 @@ export function createLease(url: string, auth: ServerAuth): Lease {
       if (!token) return target;
       return `${target}${target.includes("?") ? "&" : "?"}lease=${encodeURIComponent(token)}`;
     },
-    async hold(need, signal, uploads = 0) {
+    async hold(requested, signal, uploads = 0) {
+      signal.throwIfAborted();
+      const need = { ...requested };
       ending = false;
       // A run's ids are its own; one an earlier run left would have expired.
       if (uploads) minted.length = 0;
@@ -132,12 +138,8 @@ export function createLease(url: string, auth: ServerAuth): Lease {
         lowered();
         throw new LeaseRefused("client-limit");
       }
-      let released = false;
       return () => {
-        if (released) return;
-        released = true;
-        held.delete(need);
-        lowered();
+        if (held.delete(need)) lowered();
       };
     },
     async renew(signal) {
@@ -145,8 +147,12 @@ export function createLease(url: string, auth: ServerAuth): Lease {
       await post(0, signal);
     },
     async upload(signal) {
+      signal.throwIfAborted();
       if (!minted.length) await post(1, signal);
-      return minted.shift()!;
+      signal.throwIfAborted();
+      const id = minted.shift();
+      if (!id) throw new CheckError("The lease has no upload id", "retryable");
+      return id;
     },
     end() {
       ending = held.size > 0;
@@ -162,7 +168,7 @@ export function createLease(url: string, auth: ServerAuth): Lease {
             method: "DELETE",
             headers: { [LEASE_HEADER]: ended },
             keepalive: true,
-            signal: AbortSignal.timeout(REQUEST_MS),
+            signal: AbortSignal.timeout(LEASE_MS),
           }),
         );
       }).catch(() => {});

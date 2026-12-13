@@ -1,16 +1,16 @@
 //! Password sign-in over the app: the page, cookies, refusals, attempt budgets, renewal and the security log.
 
 use super::{
-    auth::{PUBLIC, assert_headers, auth_app, login, public, store, tls},
+    auth::{
+        NONCE, PUBLIC, assert_headers, auth_app, cookies, form, location, operator, public, store,
+        tls,
+    },
     *,
 };
 use graphite_meter_proto::approval::challenge;
-use graphite_meter_server::auth::{COUNTERS, Principal};
-use http::StatusCode;
-use http_body_util::Full;
+use graphite_meter_server::auth::COUNTERS;
 use std::time::Duration;
 
-const NONCE: &str = "a-long-unpredictable-sign-in-nonce";
 fn right() -> String {
     super::auth::VECTORS["password"]
         .as_str()
@@ -25,14 +25,10 @@ fn wrong() -> String {
 async fn post(app: &App, peer: &str, csrf: &str, cookies: &str, fields: &str) -> Response<Body> {
     let request = public("POST", "/auth/password")
         .header("origin", PUBLIC)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("cookie", cookies)
-        .body(Full::new(Bytes::from(format!("csrf={csrf}&{fields}"))))
-        .unwrap();
-    send_from(app, Endpoint::H1Tls, peer, request).await
+        .header("cookie", cookies);
+    send_from(app, Endpoint::H1Tls, peer, form(request, csrf, fields)).await
 }
 
-/// Posts a sign-in from `peer` whose form token its login cookie holds.
 async fn sign_in(app: &App, peer: &str, password: &str) -> Response<Body> {
     post(
         app,
@@ -42,11 +38,6 @@ async fn sign_in(app: &App, peer: &str, password: &str) -> Response<Body> {
         &format!("password={password}"),
     )
     .await
-}
-
-fn location(response: &Response<Body>) -> Option<&str> {
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    header(response, "location")
 }
 
 fn line(app: &App, last: &mut [u64; COUNTERS]) -> Option<String> {
@@ -104,14 +95,11 @@ async fn the_sign_in_page_and_a_right_password_set_the_cookies_and_redirect() {
 
     let queried = public("POST", &format!("/auth/password?password={}", right()))
         .header("origin", PUBLIC)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("cookie", format!("__Host-gm_login={nonce}"))
-        .body(Full::new(Bytes::from(format!("csrf={nonce}"))))
-        .unwrap();
-    let queried = tls(&app, queried).await;
+        .header("cookie", format!("__Host-gm_login={nonce}"));
+    let queried = tls(&app, form(queried, nonce, "")).await;
     assert_eq!(
         location(&queried),
-        Some("/login?error=password"),
+        "/login?error=password",
         "a password in the query is not read"
     );
     let signed = post(
@@ -122,12 +110,8 @@ async fn the_sign_in_page_and_a_right_password_set_the_cookies_and_redirect() {
         &format!("password={}", right()),
     )
     .await;
-    assert_eq!(location(&signed), Some("/"));
-    let cookies: Vec<_> = signed.headers().get_all("set-cookie").iter().collect();
-    let cookies: Vec<_> = cookies
-        .iter()
-        .map(|value| value.to_str().unwrap())
-        .collect();
+    assert_eq!(location(&signed), "/");
+    let cookies: Vec<_> = cookies(&signed).collect();
     let (session, attributes) = cookies[0].split_once("; Path=/; Expires=").unwrap();
     let (expires, attributes) = attributes.split_once("; ").unwrap();
     assert!(
@@ -163,32 +147,25 @@ async fn the_sign_in_page_and_a_right_password_set_the_cookies_and_redirect() {
 async fn wrong_passwords_are_refused_counted_and_throttled_until_the_minute_passes() {
     let app = auth_app(&[]);
     let mut last = [0; COUNTERS];
-    let stale = post(
-        &app,
-        "192.0.2.1",
-        NONCE,
-        "",
-        &format!("password={}", right()),
-    )
-    .await;
-    assert_eq!(location(&stale), Some("/login?error=stale"));
-    let replaced = post(
-        &app,
-        "192.0.2.1",
-        "another-long-unpredictable-nonce",
-        &format!("__Host-gm_login={NONCE}"),
-        "",
-    )
-    .await;
-    assert_eq!(
-        location(&replaced),
-        Some("/login?error=stale"),
-        "another tab's login cookie"
-    );
+    let cookie = format!("__Host-gm_login={NONCE}");
+    for (csrf, cookies) in [
+        (NONCE, ""),
+        ("another-long-unpredictable-nonce", cookie.as_str()),
+    ] {
+        let stale = post(
+            &app,
+            "192.0.2.1",
+            csrf,
+            cookies,
+            &format!("password={}", right()),
+        )
+        .await;
+        assert_eq!(location(&stale), "/login?error=stale");
+    }
     for _ in 0..5 {
         assert_eq!(
             location(&sign_in(&app, "192.0.2.1", &wrong()).await),
-            Some("/login?error=password")
+            "/login?error=password"
         );
     }
     let counts = "local=0 oidc=0 invalid-password=5 oidc-failure=0 group-denial=0 replay-expiry=0 throttled=0 logout=0 \
@@ -199,40 +176,24 @@ async fn wrong_passwords_are_refused_counted_and_throttled_until_the_minute_pass
     );
     assert_eq!(
         location(&sign_in(&app, "192.0.2.1", &right()).await),
-        Some("/login?error=throttled")
+        "/login?error=throttled"
     );
     let approval = challenge("a-verifier-that-never-leaves-the-requester");
     let fields = format!("password={}&challenge={approval}", right());
-    let throttled = post(
-        &app,
-        "192.0.2.1",
-        NONCE,
-        &format!("__Host-gm_login={NONCE}"),
-        &fields,
-    )
-    .await;
+    let challenged = || post(&app, "192.0.2.1", NONCE, &cookie, &fields);
+    let throttled = challenged().await;
     assert_eq!(
         location(&throttled),
-        Some(format!("/login?challenge={approval}&error=throttled").as_str())
+        format!("/login?challenge={approval}&error=throttled")
     );
     assert_eq!(
         location(&sign_in(&app, "192.0.2.2", &right()).await),
-        Some("/"),
+        "/",
         "another client's budget"
     );
     tokio::time::advance(Duration::from_secs(60)).await;
-    let signed = post(
-        &app,
-        "192.0.2.1",
-        NONCE,
-        &format!("__Host-gm_login={NONCE}"),
-        &fields,
-    )
-    .await;
-    assert_eq!(
-        location(&signed),
-        Some(format!("/auth/cli?challenge={approval}").as_str())
-    );
+    let signed = challenged().await;
+    assert_eq!(location(&signed), format!("/auth/cli?challenge={approval}"));
     let minute = line(&app, &mut last).unwrap();
     assert!(
         minute.starts_with("sign-ins in the last minute: local=2 oidc=0 invalid-password=0 ")
@@ -261,7 +222,7 @@ async fn an_ipv6_56_holds_twice_the_attempts_of_each_64_in_it() {
             };
             assert_eq!(
                 location(&sign_in(&app, peer, &wrong()).await),
-                Some(refusal),
+                refusal,
                 "{peer}, attempt {attempt}"
             );
         }
@@ -271,10 +232,7 @@ async fn an_ipv6_56_holds_twice_the_attempts_of_each_64_in_it() {
 #[tokio::test]
 async fn signing_in_again_ends_the_presented_login_and_its_grants() {
     let app = auth_app(&[]);
-    let (prior, sibling) = (
-        login(&app, Principal::operator()),
-        login(&app, Principal::operator()),
-    );
+    let (prior, sibling) = (operator(&app), operator(&app));
     let grant = store(&app).grant(prior.key, None).unwrap();
     let cookies = format!(
         "__Host-gm_login={NONCE}; __Host-gm_session={}",
@@ -288,7 +246,7 @@ async fn signing_in_again_ends_the_presented_login_and_its_grants() {
         &format!("password={}", right()),
     )
     .await;
-    assert_eq!(location(&renewed), Some("/"));
+    assert_eq!(location(&renewed), "/");
     let store = store(&app);
     assert!(store.cookie(prior.token.as_str()).is_none() && store.bearer(grant.as_str()).is_none());
     assert!(store.cookie(sibling.token.as_str()).is_some());

@@ -36,7 +36,6 @@ export function Sheet(props: {
       inert={() => !props.open()}
       data-rest={untrack(props.open) ? undefined : ""}
       data-flip={() => (props.docked() ? `sheet-${side}` : undefined)}
-      data-flip-layout=""
     >
       <div class="sheet-handle" aria-hidden="true">
         <span class="sheet-grip" />
@@ -54,9 +53,7 @@ export function Sheet(props: {
           </button>
         </div>
       </header>
-      <div class="panel-body sheet-body">
-        <Show when={props.built}>{props.children}</Show>
-      </div>
+      <Show when={props.built}>{props.children}</Show>
       {/* After the content, so Tab from the title reaches the controls first. */}
       <Show when={props.docked}>
         {() => (

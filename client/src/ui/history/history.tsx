@@ -6,16 +6,7 @@ import type { HistorySort } from "../../app/history/records";
 import type { HistoryRepository } from "../../app/history/repository";
 import { epochMs } from "../../engine/run/clock";
 import { Show } from "../../lib/dom";
-import {
-  batch,
-  computed,
-  effect,
-  onCleanup,
-  scope,
-  signal,
-  untrack,
-  type Read,
-} from "../../lib/signal";
+import { batch, computed, effect, onCleanup, signal, untrack, type Read } from "../../lib/signal";
 import { announce, announceChanges } from "../kit/announce";
 import { ConfirmDialog } from "../kit/dialog";
 import { activeModal, canFocus, hasFocus, isEditable } from "../kit/focus";
@@ -36,7 +27,7 @@ const OWNS_ARROWS =
 const MIN_LIST_PX = 360;
 const MIN_DETAIL_PX = 460;
 /** From this width a result opens beside the list (`data-beside`). */
-const BESIDE_PX = 821;
+const BESIDE_PX = MIN_LIST_PX + MIN_DETAIL_PX + 1;
 
 /** Unreadable rows dismissed, per archive, for the page's life: the notice returns when their count changes. */
 const dismissals = new WeakMap<HistoryRepository, number>();
@@ -58,7 +49,6 @@ const CONFIRM = {
 };
 type Action = { kind: "delete"; id: string; when: number } | { kind: "clear" };
 
-/** Built as History opens and disposed as it closes, which stops an archive read still under way. */
 export function HistoryWorkspace(props: {
   app: App;
   shell: Shell;
@@ -67,22 +57,19 @@ export function HistoryWorkspace(props: {
   const { app, shell } = props;
   const archive = createArchive(app.history, props.selectedId);
   const hasRecords = computed(() => archive.records().length > 0);
-  let disposed = false;
-  onCleanup(() => {
-    disposed = true;
-  });
+  const visit = new AbortController();
+  onCleanup(() => visit.abort());
 
   // Every visit opens on Date, newest first.
   const sort = signal<Sort>({ by: "date", descending: true });
   const pages = signal(1);
-  let list: HTMLElement | null = null;
-  let neighbor: ((id: string, by: 1 | -1) => string | null) | null = null;
+  let list: ReturnType<typeof ResultsList> | null = null;
   const setSort = (by: HistorySort, descending: boolean) => {
     batch(() => {
       sort.set({ by, descending });
       pages.set(1);
     });
-    list?.scrollTo({ top: 0 });
+    list?.element.scrollTo({ top: 0 });
   };
   // A hidden column cannot order the list; Date takes over.
   effect(() => {
@@ -96,19 +83,14 @@ export function HistoryWorkspace(props: {
     if (document.visibilityState === "visible") now.set(epochMs());
   };
   const clock = setInterval(tick, MINUTE_MS);
-  document.addEventListener("visibilitychange", tick);
-  onCleanup(() => {
-    clearInterval(clock);
-    document.removeEventListener("visibilitychange", tick);
-  });
+  document.addEventListener("visibilitychange", tick, visit);
+  onCleanup(() => clearInterval(clock));
 
   const actionError = archive.error;
   const dismissed = signal(dismissals.get(app.history) ?? 0);
-  const unreadable = computed(() =>
-    archive.malformed() !== dismissed() ? archive.malformed() : 0,
-  );
   const unreadableText = computed(() => {
-    const count = unreadable();
+    const count = archive.malformed();
+    if (count === dismissed()) return "";
     return count
       ? `${count} unreadable ${count === 1 ? "result was" : "results were"} skipped.`
       : "";
@@ -143,10 +125,10 @@ export function HistoryWorkspace(props: {
       else if (action.id === props.selectedId.peek()) await app.history.delete(action.id);
       else return;
     } catch {
-      if (!disposed) actionError.set("Could not change History. Try again.");
+      if (!visit.signal.aborted) actionError.set("Could not change History. Try again.");
       return;
     }
-    if (disposed) return;
+    if (visit.signal.aborted) return;
     announce(action.kind === "clear" ? "History cleared." : "Result deleted.");
     const open = props.selectedId.peek();
     if (open !== null && (action.kind === "clear" || open === action.id)) shell.history(null);
@@ -157,14 +139,14 @@ export function HistoryWorkspace(props: {
     actionError.set("");
     try {
       const removed = await app.history.removeMalformed();
-      if (disposed) return;
+      if (visit.signal.aborted) return;
       announce(`${removed} unreadable ${removed === 1 ? "result" : "results"} removed.`);
       // None left to remove means another tab took them first: the count is stale.
-      if (!removed) archive.load(true);
+      if (!removed) void archive.load(true);
     } catch {
-      if (!disposed) actionError.set("Could not remove the unreadable results.");
+      if (!visit.signal.aborted) actionError.set("Could not remove the unreadable results.");
     }
-    if (!disposed) workspace.focus({ preventScroll: true });
+    if (!visit.signal.aborted) workspace.focus({ preventScroll: true });
   }
   function dismiss(): void {
     dismissals.set(app.history, archive.malformed.peek());
@@ -172,32 +154,24 @@ export function HistoryWorkspace(props: {
     workspace.focus({ preventScroll: true });
   }
 
-  const Unavailable = (malformed: boolean) => {
-    const title = malformed ? "Unreadable saved result" : "Result not found";
-    return (
-      <div class="detail-pane empty-state">
-        <span class="empty-icon">!</span>
-        <h2>{title}</h2>
-        <p>
-          {malformed
-            ? "This saved result is in a format this version cannot read."
-            : "This browser has no saved result for this link."}
-        </p>
-        <button class="btn" type="button" onclick={() => shell.history(null)}>
-          Back to results
-        </button>
-      </div>
-    );
-  };
-
-  const Unread = () => (
+  const issues = {
+    malformed: [
+      "Unreadable saved result",
+      "This saved result is in a format this version cannot read.",
+    ],
+    missing: ["Result not found", "This browser has no saved result for this link."],
+    unread: ["Could not read this result", "Try again or choose another saved result."],
+  } as const;
+  const unavailable = (kind: keyof typeof issues) => (
     <div class="detail-pane empty-state">
       <span class="empty-icon">!</span>
-      <h2>Could not read this result</h2>
-      <p>Try again or choose another saved result.</p>
-      <button class="btn btn-accent" type="button" onclick={() => archive.reread()}>
-        Retry
-      </button>
+      <h2>{issues[kind][0]}</h2>
+      <p>{issues[kind][1]}</p>
+      {kind === "unread" && (
+        <button class="btn btn-accent" type="button" onclick={archive.reread}>
+          Retry
+        </button>
+      )}
       <button class="btn" type="button" onclick={() => shell.history(null)}>
         Back to results
       </button>
@@ -210,17 +184,13 @@ export function HistoryWorkspace(props: {
   let intent: { id: string; from: Element | null } | null = null;
   effect(() => {
     const id = props.selectedId();
-    untrack(() => (intent = id === null ? null : { id, from: document.activeElement }));
+    intent = id === null ? null : { id, from: document.activeElement };
   });
   const elsewhere = (event: Event) => {
     if (!workspace.contains(event.target as Node)) intent = null;
   };
-  document.addEventListener("pointerdown", elsewhere, true);
-  document.addEventListener("focusin", elsewhere);
-  onCleanup(() => {
-    document.removeEventListener("pointerdown", elsewhere, true);
-    document.removeEventListener("focusin", elsewhere);
-  });
+  document.addEventListener("pointerdown", elsewhere, { capture: true, signal: visit.signal });
+  document.addEventListener("focusin", elsewhere, visit);
   // With a result open, Up and Down open the neighbor from anywhere in History that leaves arrows alone, except the result's body.
   const step = (event: KeyboardEvent) => {
     const by = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
@@ -240,19 +210,16 @@ export function HistoryWorkspace(props: {
     if (event.shiftKey || isEditable(target) || target.closest(OWNS_ARROWS)) return;
     if (activeModal() || document.querySelector(":popover-open:not(.tooltip)")) return;
     event.preventDefault();
-    const next = neighbor?.(id, by);
+    const next = list?.neighbor(id, by);
     if (next) shell.swapResult(next);
   };
-  window.addEventListener("keydown", step);
-  onCleanup(() => window.removeEventListener("keydown", step));
+  window.addEventListener("keydown", step, visit);
   /** A result whose views threw: it reads as unreadable for the rest of the visit. */
   const broken = signal<string | null>(null);
   function DetailPane(selected: Selected): Node | null {
     if (selected.status === "none") focused = null;
     if (selected.status === "none" || selected.status === "pending") return null;
-    if (selected.status === "unread") return Unread();
-    if (selected.status !== "ready" || broken.peek() === selected.record.id)
-      return Unavailable(selected.status !== "missing");
+    if (selected.status !== "ready") return unavailable(selected.status);
     const { record } = selected;
     let article: HTMLElement;
     try {
@@ -271,7 +238,7 @@ export function HistoryWorkspace(props: {
     } catch (error) {
       reportError(error);
       announce("Unreadable saved result.");
-      return Unavailable(true);
+      return unavailable("malformed");
     }
     if (focused !== record.id) {
       focused = record.id;
@@ -293,30 +260,28 @@ export function HistoryWorkspace(props: {
       </div>
     );
   }
-  // Built again only when another result or link state shows, so moving between results never blanks the pane.
-  let shownBefore = "none";
-  const shownKey = computed(() => {
-    const selected = archive.selected();
-    if (selected.status === "pending") return shownBefore;
-    shownBefore =
-      selected.status !== "ready"
-        ? selected.status
-        : broken() === selected.record.id
-          ? "malformed"
-          : `ready\t${selected.record.id}`;
-    return shownBefore;
+  // Keep the disabled pane in place until the next read answers.
+  let previous: Selected = { status: "none" };
+  const shown = computed<Selected>(() => {
+    const next = archive.selected();
+    if (next.status === "pending") return previous;
+    previous =
+      next.status === "ready" && broken() === next.record.id ? { status: "malformed" } : next;
+    return previous;
   });
-  const PANE_NOTICE: Record<string, string> = {
-    unread: "Could not read this result.",
-    missing: "Result not found.",
-    malformed: "Unreadable saved result.",
-  };
-  announceChanges(() => PANE_NOTICE[shownKey()] ?? "");
+  announceChanges(() => {
+    const { status } = shown();
+    return status === "missing" || status === "malformed" || status === "unread"
+      ? `${issues[status][0]}.`
+      : "";
+  });
 
   function Body(): Node {
     const open = computed(() => props.selectedId() !== null);
     const width = signal(0);
-    const beside = computed(() => width() >= BESIDE_PX);
+    const beside = computed(
+      () => width() >= BESIDE_PX && (!shell.layout.short() || shell.layout.mode() !== "flyout"),
+    );
     const listPx = computed(() =>
       Math.round(
         Math.max(
@@ -335,15 +300,13 @@ export function HistoryWorkspace(props: {
       selectedId: props.selectedId,
       now,
     });
-    list = results.element;
-    neighbor = results.neighbor;
+    list = results;
     onCleanup(() => {
       list = null;
-      neighbor = null;
     });
     const body = (
       <div class="workspace-body">
-        {list}
+        {results.element}
         <Splitter
           edge="right"
           label="Resize results list"
@@ -357,26 +320,16 @@ export function HistoryWorkspace(props: {
         />
       </div>
     ) as HTMLElement;
-    // In this order, so the page lays out once: the leaving pane, the list's width and fold, the arriving pane.
-    let pane: { key: string; node: Node | null; dispose: () => void } | null = null;
     effect(() => {
-      const key = shownKey();
+      const selected = shown();
       const opened = open();
-      untrack(() => {
-        if (pane && pane.key !== key) {
-          pane.dispose();
-          pane.node?.parentNode?.removeChild(pane.node);
-          pane = null;
-        }
-        body.classList.toggle("has-detail", opened);
-        results.fitTo(opened && beside.peek() ? listPx.peek() : width.peek());
-        if (pane) return;
-        const [node, dispose] = scope(() => DetailPane(archive.selected()));
-        if (node) body.append(node);
-        pane = { key, node, dispose };
-      });
+      body.classList.toggle("has-detail", opened);
+      results.fitTo(opened && beside.peek() ? listPx.peek() : width.peek());
+      const pane = untrack(() => DetailPane(selected));
+      if (!pane) return;
+      body.append(pane);
+      onCleanup(() => pane.parentNode?.removeChild(pane));
     });
-    onCleanup(() => pane?.dispose());
     effect(() => body.toggleAttribute("data-beside", beside()));
     effect(() => body.style.setProperty("--list", `${listPx()}px`));
     const resized = new ResizeObserver(() => width.set(body.clientWidth));
@@ -387,26 +340,21 @@ export function HistoryWorkspace(props: {
 
   const view = computed(() => {
     const state = archive.state();
-    return state !== "ready" ? state : hasRecords() ? "records" : "empty";
+    return state !== "ready"
+      ? state
+      : hasRecords() || props.selectedId() !== null
+        ? "records"
+        : "empty";
   });
   const content = (shown: ReturnType<typeof view>): Node => {
     if (shown === "records") return <Body />;
-    if (shown === "loading")
-      return (
-        <div class="empty-state">
-          <span class="empty-icon">
-            <Icon name="history" />
-          </span>
-          <h2>Opening History</h2>
-        </div>
-      );
     if (shown === "error")
       return (
         <div class="empty-state" data-tone="err" role="alert">
           <span class="empty-icon">!</span>
           <h2>History is unavailable</h2>
           <p>The browser could not open its saved results.</p>
-          <button class="btn btn-accent" type="button" onclick={() => archive.load()}>
+          <button class="btn btn-accent" type="button" onclick={() => void archive.load()}>
             Retry
           </button>
         </div>
@@ -416,19 +364,19 @@ export function HistoryWorkspace(props: {
         <span class="empty-icon">
           <Icon name="history" />
         </span>
-        <h2>No saved results</h2>
-        {() =>
-          app.saving() ? (
-            <p>Run a test to save its result in this browser.</p>
-          ) : (
-            [
-              <p>Saving is paused. Resume it to keep future results in this browser.</p>,
-              <button class="btn btn-accent" type="button" onclick={resume}>
-                Resume saving
-              </button>,
-            ]
-          )
-        }
+        <h2>{shown === "loading" ? "Opening History" : "No saved results"}</h2>
+        {shown === "empty" &&
+          (() =>
+            app.saving() ? (
+              <p>Run a test to save its result in this browser.</p>
+            ) : (
+              [
+                <p>Saving is paused. Resume it to keep future results in this browser.</p>,
+                <button class="btn btn-accent" type="button" onclick={resume}>
+                  Resume saving
+                </button>,
+              ]
+            ))}
       </div>
     );
   };
@@ -502,20 +450,15 @@ export function HistoryWorkspace(props: {
                 </p>
               )}
             </Show>
-            <Show when={app.saver.warning}>
-              {(text) => (
-                <p class="notice" data-tone="warn">
-                  {text}
-                </p>
-              )}
-            </Show>
-            <Show when={actionError}>
-              {(text) => (
-                <p class="notice" data-tone="warn">
-                  {text}
-                </p>
-              )}
-            </Show>
+            {[app.saver.warning, actionError].map((warning) => (
+              <Show when={warning}>
+                {(text) => (
+                  <p class="notice" data-tone="warn">
+                    {text}
+                  </p>
+                )}
+              </Show>
+            ))}
             <Show when={unreadableText}>
               {(text) => (
                 <p class="notice" data-tone="warn">

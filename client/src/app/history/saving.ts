@@ -1,5 +1,5 @@
 // Saves finished results in order; a write queued before History was cleared in any tab is dropped.
-import { batch, effect, signal, type Read } from "../../lib/signal";
+import { batch, computed, effect, signal, type Read } from "../../lib/signal";
 import type { HistoryRecord } from "./records";
 import { HistoryRefusal, type HistoryRepository } from "./repository";
 
@@ -9,20 +9,9 @@ const MAX_QUEUED = 8;
 const RETRYING = "Could not save this result locally. Future writes will be retried.";
 const UNORDERED = "Could not save this result: History did not answer when it finished.";
 
-interface HistorySaving {
-  /** The latest finished result: saved while saving is on, or once it turns on in any tab, until withdrawn. */
-  offer(record: HistoryRecord): void;
-  /** A new Start or Start over: the result shown before can no longer be saved, though queued writes go on. */
-  withdraw(): void;
-  /** Writes are queued or retrying; signing out waits for them. */
-  readonly pending: Read<boolean>;
-  /** The offered result is not in History: saving is off, its write is queued or failed, or it is gone since. */
-  readonly unsaved: Read<boolean>;
-  /** The offered result's write was refused or given up: not saved, though saving is on and nothing removed it. */
-  readonly failed: Read<boolean>;
-  readonly warning: Read<string>;
-  dispose(): void;
-}
+type Offer =
+  | { id: string; status: "waiting"; record: HistoryRecord }
+  | { id: string; status: "queued" | "saved" | "removed" | "failed" };
 
 interface Entry {
   record: HistoryRecord;
@@ -34,62 +23,48 @@ export function createHistorySaving(
   repository: Pick<HistoryRepository, "clears" | "put" | "inspect" | "onChange">,
   saving: Read<boolean>,
   target: Pick<Window, "addEventListener" | "removeEventListener">,
-): HistorySaving {
+) {
   const pending = signal(false);
-  const unsaved = signal(false);
-  const failed = signal(false);
   const warning = signal("");
   const queue: Entry[] = [];
-  // Every record written, refused or dropped, never queued again: true while it is in History.
-  const settled = new Map<string, boolean>();
-  // Records whose write was refused or given up, as opposed to removed by a delete or a clear.
-  const lost = new Set<string>();
-  let offered: HistoryRecord | null = null;
+  const offered = signal<Offer | null>(null);
   let draining = false;
   let disposed = false;
   let stopRetries: (() => void) | null = null;
   // The clear count last read for a write, while no other tab may have changed it; read only to save.
   let known: number | null = null;
   let changes = 0;
-  const read = () =>
-    repository.clears().then((clears) => {
-      known = clears;
-      return clears;
-    });
-
-  const showUnsaved = () =>
-    batch(() => {
-      unsaved.set(offered !== null && settled.get(offered.id) !== true);
-      failed.set(offered !== null && lost.has(offered.id));
-    });
+  const read = async (fallback: number | null = null) => {
+    const generation = changes;
+    const clears = await repository.clears();
+    if (changes !== generation) return fallback;
+    known = clears;
+    return clears;
+  };
 
   const enqueue = (record: HistoryRecord) => {
-    if (settled.has(record.id) || queue.some((entry) => entry.record.id === record.id)) return;
+    offered.set({ id: record.id, status: "queued" });
+    if (queue.some((entry) => entry.record.id === record.id)) return;
     // The head may be mid-write; the oldest behind it goes.
-    if (queue.length >= MAX_QUEUED) {
-      const dropped = queue.splice(1, 1)[0]!.record.id;
-      settled.set(dropped, false);
-      lost.add(dropped);
-    }
-    // A refusal is final and says why; any other failure falls back on the count known to be current.
+    if (queue.length >= MAX_QUEUED) queue.splice(1, 1);
+    // A clear while this read is pending must never lend its newer count to an older write.
+    const fallback = known;
     queue.push({
       record,
-      clears: read().catch((error) => (error instanceof HistoryRefusal ? error : known)),
+      clears: read(fallback).catch((error) => (error instanceof HistoryRefusal ? error : fallback)),
       queuedAt: changes,
     });
     pending.set(true);
     void drain();
   };
 
-  const settle = (entry: Entry, written: boolean, message: string) =>
-    batch(() => {
-      queue.shift();
-      settled.set(entry.record.id, written);
-      if (!written && message) lost.add(entry.record.id);
-      pending.set(queue.length > 0);
-      warning.set(message);
-      showUnsaved();
-    });
+  const write = async (entry: Entry) => {
+    let count = await entry.clears;
+    if (count instanceof HistoryRefusal) throw count;
+    if (count === null && !disposed && entry.queuedAt === changes) count = await read();
+    if (count === null) throw new HistoryRefusal(UNORDERED);
+    return !disposed && repository.put(entry.record, count);
+  };
 
   const drain = async () => {
     if (draining) return;
@@ -97,28 +72,27 @@ export function createHistorySaving(
     try {
       while (!disposed && queue.length) {
         const entry = queue[0]!;
+        let message = "";
+        let written = false;
         try {
-          let clears = await entry.clears;
-          if (clears instanceof HistoryRefusal) throw clears;
-          if (clears === null) {
-            // A count read now is the one it was queued under while nothing has changed History since.
-            if (changes !== entry.queuedAt) {
-              settle(entry, false, UNORDERED);
-              continue;
-            }
-            clears = await read();
-          }
-          const written = await repository.put(entry.record, clears);
-          if (disposed) return;
-          settle(entry, written, "");
+          written = await write(entry);
         } catch (error) {
           if (disposed) return;
           if (!(error instanceof HistoryRefusal)) {
             warning.set(RETRYING);
             return retryUntilSaved();
           }
-          settle(entry, false, error.message);
+          message = error.message;
         }
+        if (disposed) return;
+        queue.shift();
+        batch(() => {
+          const { id } = entry.record;
+          if (offered.peek()?.id === id)
+            offered.set({ id, status: written ? "saved" : message ? "failed" : "removed" });
+          pending.set(queue.length > 0);
+          warning.set(message);
+        });
       }
       stopRetries?.();
     } finally {
@@ -131,62 +105,54 @@ export function createHistorySaving(
     if (stopRetries) return;
     const timer = setInterval(retry, RETRY_MS);
     // visibilitychange bubbles from the document to the window.
-    const events = ["focus", "online", "visibilitychange"];
-    for (const type of events) target.addEventListener(type, retry);
+    const events = new AbortController();
+    for (const type of ["focus", "online", "visibilitychange"])
+      target.addEventListener(type, retry, events);
     stopRetries = () => {
       clearInterval(timer);
-      for (const type of events) target.removeEventListener(type, retry);
+      events.abort();
       stopRetries = null;
     };
   };
 
-  const removed = (id: string) => {
-    if (!settled.get(id)) return;
-    settled.set(id, false);
-    showUnsaved();
-  };
   const stopWatching = repository.onChange((change) => {
     if (change.type === "cleared" || change.type === "elsewhere") changes++;
-    if (change.type === "cleared" && known !== null) known++;
+    if (change.type === "cleared") known = change.clears;
     // Another tab may have cleared History: the count is known again at the next write's read.
     if (change.type === "elsewhere") known = null;
-    if (change.type === "deleted") for (const id of change.ids) removed(id);
-    else if (change.type === "cleared") for (const id of settled.keys()) removed(id);
-    else if (change.type === "elsewhere" && offered && settled.get(offered.id)) {
-      const { id } = offered;
+    const current = offered.peek();
+    if (current?.status !== "saved") return;
+    const { id } = current;
+    const removed = () => offered.set({ id, status: "removed" });
+    if (change.type === "cleared" || (change.type === "deleted" && change.ids.includes(id)))
+      removed();
+    else if (change.type === "elsewhere") {
       repository.inspect(id).then(
-        ({ status }) => {
-          if (status !== "ready") removed(id);
+        (result) => {
+          if (!disposed && offered.peek() === current && result.status !== "ready") removed();
         },
         () => {},
       );
     }
   });
 
-  // Saving switched on, here or in another tab, saves the result still shown.
   const stopFollowing = effect(() => {
-    if (saving() && offered) enqueue(offered);
+    const current = offered.peek();
+    if (saving() && current?.status === "waiting") enqueue(current.record);
   });
 
   return {
-    offer(record) {
-      // Only a result still waiting or still shown needs its outcome remembered.
-      for (const id of settled.keys()) if (id !== record.id) settled.delete(id);
-      for (const id of lost) if (id !== record.id) lost.delete(id);
-      offered = record;
-      batch(() => {
-        if (saving.peek()) enqueue(record);
-        showUnsaved();
-      });
+    offer(record: HistoryRecord) {
+      if (offered.peek()?.id === record.id) return;
+      if (saving.peek()) batch(() => enqueue(record));
+      else offered.set({ id: record.id, status: "waiting", record });
     },
-    withdraw() {
-      offered = null;
-      showUnsaved();
-    },
-    pending,
-    unsaved,
-    failed,
-    warning,
+    withdraw: () => offered.set(null),
+    pending: pending as Read<boolean>,
+    unsaved: computed(() => offered() !== null && offered()?.status !== "saved"),
+    canEnable: () => !saving() && offered()?.status === "waiting" && !pending(),
+    failed: computed(() => offered()?.status === "failed"),
+    warning: warning as Read<string>,
     dispose() {
       disposed = true;
       stopFollowing();

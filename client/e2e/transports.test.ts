@@ -1,5 +1,5 @@
 import { json } from "../src/protocol/pins.testutil";
-import { baseConfig, home, open, ready, run } from "./fleet";
+import { home, open, ready, run } from "./fleet";
 import { browser, expect, test } from "./webview";
 
 const PROTOCOL = { "http/1.1": "http1", h2: "http2", h3: "http3" } as const;
@@ -29,7 +29,7 @@ for (const [name, at, throughputTarget, origin, transport, protocol] of paths)
           throughputTarget,
           latencyTarget: quic ? "transport:webtransport" : "transport:websocket",
         },
-        stages: { ...baseConfig.stages, latency: quic, bidirectional: quic },
+        stages: { latency: quic, bidirectional: quic },
       },
     });
     await ready(page);

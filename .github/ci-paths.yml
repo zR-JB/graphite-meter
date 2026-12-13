@@ -3,3 +3,25 @@ code:
   - '**'
   - '!**/*.md'
   - '!docs/**'
+
+native:
+  - '**'
+  - '!**/*.md'
+  - '!docs/**'
+  - '!client/**'
+
+packages:
+  - '**'
+  - '!**/*.md'
+  - '!docs/**'
+  - '!client/**'
+  - '!rust/{client,http3,net,proto,server}/src/**/*.rs'
+  - '!rust/*/tests/**'
+
+network:
+  - '**'
+  - '!**/*.md'
+  - '!docs/**'
+  - '!client/src/ui/{details,history}/**'
+  - '!client/src/styles/**'
+  - '!client/src/view/**'

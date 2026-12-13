@@ -10,7 +10,7 @@ use graphite_meter_client::{
         Dir, Failure, Outcome, Scope, ServerFailure, ServerResult, Stage, StageResult, Throughput,
     },
     report::{WIDTH, report, unreported},
-    run::prepare::ServerPath,
+    run::{engine::StagePlan, prepare::ServerPath},
     style::Palette,
     text::{Line, Profile, write},
 };
@@ -59,14 +59,7 @@ fn server(name: &str, left: bool, down: Option<f64>, median_ms: u64) -> ServerRe
     }
 }
 
-/// The view of a finished run of `plan` over `names`, each a prepared `<name> meter`, whose stages gave `results` from `at`.
-fn viewed(
-    names: &[&str],
-    plan: &[(Stage, Duration)],
-    results: Vec<StageResult>,
-    end: Event,
-    at: Instant,
-) -> View {
+fn viewed(names: &[&str], plan: &[(Stage, Duration)], events: &[Event], at: Instant) -> View {
     let origin = Origin::parse("https://meter.example").unwrap();
     let unchecked = Failure::new(FailureReason::Timeout, "unchecked");
     let servers = names.iter().map(|name| ServerPath {
@@ -77,23 +70,21 @@ fn viewed(
         offered: None,
         path: Err(unchecked.clone()),
     });
-    let mut events = vec![
-        Event::Checking(Kind::Run),
-        Event::Prepared {
-            servers: servers.collect(),
-            catalog: Arc::new([]),
-        },
-        Event::RunStarted {
-            plan: plan.to_vec(),
-            focus: id(names[0]),
-            at,
-            loaded_latency: true,
-        },
-    ];
-    events.extend(results.into_iter().map(Event::StageFinished));
-    events.push(end);
     let mut view = View::default();
-    events.iter().for_each(|event| view.apply(event));
+    view.apply(&Event::Checking(Kind::Run));
+    view.apply(&Event::Prepared {
+        servers: servers.collect(),
+        catalog: Arc::new([]),
+    });
+    view.apply(&Event::RunStarted {
+        plan: plan.to_vec(),
+        focus: id(names[0]),
+        at,
+        loaded_latency: true,
+    });
+    for event in events {
+        view.apply(event);
+    }
     view
 }
 
@@ -113,13 +104,8 @@ fn result(
     }
 }
 
-/// Views a latency and download run over `names`. The second leaves the download at 7.5 s.
-fn view(names: &[&str]) -> View {
+fn partial_download() -> View {
     let at = Instant::now();
-    let shares = |left: bool, down| {
-        let named = names.iter().enumerate();
-        named.map(move |(at, name)| server(name, left && at == 1, down, 12 + at as u64))
-    };
     let headline = Throughput {
         rate: Some(Rate {
             mean: 1.25e7,
@@ -127,28 +113,24 @@ fn view(names: &[&str]) -> View {
         }),
         bytes: 125_000_000,
     };
-    let share = Some(1.25e7 / names.len() as f64);
+    let share = Some(6.25e6);
     let mut download = result(
         Stage::Download,
         SECOND * 10,
         Some(headline),
-        shares(true, share).collect(),
+        vec![server("a", false, share, 12), server("b", true, share, 13)],
     );
-    if let [_, second, ..] = names {
-        let failure = Failure::new(FailureReason::Timeout, "no download data for 2 s");
-        let failed = ServerFailure {
-            server: id(second),
-            scope: Scope::Throughput,
-            failure,
-            at: at + SECOND * 15 / 2,
-        };
-        download.failures.push(failed);
-    }
+    download.failures.push(ServerFailure {
+        server: id("b"),
+        scope: Scope::Throughput,
+        failure: Failure::new(FailureReason::Timeout, "no download data for 2 s"),
+        at: at + SECOND * 15 / 2,
+    });
     let idle = result(
         Stage::Latency,
         SECOND * 4,
         None,
-        shares(false, None).collect(),
+        vec![server("a", false, None, 12), server("b", false, None, 13)],
     );
     let plan = [(Stage::Latency, SECOND * 4), (Stage::Download, SECOND * 10)];
     let end = Event::RunFinished {
@@ -156,7 +138,12 @@ fn view(names: &[&str]) -> View {
         error: None,
         elapsed: Duration::from_millis(17_400),
     };
-    viewed(names, &plan, vec![idle, download], end, at)
+    let events = [
+        Event::StageFinished(idle),
+        Event::StageFinished(download),
+        end,
+    ];
+    viewed(&["a", "b"], &plan, &events, at)
 }
 
 fn printed(lines: &[Line], profile: Profile) -> String {
@@ -166,8 +153,68 @@ fn printed(lines: &[Line], profile: Profile) -> String {
 }
 
 #[test]
+fn latency_follows_a_survivor_only_if_it_measured_idle_latency() {
+    let now = Instant::now();
+    for measured in [true, false] {
+        let mut b = server("b", false, None, 9);
+        if !measured {
+            b.latency = None;
+        }
+        let mut idle = result(
+            Stage::Latency,
+            SECOND,
+            None,
+            vec![server("a", false, None, 4), b],
+        );
+        let plan = [(Stage::Latency, SECOND), (Stage::Download, SECOND)];
+        let missing = ServerFailure {
+            server: id("c"),
+            scope: Scope::Server,
+            failure: Failure::new(FailureReason::PathFailed, "no path"),
+            at: now,
+        };
+        idle.failures.push(missing.clone());
+        let lost = ServerFailure {
+            server: id("a"),
+            scope: Scope::Throughput,
+            failure: Failure::new(FailureReason::Timeout, "lost"),
+            at: now + SECOND * 2,
+        };
+        let mut download = result(
+            Stage::Download,
+            SECOND,
+            None,
+            vec![server("a", true, None, 4), server("b", false, None, 9)],
+        );
+        download.failures.push(lost.clone());
+        let events = [
+            Event::ServerFailed(missing.clone()),
+            Event::StageFinished(idle),
+            Event::StageStarted(StagePlan {
+                stage: Stage::Download,
+                members: Vec::new(),
+                duration: SECOND,
+                latency: None,
+            }),
+            Event::ServerFailed(ServerFailure {
+                at: now + SECOND,
+                ..lost.clone()
+            }),
+            Event::StageFinished(download),
+        ];
+        let view = viewed(&["a", "b", "c"], &plan, &events, now);
+        let run = view.run.unwrap();
+        assert!(
+            run.issues()
+                .eq([(Stage::Latency, &missing), (Stage::Download, &lost)])
+        );
+        assert_eq!(run.focus, Some(id(if measured { "b" } else { "a" })));
+    }
+}
+
+#[test]
 fn several_servers_add_each_server_s_share_and_the_issues_after_the_notes() {
-    let mut view = view(&["a", "b"]);
+    let mut view = partial_download();
     let idle = &mut view.run.as_mut().unwrap().results[0].servers[0];
     let idle = idle.latency.as_mut().unwrap();
     let handling = Duration::from_micros(300);
@@ -210,7 +257,7 @@ b meter · Download · at 7.5 s · Stopped delivering data
 
 #[test]
 fn the_16_color_and_ascii_profiles_write_their_codes_and_a_narrow_report_fits_its_width() {
-    let lines = report(&view(&["a", "b"]), 40, &Palette::new(false));
+    let lines = report(&partial_download(), 40, &Palette::new(false));
     let text = printed(&lines, Profile::Ansi);
     let codes: Vec<u8> = text
         .split("\x1b[")
@@ -276,8 +323,7 @@ fn sole(mut result: StageResult, outcome: Outcome, error: Option<Failure>) -> St
     let view = viewed(
         &["a"],
         &[(Stage::Download, SECOND * 10)],
-        vec![result],
-        end,
+        &[Event::StageFinished(result), end],
         at,
     );
     printed(&report(&view, WIDTH, &Palette::new(true)), Profile::Plain)
@@ -419,7 +465,7 @@ fn a_stopped_test_marks_the_stages_it_never_reached() {
         error: None,
         elapsed: SECOND * 5,
     };
-    let view = viewed(&["a"], &plan, vec![idle], end, at);
+    let view = viewed(&["a"], &plan, &[Event::StageFinished(idle), end], at);
     let text = printed(&report(&view, WIDTH, &Palette::new(true)), Profile::Plain);
     assert!(text.contains("\n↓ Download  Not reached\n"), "{text}");
 }

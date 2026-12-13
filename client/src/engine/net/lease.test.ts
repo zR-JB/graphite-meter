@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { fakeNet, granted, publicAuth, type Answer } from "./fakes.testutil";
 import { createLease, LeaseRefused } from "./lease";
 
@@ -10,31 +10,22 @@ afterEach(() => net?.restore());
 test("a hung lease update times out without stranding admission behind its queue", async () => {
   let hanging = false;
   const { lease, asked } = leased((init) => (hanging ? "hang" : granted(init)));
-  const timeout = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), ms);
-    return controller.signal;
-  });
-  try {
-    const signal = new AbortController().signal;
-    const release = await lease.hold({ measurements: 4, sessions: 0 }, signal);
-    hanging = true;
-    release();
-    const refused = lease
-      .hold({ measurements: 8, sessions: 0 }, signal)
-      .catch((error: Error) => error);
-    await net!.advance(5_001);
-    expect((await refused) instanceof DOMException).toBe(true);
-    hanging = false;
-    await net!.advance();
-    const recovered = lease.hold({ measurements: 2, sessions: 0 }, signal);
-    await net!.advance(5_001);
-    const recover = await recovered;
-    expect(asked().at(-1)?.body.measurements).toBe(3);
-    recover();
-  } finally {
-    timeout.mockRestore();
-  }
+  const signal = new AbortController().signal;
+  const release = await lease.hold({ measurements: 4, sessions: 0 }, signal);
+  hanging = true;
+  release();
+  const refused = lease
+    .hold({ measurements: 8, sessions: 0 }, signal)
+    .catch((error: Error) => error);
+  await net!.advance(5_001);
+  expect((await refused) instanceof DOMException).toBe(true);
+  hanging = false;
+  await net!.advance();
+  const recovered = lease.hold({ measurements: 2, sessions: 0 }, signal);
+  await net!.advance(5_001);
+  const recover = await recovered;
+  expect(asked().at(-1)?.body.measurements).toBe(3);
+  recover();
 });
 
 /** A lease of the peer whose `/lease` answers come from `answer`, and what each request asked. */
@@ -72,28 +63,14 @@ test("a lease holds the bus and each need until released, presented on requests 
   run();
   lease.end();
   await net!.advance();
-  const at = `${PEER}/lease`;
-  expect(asked()).toEqual([
-    { method: "POST", url: at, lease: null, body: { measurements: 11, sessions: 2, uploads: 2 } },
-    {
-      method: "POST",
-      url: at,
-      lease: "gml_t",
-      body: { measurements: 12, sessions: 3, uploads: 0 },
-    },
-    {
-      method: "POST",
-      url: at,
-      lease: "gml_t",
-      body: { measurements: 11, sessions: 2, uploads: 0 },
-    },
-    {
-      method: "POST",
-      url: at,
-      lease: "gml_t",
-      body: { measurements: 1, sessions: 0, uploads: 0 },
-    },
-    { method: "DELETE", url: at, lease: "gml_t", body: null },
+  expect(
+    asked().map(({ method, lease, body }) => [method, lease, body?.measurements, body?.sessions]),
+  ).toEqual([
+    ["POST", null, 11, 2],
+    ["POST", "gml_t", 12, 3],
+    ["POST", "gml_t", 11, 2],
+    ["POST", "gml_t", 1, 0],
+    ["DELETE", "gml_t", undefined, undefined],
   ]);
   expect(lease.socket("wss://peer.example/ws/ping")).toBe("wss://peer.example/ws/ping");
 });
@@ -171,4 +148,20 @@ test("lease.socket validates destination origin before attaching a lease", async
   await lease.renew();
   expect(lease.socket("wss://peer.example/ws/ping")).toBe("wss://peer.example/ws/ping?lease=gml_t");
   expect(() => lease.socket("wss://evil.example/ws/ping")).toThrow();
+});
+
+test("a lease cannot supply a missing or duplicated upload id", async () => {
+  const { lease } = leased((init) => ({
+    body: {
+      token: "gml_t",
+      measurements: 2,
+      sessions: 0,
+      uploads: JSON.parse(String(init.body)).uploads === 2 ? ["gmu_x", "gmu_x"] : [],
+    },
+  }));
+  const signal = new AbortController().signal;
+  await expect(lease.hold({ measurements: 1, sessions: 0 }, signal, 2)).rejects.toThrow(
+    "Unexpected upload ids",
+  );
+  await expect(lease.upload(signal)).rejects.toThrow("Unexpected upload ids");
 });

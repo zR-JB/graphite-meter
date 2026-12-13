@@ -55,11 +55,9 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 
 enum Overlay {
     None,
-    /// The row being typed into, and whether a reset awaits its confirmation.
-    Settings {
-        editor: Option<Editor>,
-        resetting: bool,
-    },
+    Settings,
+    Resetting,
+    Editing(Editor),
     Details,
     Help,
     Chooser(Chooser),
@@ -69,10 +67,19 @@ enum Overlay {
 }
 
 impl Overlay {
-    const SETTINGS: Self = Self::Settings {
-        editor: None,
-        resetting: false,
-    };
+    fn editor(&self) -> Option<&Editor> {
+        match self {
+            Self::Editing(editor) | Self::Connect(editor) => Some(editor),
+            _ => None,
+        }
+    }
+
+    fn editor_mut(&mut self) -> Option<&mut Editor> {
+        match self {
+            Self::Editing(editor) | Self::Connect(editor) => Some(editor),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,14 +250,20 @@ impl App {
             self.kept = None;
             return vec![Effect::Forget];
         }
-        if self.view.check == Check::Ready && self.config.url.is_some() {
-            self.kept.clone_from(&self.config.url);
-            return self
-                .kept
-                .clone()
-                .map(Effect::Remember)
-                .into_iter()
-                .collect();
+        self.keep()
+    }
+
+    fn keep(&mut self) -> Vec<Effect> {
+        if self.remembering
+            && self.view.check == Check::Ready
+            && !self.view.servers.is_empty()
+            && self.ready_count() == self.view.servers.len()
+            && self.asked == Some(self.config.key())
+            && self.config.url != self.kept
+            && let Some(url) = &self.config.url
+        {
+            self.kept = Some(url.clone());
+            return vec![Effect::Remember(url.clone())];
         }
         Vec::new()
     }
@@ -258,28 +271,6 @@ impl App {
     fn ask_for_server(&mut self) {
         let address = self.config.url.as_ref().map_or_default(ToString::to_string);
         self.overlay = Overlay::Connect(Editor::new(Row::Address, &address));
-    }
-
-    fn editor(&self) -> Option<&Editor> {
-        match &self.overlay {
-            Overlay::Settings {
-                editor: Some(editor),
-                ..
-            }
-            | Overlay::Connect(editor) => Some(editor),
-            _ => None,
-        }
-    }
-
-    fn editor_mut(&mut self) -> Option<&mut Editor> {
-        match &mut self.overlay {
-            Overlay::Settings {
-                editor: Some(editor),
-                ..
-            }
-            | Overlay::Connect(editor) => Some(editor),
-            _ => None,
-        }
     }
 
     fn notify(&mut self, text: Line) {
@@ -292,52 +283,41 @@ impl App {
     /// Takes `event`; a run ending while the interface quits ends it.
     pub fn event(&mut self, event: &Event, now: Instant) -> Vec<Effect> {
         self.now = now;
-        let shown = self.latency_server().cloned();
+        if matches!(event, Event::Prepared { .. } | Event::CheckFailed(_))
+            && !self.running()
+            && self.asked != Some(self.config.key())
+        {
+            return Vec::new();
+        }
+        let shown =
+            matches!(event, Event::Probes { server, .. } if Some(server) == self.latency_server());
         self.view.apply(event);
         // A run refused at its start leaves the shown run, and its needle, as they were.
         if !matches!(event, Event::RunFinished { .. }) || self.view.refused.is_none() {
-            self.live
-                .event(event, self.view.run.as_ref(), shown.as_ref(), now);
+            self.live.event(event, self.view.run.as_ref(), shown, now);
         }
         match event {
-            Event::Prepared { servers, .. } => {
-                if std::mem::take(&mut self.setup.chooser) {
+            Event::Prepared { .. } | Event::CheckFailed(_) => {
+                if std::mem::take(&mut self.setup.chooser)
+                    && matches!(event, Event::Prepared { .. })
+                {
                     self.open_chooser();
                 }
-                // Only the address this check was for, which a later edit may already have replaced.
-                let current = self.asked == Some(self.config.key());
-                let prepared = current
-                    && !servers.is_empty()
-                    && servers.iter().all(|server| server.path.is_ok());
-                if current
-                    && matches!(self.overlay, Overlay::Connect(_))
-                    && servers.iter().any(|server| server.path.is_ok())
+                if !self.running() && matches!(self.overlay, Overlay::None) && self.address_failed()
+                {
+                    self.ask_for_server();
+                }
+                if matches!(self.overlay, Overlay::Connect(_))
+                    && self.view.check == Check::Ready
+                    && self.ready_count() > 0
                 {
                     self.overlay = Overlay::None;
-                    let ready = self.labels().join(", ");
                     self.notify(
-                        Line::styled("Ready  ", self.palette.ok).and(ready, self.palette.text),
+                        Line::styled("Ready  ", self.palette.ok)
+                            .and(self.labels().join(", "), self.palette.text),
                     );
                 }
-                if current && !self.running() && self.address_failed() {
-                    self.unreachable();
-                }
-                if prepared && self.remembering && self.config.url != self.kept {
-                    self.kept.clone_from(&self.config.url);
-                    return self
-                        .kept
-                        .clone()
-                        .map(Effect::Remember)
-                        .into_iter()
-                        .collect();
-                }
-            }
-            Event::CheckFailed(_) => {
-                self.setup.chooser = false;
-                // A sign-in that lapsed leaves the address as it is; a server that could not be reached opens it.
-                if !self.running() && self.address_failed() {
-                    self.unreachable();
-                }
+                return self.keep();
             }
             Event::SignIn(_) => {
                 self.overlay = Overlay::SignIn(SignIn {
@@ -359,11 +339,15 @@ impl App {
             }
             Event::RunStarted { .. } => self.stopping = false,
             Event::ServerFailed(failure) => {
-                let recorded = self.view.run.as_ref().and_then(|run| run.issues.last());
+                let recorded = self
+                    .view
+                    .run
+                    .as_ref()
+                    .and_then(|run| run.issues().next_back());
                 if let Some((stage, _)) = recorded {
-                    let place = format::place(*stage, failure.scope);
+                    let place = format::place(stage, failure.scope);
                     let place = match self.several() {
-                        true => format!("{} · {place}", self.name(Some(&failure.server))),
+                        true => format!("{} · {place}", self.view.name(Some(&failure.server))),
                         false => place.into(),
                     };
                     let text = format!("{place}: {}", failure.failure.reason.label());
@@ -390,13 +374,6 @@ impl App {
         Vec::new()
     }
 
-    /// Opens the address again when it is to blame, unless something else is open.
-    fn unreachable(&mut self) {
-        if matches!(self.overlay, Overlay::None) && self.config.url.is_some() {
-            self.ask_for_server();
-        }
-    }
-
     pub fn input(&mut self, input: Input, now: Instant) -> Vec<Effect> {
         self.now = now;
         match input {
@@ -408,10 +385,8 @@ impl App {
             Input::Paste(text) => {
                 // An address pasted over the console is the server to test.
                 if matches!(self.overlay, Overlay::None) && !self.running() {
-                    self.ask_for_server();
-                    self.editor_mut().map(Editor::clear);
-                }
-                if let Some(editor) = self.editor_mut() {
+                    self.overlay = Overlay::Connect(Editor::new(Row::Address, text.trim()));
+                } else if let Some(editor) = self.overlay.editor_mut() {
                     editor.insert(text.trim());
                 }
             }
@@ -436,7 +411,7 @@ impl App {
                     1
                 };
                 match self.overlay {
-                    Overlay::Settings { editor: None, .. } => self.move_focus(step),
+                    Overlay::Settings | Overlay::Resetting => self.move_focus(step),
                     Overlay::Details | Overlay::Help => {
                         self.scroll = self.scroll.saturating_add_signed(3 * step);
                     }
@@ -467,40 +442,33 @@ impl App {
 
     fn click(&mut self, target: Target) -> Vec<Effect> {
         match target {
-            Target::Key if self.running() => {
-                self.held = None;
-                return self.stop();
-            }
             Target::Key => {
                 self.held = None;
-                return self.start();
+                return if self.running() {
+                    self.stop()
+                } else {
+                    self.start()
+                };
             }
             Target::Chip(stage) => self.switch(stage),
             Target::Gauge(step) => self.change_reading(step),
             // A cap pressed while typing does what its key does in the editor, and any other cap leaves the editor.
-            Target::Cap(Action::Apply) if self.editor().is_some() => {
+            Target::Cap(Action::Apply) if self.overlay.editor().is_some() => {
                 return self.edit_key(Key::Code(KeyCode::Enter));
             }
-            Target::Cap(Action::Cancel) if self.editor().is_some() => {
+            Target::Cap(Action::Cancel) if self.overlay.editor().is_some() => {
                 return self.edit_key(Key::Code(KeyCode::Esc));
             }
             Target::Cap(action) => {
-                if let Overlay::Settings { editor, .. } = &mut self.overlay {
-                    *editor = None;
+                if matches!(self.overlay, Overlay::Editing(_)) {
+                    self.overlay = Overlay::Settings;
                 }
                 return self.act(action, Key::Code(KeyCode::Null));
             }
             Target::Server => self.open_settings(Some(Row::Address)),
             Target::Row(index) => return self.click_row(index),
             Target::Entry(index) => self.click_entry(index),
-            Target::Link => {
-                if let Some(prompt) = &self.view.sign_in {
-                    if let Overlay::SignIn(sign_in) = &mut self.overlay {
-                        sign_in.opened = true;
-                    }
-                    return vec![Effect::OpenBrowser(prompt.url.clone())];
-                }
-            }
+            Target::Link => return self.sign_in_key(Action::Browse),
             Target::Remember => return self.remember(!self.remembering),
             // The sign-in card stays while its sign-in waits.
             Target::Backdrop if matches!(self.overlay, Overlay::SignIn(_)) => {}
@@ -532,7 +500,7 @@ impl App {
     }
 
     fn press(&mut self, key: Key) -> Vec<Effect> {
-        if self.editor().is_some() {
+        if self.overlay.editor().is_some() {
             return self.edit_key(key);
         }
         let action = keys::find(self.table(), key, |action| self.offers(action));
@@ -560,22 +528,10 @@ impl App {
         match action {
             Action::Quit => return self.quit(),
             Action::Abort => return self.interrupt(),
-            Action::Help if matches!(self.overlay, Overlay::Help) => self.overlay = Overlay::None,
             Action::Help => (self.overlay, self.scroll) = (Overlay::Help, 0),
             Action::Settings => self.open_settings(None),
             Action::Details => (self.overlay, self.scroll) = (Overlay::Details, 0),
-            Action::Close
-                if matches!(
-                    self.overlay,
-                    Overlay::Settings { .. } | Overlay::Details | Overlay::Help
-                ) =>
-            {
-                self.overlay = Overlay::None;
-            }
-            // The chooser closes back to the settings, as esc does.
-            Action::Close if matches!(self.overlay, Overlay::Chooser(_)) => {
-                self.overlay = Overlay::SETTINGS;
-            }
+            Action::Close => self.overlay = Overlay::None,
             Action::Start => return self.start(),
             Action::Stop => return self.stop(),
             Action::Stage => {
@@ -598,7 +554,9 @@ impl App {
             }
             Action::Scroll | Action::Page => self.page(key),
             _ => match self.overlay {
-                Overlay::Settings { .. } => return self.settings_key(action, key),
+                Overlay::Settings | Overlay::Resetting => {
+                    return self.change_setting(self.row(), action, key.step());
+                }
                 Overlay::Chooser(_) => self.chooser_key(action, key),
                 Overlay::SignIn(_) => return self.sign_in_key(action),
                 _ => {}
@@ -611,8 +569,7 @@ impl App {
         if self.running() || !self.stage_controls().contains(&stage) {
             return;
         }
-        let on = !self.config.stages.contains(&stage);
-        self.set_flag(Row::Stage(stage), on);
+        self.change_setting(Row::Stage(stage), Action::Toggle, 1);
     }
 
     fn quit(&mut self) -> Vec<Effect> {
@@ -717,7 +674,7 @@ impl App {
     fn table(&self) -> &'static [keys::Binding] {
         match &self.overlay {
             Overlay::None | Overlay::Connect(_) => keys::CONSOLE,
-            Overlay::Settings { .. } => keys::SETTINGS_SHEET,
+            Overlay::Settings | Overlay::Resetting | Overlay::Editing(_) => keys::SETTINGS_SHEET,
             Overlay::Details => keys::DETAILS_SHEET,
             Overlay::Help => keys::HELP_SHEET,
             Overlay::Chooser(_) => keys::CHOOSER,
@@ -729,7 +686,7 @@ impl App {
         match action {
             Action::Stop => self.running(),
             Action::Start | Action::Stage => !self.running(),
-            Action::Latency => self.participants().len() > 1,
+            Action::Latency => self.view.participants().nth(1).is_some(),
             Action::Gauge => !self.running() && self.readings().nth(1).is_some(),
             Action::Recheck => self.config.url.is_some() && !self.running(),
             _ => true,
