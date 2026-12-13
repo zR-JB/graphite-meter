@@ -7,9 +7,15 @@ type Axes = { x: Axis; y: Axis; w: Axis };
 /** Neighbors have moved most of the way by then, so an arriving element appears into room already made. */
 const ROOM_MS = 140;
 const STEPS = 30;
-const progress = Array.from({ length: STEPS + 1 }, (_, i) =>
-  i === STEPS ? 0 : spring([1, 0], (i / STEPS) * SPRING_MS)[0],
-);
+const curve = Array.from({ length: STEPS + 1 }, (_, i) => {
+  const t = (i / STEPS) * SPRING_MS;
+  return i === STEPS
+    ? { position: 0, velocity: 0 }
+    : {
+        position: spring([1, 0], t)[0],
+        velocity: spring([0, 1], t)[0],
+      };
+});
 
 const arrivals = new WeakMap<Element, Animation>();
 type Move = { axes: Axes; run: Animation; children?: Animation[] };
@@ -34,9 +40,8 @@ function settle(
   axes: Axes,
   frame: (x: number, y: number, w: number) => Keyframe,
 ): Move {
-  const frames = Array.from({ length: STEPS + 1 }, (_, i) => {
-    const t = (i / STEPS) * SPRING_MS;
-    const at = (axis: Axis) => (i === STEPS ? 0 : spring(axis, t)[0]);
+  const frames = curve.map(({ position, velocity }) => {
+    const at = ([x, v]: Axis) => position * x + velocity * v;
     return frame(at(axes.x), at(axes.y), at(axes.w));
   });
   const move = { axes, run: el.animate(frames, SPRING_MS) };
@@ -155,7 +160,7 @@ export function prepareFlip(only?: readonly string[]): (() => void) | undefined 
           const dw = prior.width / ratios[0]! / target.width - 1;
           const dh = prior.height / target.height - 1;
           const frames = ratios.map((ratio, i) => {
-            const remaining = progress[i]!;
+            const remaining = curve[i]!.position;
             return {
               translate: `${sx * remaining}px ${sy * remaining}px`,
               scale:

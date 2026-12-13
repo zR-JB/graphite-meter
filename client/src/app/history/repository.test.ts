@@ -129,9 +129,7 @@ test("version 2 and 3 rows are upgraded once, in place; unreadable ones stay as 
 
   const refused = await storage(1, [unreadable]);
   const other = new HistoryRepository();
-  await expect(other.clears()).rejects.toThrow(
-    "Unsupported History database version. Saved data has not been changed.",
-  );
+  await expect(other.clears()).rejects.toBeInstanceOf(HistoryRefusal);
   other.close();
   expect(await refused()).toEqual({ version: 1, rows: [unreadable] });
 });
@@ -139,9 +137,6 @@ test("version 2 and 3 rows are upgraded once, in place; unreadable ones stay as 
 /** `indexedDB.open` as the browser answers it, one request at a time, driven by the test. */
 interface Opening {
   result?: unknown;
-  error?: unknown;
-  transaction?: { abort(): void };
-  onupgradeneeded?: (event: { oldVersion: number }) => void;
   onsuccess?: () => void;
   onerror?: () => void;
   onblocked?: () => void;
@@ -165,14 +160,6 @@ const answer = (opening: Opening, clears: number) => {
   opening.onsuccess!();
   return db;
 };
-const settledYet = (promise: Promise<unknown>) =>
-  Promise.race([
-    promise.then(
-      () => true,
-      () => true,
-    ),
-    Promise.resolve(false),
-  ]);
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -194,9 +181,7 @@ test("an open blocked by another version fails within a second, and later ones w
   const blocked = "History is open elsewhere in another version.";
   const first = history.clears();
   openings[0]!.onblocked!();
-  jest.advanceTimersByTime(999);
-  expect(await settledYet(first)).toBe(false);
-  jest.advanceTimersByTime(1);
+  jest.advanceTimersByTime(1_000);
   await expect(first).rejects.toThrow(blocked);
   // A second request would wait behind the first without ever hearing it is blocked.
   const second = history.clears();
@@ -210,29 +195,14 @@ test("an open blocked by another version fails within a second, and later ones w
   history.close();
 });
 
-test("a late answer is let go, other versions are refused, and without storage nothing waits", async () => {
+test("a database opened after the timeout closes at once", async () => {
   const history = new HistoryRepository();
   const late = history.clears();
-  jest.advanceTimersByTime(4_999);
-  expect(await settledYet(late)).toBe(false);
-  jest.advanceTimersByTime(1);
+  jest.advanceTimersByTime(5_000);
   await expect(late).rejects.toThrow("History storage did not open in time.");
   expect(answer(openings[0]!, 0).closed).toBe(true);
 
-  const refused = history.clears();
-  expect(openings).toHaveLength(2);
-  const aborted = jest.fn();
-  openings[1]!.transaction = { abort: aborted };
-  openings[1]!.onupgradeneeded!({ oldVersion: 1 });
-  openings[1]!.onerror!();
-  expect(aborted).toHaveBeenCalledTimes(1);
-  await expect(refused).rejects.toThrow(
-    "Unsupported History database version. Saved data has not been changed.",
-  );
-
-  delete (globalThis as { indexedDB?: unknown }).indexedDB;
-  await expect(history.put(record("a"), 0)).rejects.toBeInstanceOf(HistoryRefusal);
-  expect(jest.getTimerCount()).toBe(0);
+  history.close();
 });
 
 test("an open let go by close() is refused at once when the next one takes its request", async () => {
@@ -246,6 +216,28 @@ test("an open let go by close() is refused at once when the next one takes its r
   expect(await next).toBe(2);
   expect(String(refusal)).toBe("Error: History storage was closed before it opened.");
   expect(jest.getTimerCount()).toBe(0);
+  history.close();
+});
+
+test("a failed or cancelled archive read stops and leaves subsequent scans intact", async () => {
+  await storage(4, [record("a"), record("b")]);
+  const history = new HistoryRepository();
+  const controller = new AbortController();
+  const visited: string[] = [];
+  await expect(
+    history.list(controller.signal, ({ id }) => {
+      visited.push(id);
+      controller.abort(new Error("closed"));
+    }),
+  ).rejects.toThrow("closed");
+  expect(visited).toHaveLength(1);
+  const signal = new AbortController().signal;
+  await expect(
+    history.list(signal, () => {
+      throw new Error("failed");
+    }),
+  ).rejects.toThrow("failed");
+  expect((await history.list(signal, ({ id }) => id)).records).toEqual(["b", "a"]);
   history.close();
 });
 

@@ -1,5 +1,11 @@
 // Saved History: IndexedDB "graphite-meter", and notice of each change to it in this tab and others.
-import { HISTORY_LIMIT, readHistoryRecord, upgradeRecord, type HistoryRecord } from "./records";
+import {
+  HISTORY_LIMIT,
+  readHistoryRecord,
+  storedRecord,
+  upgradeRecord,
+  type HistoryRecord,
+} from "./records";
 
 const DATABASE = "graphite-meter";
 /** Version 2 held rows of any schema, version 3 schema 5; version 4 holds them upgraded once, in this build's form. */
@@ -46,12 +52,13 @@ const clearCount = (row: unknown): number => {
   return Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : 0;
 };
 
-/** Walking rows newest first, the id of each readable row past the limit; unreadable rows are never counted. */
-function pastLimit(): (row: unknown) => string | null {
-  let kept = 0;
-  return (row) => {
-    const record = readHistoryRecord(row);
-    return record && ++kept > HISTORY_LIMIT ? record.id : null;
+function walk(
+  scan: IDBRequest<IDBCursorWithValue | null>,
+  visit: (cursor: IDBCursorWithValue) => undefined | boolean,
+) {
+  scan.onsuccess = () => {
+    const cursor = scan.result;
+    if (cursor && visit(cursor) !== false) cursor.continue();
   };
 }
 
@@ -69,14 +76,10 @@ function openRequest(answered: () => void): OpenRequest {
   opening.onupgradeneeded = ({ oldVersion }) => {
     const upgrade = opening.transaction!;
     if (oldVersion === 2 || oldVersion === 3) {
-      const scan = upgrade.objectStore(RESULTS).openCursor();
-      scan.onsuccess = () => {
-        const cursor = scan.result;
-        if (!cursor) return;
+      walk(upgrade.objectStore(RESULTS).openCursor(), (cursor) => {
         const record = upgradeRecord(cursor.value);
         if (record) cursor.update(record);
-        cursor.continue();
-      };
+      });
       return;
     }
     if (oldVersion !== 0) {
@@ -128,7 +131,7 @@ export class HistoryRepository {
   /** Saves `record` unless History was cleared since `clears` was read; past the limit the oldest go, and if that is `record`, it is refused. */
   async put(record: HistoryRecord, clears: number): Promise<boolean> {
     // A record History could not read back would only sit in storage as malformed.
-    if (!readHistoryRecord(record)) throw new HistoryRefusal(UNSAVABLE);
+    if (!storedRecord(record)) throw new HistoryRefusal(UNSAVABLE);
     const tx = await this.#transaction("readwrite");
     const results = tx.objectStore(RESULTS);
     const stored = tx.objectStore(META).get(CLEARS);
@@ -149,18 +152,14 @@ export class HistoryRepository {
       total.onsuccess = () => {
         // Below the limit no stored value is decoded just to save one result.
         if (total.result <= HISTORY_LIMIT) return;
-        const past = pastLimit();
-        const scan = index.openCursor(null, "prev");
-        scan.onsuccess = () => {
-          const cursor = scan.result;
-          if (!cursor) return;
-          const id = past(cursor.value);
-          if (id !== null) {
+        let kept = 0;
+        walk(index.openCursor(null, "prev"), (cursor) => {
+          const row = storedRecord(cursor.value);
+          if (row && ++kept > HISTORY_LIMIT) {
             cursor.delete();
-            pruned.push(id);
+            pruned.push(row.id);
           }
-          cursor.continue();
-        };
+        });
       };
     };
     try {
@@ -191,24 +190,25 @@ export class HistoryRepository {
     const tx = await this.#transaction("readonly");
     signal.throwIfAborted();
     const store = tx.objectStore(RESULTS);
-    const total = request(store.count());
+    const total = store.count();
     const records: T[] = [];
     let readable = 0;
-    const walked = new Promise<void>((resolve, reject) => {
-      const scan = store.index(COMPLETED_AT).openCursor(null, "prev");
-      scan.onerror = () => reject(scan.error);
-      scan.onsuccess = () => {
-        // A read-only transaction nobody continues ends by itself.
-        if (signal.aborted) return reject(signal.reason);
-        const cursor = scan.result;
-        if (!cursor) return resolve();
-        const record = readHistoryRecord(cursor.value);
+    let failure: { error: unknown } | undefined;
+    walk(store.index(COMPLETED_AT).openCursor(null, "prev"), (cursor) => {
+      if (signal.aborted) return false;
+      try {
+        const record = storedRecord(cursor.value);
         if (record && ++readable <= HISTORY_LIMIT) records.push(keep(record));
-        cursor.continue();
-      };
+        return true;
+      } catch (error) {
+        failure = { error };
+        return false;
+      }
     });
-    const [count] = await Promise.all([total, walked]);
-    return { records, malformedCount: count - readable };
+    await done(tx);
+    signal.throwIfAborted();
+    if (failure) throw failure.error;
+    return { records, malformedCount: total.result - readable };
   }
 
   async inspect(
@@ -224,16 +224,12 @@ export class HistoryRepository {
   async removeMalformed(): Promise<number> {
     const tx = await this.#transaction("readwrite");
     let removed = 0;
-    const scan = tx.objectStore(RESULTS).openCursor();
-    scan.onsuccess = () => {
-      const cursor = scan.result;
-      if (!cursor) return;
-      if (!readHistoryRecord(cursor.value)) {
+    walk(tx.objectStore(RESULTS).openCursor(), (cursor) => {
+      if (!storedRecord(cursor.value)) {
         cursor.delete();
         removed++;
       }
-      cursor.continue();
-    };
+    });
     await done(tx);
     if (removed) this.#changed({ type: "malformed-removed" });
     return removed;

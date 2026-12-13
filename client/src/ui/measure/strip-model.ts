@@ -60,7 +60,7 @@ export class Lane {
       if (sample.stage !== stage || sample.dir !== dir || sample.t < start) continue;
       const first = columnAt(sample.t0);
       const last = columnAt(sample.t1);
-      for (let column = first; column <= last; column++) {
+      for (let column = Math.max(0, first); column <= last; column++) {
         // A folded sample's ticks spread over the columns its time covers, so a fold leaves each column's mean.
         const ticks =
           first === last

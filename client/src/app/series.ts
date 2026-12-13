@@ -53,6 +53,7 @@ class Folded<T> {
 
   fit(): void {
     const { items, kind } = this;
+    if (items.length <= this.limit) return;
     const done = new Set<string>();
     while (items.length > this.limit) {
       let newest = Number.NEGATIVE_INFINITY;
@@ -180,37 +181,40 @@ export function idleBucket(t: number, rttMs: number, timedOut: boolean): Latency
 
 /** A merged bucket keeps the success-weighted median and the worst tail. */
 function mergeLatency(bin: LatencyBucket[]): LatencyBucket {
-  const replies = bin
-    .filter((b) => b.medianRttMs !== null)
-    .sort((a, b) => a.medianRttMs! - b.medianRttMs!);
-  const successes = replies.reduce((sum, b) => sum + b.pingCount - b.timeoutCount, 0);
+  const replies: LatencyBucket[] = [];
+  let successes = 0;
+  let pingCount = 0;
+  let timeoutCount = 0;
+  let minRttMs: number | null = null;
+  let maxRttMs: number | null = null;
+  let p95RttMs: number | null = null;
+  for (const b of bin) {
+    pingCount += b.pingCount;
+    timeoutCount += b.timeoutCount;
+    if (b.minRttMs !== null) minRttMs = Math.min(minRttMs ?? Infinity, b.minRttMs);
+    if (b.maxRttMs !== null) maxRttMs = Math.max(maxRttMs ?? -Infinity, b.maxRttMs);
+    if (b.p95RttMs !== null) p95RttMs = Math.max(p95RttMs ?? -Infinity, b.p95RttMs);
+    if (b.medianRttMs !== null) {
+      replies.push(b);
+      successes += b.pingCount - b.timeoutCount;
+    }
+  }
+  replies.sort((a, b) => a.medianRttMs! - b.medianRttMs!);
   let seen = 0;
   const at = replies.findIndex((b) => (seen += b.pingCount - b.timeoutCount) >= successes / 2);
   // An even split takes the midpoint, so folds nested in folds drift neither way.
   const upper = seen === successes / 2 ? replies[at + 1] : undefined;
   const median =
     at < 0 ? null : (replies[at]!.medianRttMs! + (upper ?? replies[at]!).medianRttMs!) / 2;
-  const known = (values: (number | null)[]) => values.filter((value) => value !== null);
-  const extreme = (pick: (...values: number[]) => number, values: (number | null)[]) =>
-    known(values).length ? pick(...known(values)) : null;
   return {
     ...bin[0]!,
     endT: bin.at(-1)!.endT,
     medianRttMs: median,
-    minRttMs: extreme(
-      Math.min,
-      bin.map((b) => b.minRttMs),
-    ),
-    p95RttMs: extreme(
-      Math.max,
-      bin.map((b) => b.p95RttMs),
-    ),
-    maxRttMs: extreme(
-      Math.max,
-      bin.map((b) => b.maxRttMs),
-    ),
-    pingCount: bin.reduce((sum, b) => sum + b.pingCount, 0),
-    timeoutCount: bin.reduce((sum, b) => sum + b.timeoutCount, 0),
+    minRttMs,
+    maxRttMs,
+    p95RttMs,
+    pingCount,
+    timeoutCount,
   };
 }
 

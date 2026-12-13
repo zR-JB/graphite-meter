@@ -5,9 +5,10 @@ import { For } from "../../lib/dom";
 import { computed, signal, type Read } from "../../lib/signal";
 import { Icon } from "../kit/icon";
 import { roveTo } from "../kit/rove";
+import { Segments } from "../kit/segments";
 import { tip } from "../kit/tip";
 import type { Sort } from "./list";
-import { orders, SORT_LABEL } from "./model";
+import { orders, sortLabel } from "./model";
 
 // One History shows at a time, so one id serves its anchor.
 const ID = "history-view";
@@ -51,7 +52,7 @@ export function ViewControl(props: {
         style={`position-anchor: --${ID}`}
         ontoggle={(event) => {
           open.set(event.newState === "open");
-          if (event.newState === "open")
+          if (event.newState === "open" && !event.currentTarget.contains(document.activeElement))
             event.currentTarget.querySelector<HTMLButtonElement>("button:enabled")?.focus();
         }}
       >
@@ -70,7 +71,7 @@ export function ViewControl(props: {
                 onclick={() => toggle(column)}
               >
                 <span class="check" aria-hidden="true" />
-                <span>{SORT_LABEL[column]}</span>
+                <span>{sortLabel(column)}</span>
               </button>
             );
           })}
@@ -105,25 +106,20 @@ export function ViewControl(props: {
                   onclick={() => props.onSort(option(), naturalDescending(option()))}
                 >
                   <span class="check" aria-hidden="true" />
-                  <span>{SORT_LABEL[option()]}</span>
+                  <span>{sortLabel(option())}</span>
                 </button>
               );
             }}
           </For>
         </div>
-        <div class="segmented" role="group" aria-label={() => `Order for ${SORT_LABEL[by()]}`}>
-          {() =>
-            orders(by()).map(({ descending, label }) => (
-              <button
-                type="button"
-                aria-pressed={() => String(props.sort().descending === descending)}
-                onclick={() => props.onSort(by.peek(), descending)}
-              >
-                {label}
-              </button>
-            ))
-          }
-        </div>
+        {() => (
+          <Segments
+            label={`Order for ${sortLabel(by())}`}
+            options={orders(by())}
+            value={() => props.sort().descending}
+            choose={(descending) => props.onSort(by.peek(), descending)}
+          />
+        )}
       </div>
     </div>
   );

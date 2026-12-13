@@ -75,7 +75,7 @@
     @media (pointer: coarse) {
       min-height: var(--hit);
     }
-    &.disabled {
+    &:has(> :disabled) {
       cursor: not-allowed;
     }
   }
@@ -90,7 +90,8 @@
     transition: var(--transition-control);
   }
   /* A solid sliding key reads by position even without a color change. */
-  .switch-knob {
+  .switch-track::before {
+    content: "";
     position: absolute;
     top: 50%;
     left: calc(50% - 16px);
@@ -103,11 +104,9 @@
       translate var(--dur-graph) var(--ease-spring),
       background-color var(--dur-hover) var(--ease-out);
   }
-  .switch input:checked + .switch-track {
-    & .switch-knob {
-      background: var(--brand);
-      translate: 16px -50%;
-    }
+  .switch input:checked + .switch-track::before {
+    background: var(--brand);
+    translate: 16px -50%;
   }
   .switch-label {
     flex: 0 1 auto;
@@ -115,7 +114,8 @@
   }
   /* System ink keeps the key's position visible in forced colors. */
   @media (forced-colors: active) {
-    .switch-knob {
+    .switch-track::before,
+    .switch input:checked + .switch-track::before {
       forced-color-adjust: none;
       background: CanvasText;
     }

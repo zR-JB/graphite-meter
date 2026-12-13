@@ -384,6 +384,9 @@
     inset: var(--topbar-h) var(--space-2) var(--space-2) auto;
     width: min(var(--sheet-w), 100vw - var(--space-6));
     transform: var(--closed);
+    &[data-rest] {
+      visibility: hidden;
+    }
     &:not([data-rest]) {
       transition: transform var(--dur-sheet) var(--ease-out);
     }
@@ -472,6 +475,9 @@
     background: var(--border-strong);
   }
   .panel-body {
+    display: grid;
+    align-content: start;
+    gap: var(--space-5);
     flex: 1 1 auto;
     touch-action: pan-y pinch-zoom;
   }

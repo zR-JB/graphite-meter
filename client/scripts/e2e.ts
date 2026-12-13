@@ -123,32 +123,37 @@ try {
   if (hash.exitCode !== 0) throw new Error("could not hash the fixture password");
   const passwordHash = hash.stdout.toString().trim();
 
-  const fleet = [
-    await describe("self", "Home"),
-    await describe("server-1", "Frankfurt"),
-    await describe("server-2", "Amsterdam"),
-    await describe("server-3", "Helsinki"),
-    await describe("server-4", "Private"),
-  ] as const;
-  const [, frankfurt, , , locked] = fleet;
-  const peers = fleet.slice(1).map(({ id, name, url }) => ({ id, name, url }));
-  const native = { GM_ADVERTISED_NATIVE_ENDPOINTS: "http1-tls,http2,http3" };
-  const environments: Record<string, string>[] = [
-    { GM_SERVER_CATALOG: JSON.stringify({ servers: peers }) },
-    native,
-    {},
-    { GM_SERVER_CATALOG: JSON.stringify([frankfurt.url]) },
-    {
-      ...native,
-      GM_SERVER_CATALOG: JSON.stringify([frankfurt.url]),
-      GM_AUTH_MODE: "password",
-      GM_AUTH_PUBLIC_URL: locked.url,
-      GM_AUTH_PASSWORD_HASH: passwordHash,
-    },
-  ];
   const launched = { bin, cert, key };
   await rm(logs, { recursive: true, force: true });
-  await Promise.all(fleet.map((server, i) => launch(launched, server, environments[i])));
+  const fleet = network
+    ? []
+    : [
+        await describe("self", "Home"),
+        await describe("server-1", "Frankfurt"),
+        await describe("server-2", "Amsterdam"),
+        await describe("server-3", "Helsinki"),
+        await describe("server-4", "Private"),
+      ];
+  if (!network) {
+    const frankfurt = fleet[1]!;
+    const locked = fleet[4]!;
+    const peers = fleet.slice(1).map(({ id, name, url }) => ({ id, name, url }));
+    const native = { GM_ADVERTISED_NATIVE_ENDPOINTS: "http1-tls,http2,http3" };
+    const environments: Record<string, string>[] = [
+      { GM_SERVER_CATALOG: JSON.stringify({ servers: peers }) },
+      native,
+      {},
+      { GM_SERVER_CATALOG: JSON.stringify([frankfurt.url]) },
+      {
+        ...native,
+        GM_SERVER_CATALOG: JSON.stringify([frankfurt.url]),
+        GM_AUTH_MODE: "password",
+        GM_AUTH_PUBLIC_URL: locked.url,
+        GM_AUTH_PASSWORD_HASH: passwordHash,
+      },
+    ];
+    await Promise.all(fleet.map((server, i) => launch(launched, server, environments[i])));
+  }
 
   const started = performance.now();
   const command = process.argv.slice(2);
@@ -166,7 +171,7 @@ try {
         BUN_CHROME_ARGS: [
           process.env.BUN_CHROME_ARGS ?? "",
           `--ignore-certificate-errors-spki-list=${spki}`,
-          `--origin-to-force-quic-on=${[...fleet, ...(network ? NETWORK_FLEET : [])].map((s) => new URL(s.h3).host)}`,
+          `--origin-to-force-quic-on=${(network ? NETWORK_FLEET : fleet).map((s) => new URL(s.h3).host)}`,
           "--test-third-party-cookie-phaseout",
         ].join(" "),
       },

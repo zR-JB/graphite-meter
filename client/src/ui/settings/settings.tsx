@@ -18,14 +18,14 @@ import { CADENCE, NEXT_TEST, READINESS, READINESS_TIP, TIP } from "../../view/wo
 import { announce, announceChanges } from "../kit/announce";
 import { ConfirmDialog } from "../kit/dialog";
 import { Icon } from "../kit/icon";
+import { Segments } from "../kit/segments";
 import { Switch } from "../kit/switch";
 import { tip } from "../kit/tip";
 import { liveOf } from "../measure/live";
 import type { Shell } from "../shell/api";
-import { DurationGroup, LoadedLatency } from "./duration";
+import { DurationGroup, LoadedLatency, StageSwitch } from "./duration";
 import { parseCount } from "./model";
-import { ConnectionPicker } from "./picker";
-import { Segments } from "./segments";
+import { ConnectionPickers } from "./picker";
 import { ServerSelection } from "./servers";
 import { flip } from "../flip";
 import { Stepper } from "./stepper";
@@ -47,7 +47,11 @@ const GROUP_KEYS: Partial<Record<Group, readonly (keyof TestConfig)[]>> = {
 const REFUSED = "This change cannot apply to the running test.";
 /** The maximum keeps one prefix, so a typed number never changes meaning. */
 const MAXIMUM_TIER = 2;
-const CADENCES = Object.keys(CADENCE) as PingCadence[];
+const CADENCES = (Object.keys(CADENCE) as PingCadence[]).map((value) => ({
+  value,
+  label: CADENCE[value].short,
+  name: CADENCE[value].label,
+}));
 const CADENCE_ROWS = [
   ["pingCadence", "Idle probe interval", TIP.idleCadence],
   ["loadedPingCadence", "Loaded probe interval", TIP.loadedCadence],
@@ -107,11 +111,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
   // Unselected servers are discovered only while the sheet shows and nothing runs.
   effect(() => {
     const wanted =
-      shell.shown("settings") &&
-      !!servers.catalog() &&
-      !servers.loading() &&
-      !run.running() &&
-      !run.preparing();
+      shell.shown("settings") && !!servers.catalog() && !servers.loading() && !locked();
     untrack(() => servers.showMetadata(wanted));
   });
   // The groups wait for the catalog's first answer, so the server list's length moves nothing; a retry keeps them.
@@ -254,8 +254,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
           <Show when={answered}>
             {() => [
               <ServerSelection app={app} locked={locked} />,
-              <ConnectionPicker app={app} role="throughput" locked={locked} edits={edits} />,
-              <ConnectionPicker app={app} role="latency" locked={locked} edits={edits} />,
+              <ConnectionPickers app={app} locked={locked} edits={edits} />,
               edits.notice("connection"),
             ]}
           </Show>
@@ -272,41 +271,21 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
                 Measure before transfers, during them, or both to see added latency.
               </p>
               <div class="kv">
-                <Switch
-                  label="Idle latency stage"
-                  tip={() => (run.onlyStage("latency") ? TIP.lastStage : TIP.idleLatencyStage)}
-                  checked={() => config().stages.latency}
-                  disabled={() => !run.canToggle("latency")}
-                  onToggle={(on) =>
-                    on !== config.peek().stages.latency &&
-                    edits.edit("probes", () => run.toggleStage("latency"))
-                  }
-                />
+                <StageSwitch stage="latency" app={app} edits={edits} />
                 <LoadedLatency app={app} edits={edits} />
                 {CADENCE_ROWS.map(([key, label, explained]) => (
                   <div class="stacked">
                     <span ref={tip(() => explained)}>{label}</span>
                     <Segments
                       label={label}
-                      options={CADENCES.map((value) => ({
-                        value,
-                        label: CADENCE[value].short,
-                        name: CADENCE[value].label,
-                      }))}
+                      options={CADENCES}
                       value={() => config()[key]}
                       disabled={() =>
                         key === "pingCadence"
                           ? !config().stages.latency
                           : !config().loadedLatency || run.onlyStage("latency")
                       }
-                      choose={(value) =>
-                        configure(
-                          "probes",
-                          key === "pingCadence"
-                            ? { pingCadence: value }
-                            : { loadedPingCadence: value },
-                        )
-                      }
+                      choose={(value) => configure("probes", { [key]: value })}
                     />
                   </div>
                 ))}

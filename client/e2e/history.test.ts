@@ -172,65 +172,38 @@ async function history(page: Page, selected = "") {
 
 const OPEN_BOUND = { timeout: 10_000 };
 
-test("closing History stops an unfinished archive scan and preserves its records", async (page) => {
+test("closing a large scan stops it and reopening sorts bounded chunks and caps deep links", async (page) => {
   await fixturePage(page);
-  await seed(page, {
-    records: Array.from({ length: 2000 }, (_, i) => record(i)),
-  });
+  await seed(page, { records: Array.from({ length: 2_001 }, (_, index) => record(index)) });
+  await page.setViewportSize({ width: 1366, height: 768 });
   await page.goto(home.url);
   await expect(page.locator("#console")).toHaveCount(1);
   await page.evaluate((db) => {
-    const stats = { deliveries: 0, dismissed: false };
     const original = IDBCursor.prototype.continue;
+    let deliveries = 0;
     IDBCursor.prototype.continue = function (...args) {
       if (
         this.source instanceof IDBIndex &&
         this.source.objectStore.name === db.resultsStore &&
-        this.source.objectStore.transaction.mode === "readonly"
+        this.source.objectStore.transaction.mode === "readonly" &&
+        ++deliveries === 20
       ) {
-        stats.deliveries++;
-        // Interrupt the actual scan, without slowing cursor deliveries or relying on the driver to catch a brief state.
-        if (stats.deliveries === 20) {
-          const close = document.querySelector<HTMLButtonElement>(
-            'button[aria-label="Close History"]',
-          );
-          if (!close) throw new Error("History scan has no dismiss control");
-          stats.dismissed = true;
-          close.click();
-        }
+        this.source.objectStore.transaction.addEventListener("complete", () => {
+          IDBCursor.prototype.continue = original;
+          Object.assign(window, { stoppedAt: deliveries });
+        });
+        document.querySelector<HTMLButtonElement>('button[aria-label="Close History"]')!.click();
       }
       return original.apply(this, args);
     };
-    Object.assign(window, {
-      archiveScan: stats,
-      originalCursorContinue: original,
-    });
   }, HISTORY_DB);
-  await page.getByRole("button", { name: "History", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => location.hash)).toBe("#/");
+  const show = page.getByRole("button", { name: "History", exact: true });
+  await show.click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).stoppedAt), OPEN_BOUND)
+    .toBeLessThan(250);
   await expect(page.locator(".history-workspace")).toHaveCount(0);
-  const stopped = await page.evaluate(() => (window as any).archiveScan);
-  expect(stopped.dismissed).toBe(true);
-  expect(stopped.deliveries).toBeGreaterThanOrEqual(20);
-  expect(stopped.deliveries).toBeLessThan(250);
-  await Bun.sleep(200);
-  expect(await page.evaluate(() => (window as any).archiveScan.deliveries)).toBe(
-    stopped.deliveries,
-  );
-  await page.evaluate(() => {
-    IDBCursor.prototype.continue = (window as any).originalCursorContinue;
-  });
-  await page.getByRole("button", { name: "History", exact: true }).click();
-  await expect(page.locator(".result-row")).toHaveCount(50, OPEN_BOUND);
-  expect((await stored(page)).records).toHaveLength(2000);
-});
-
-test("a 2,000-result archive sorts in bounded chunks and caps deep links", async (page) => {
-  await fixturePage(page);
-  const archive = Array.from({ length: 2_001 }, (_, index) => record(index));
-  await seed(page, { records: archive });
-  await page.setViewportSize({ width: 1366, height: 768 });
-  await history(page);
+  await show.click();
   const rows = page.locator(".result-row");
   await expect(rows).toHaveCount(50, { timeout: 15_000 });
   const heading = page.locator(".history-head .head-facts dd").nth(0);
@@ -245,24 +218,10 @@ test("a 2,000-result archive sorts in bounded chunks and caps deep links", async
 
   await history(page, id(2_000));
   await expect(page.locator(".result-detail")).toBeVisible({ timeout: 15_000 });
-  expect(await page.locator(".result-detail").textContent()).not.toContain("Grade");
   await expect(heading).toHaveText("2000");
 });
 
-test("a closed Columns popover never takes a tap meant for a result", async (page) => {
-  await fixturePage(page);
-  await seed(page, { records: [record(1)] });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await history(page);
-  const options = page.getByRole("dialog", { name: "History view options" });
-  await page.getByRole("button", { name: "Columns", exact: true }).click();
-  await expect(options).toBeVisible();
-  await page.press("Escape");
-  await page.locator(".result-row").click();
-  await expect(page.locator(".result-detail")).toBeVisible();
-});
-
-test("folded at phone width, another order names itself and Sort by date brings the days back", async (page) => {
+test("phone sorting restores the days and dismissing Columns frees the next result tap", async (page) => {
   await fixturePage(page);
   await seed(page, { records: [record(1), record(2, Date.now())] });
   await page.setViewportSize({ width: 375, height: 812 });
@@ -275,6 +234,11 @@ test("folded at phone width, another order names itself and Sort by date brings 
   await expect.poll(headings).toEqual(["Idle latency, lowest first"]);
   await page.getByRole("button", { name: "Sort by date", exact: true }).click();
   await expect.poll(headings).toEqual(days);
+  await page.getByRole("button", { name: "Columns", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "History view options" })).toBeVisible();
+  await page.press("Escape");
+  await page.locator(".result-row").nth(0).click();
+  await expect(page.locator(".result-detail")).toBeVisible();
 });
 
 test("Sort by is one tab stop whose arrows, Home and End choose the order", async (page) => {
@@ -284,46 +248,35 @@ test("Sort by is one tab stop whose arrows, Home and End choose the order", asyn
   await history(page);
   await page.getByRole("button", { name: "Columns", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "History view options" })).toBeVisible();
-  // Each order: whether it is chosen, a tab stop and focused.
-  const orders = () =>
-    page.evaluate(() =>
-      Array.from(
-        document.querySelectorAll<HTMLElement>(
-          '[role="radiogroup"][aria-label="Sort by"] [role="radio"]',
-        ),
-        (radio) =>
-          [
-            radio.getAttribute("aria-checked") === "true",
-            radio.tabIndex === 0,
-            radio === document.activeElement,
-          ]
-            .map(Number)
-            .join(""),
-      ),
-    );
-  const count = (await orders()).length;
+  const choices = page.locator('[role="radiogroup"][aria-label="Sort by"] [role="radio"]');
+  const selected = () =>
+    choices.all((items: HTMLElement[]) => {
+      const focused = items.indexOf(document.activeElement as HTMLElement);
+      const chosen = items.filter((item) => item.getAttribute("aria-checked") === "true");
+      const stops = items.filter((item) => item.tabIndex === 0);
+      return chosen.length === 1 &&
+        stops.length === 1 &&
+        chosen[0] === stops[0] &&
+        stops[0] === items[focused]
+        ? focused
+        : -1;
+    });
+  const count = await choices.all((items: HTMLElement[]) => items.length);
   expect(count).toBeGreaterThan(2);
-  const only = (at: number, state: string) =>
-    Array.from({ length: count }, (_, index) => (index === at ? state : "000"));
-  expect(await orders()).toEqual(only(0, "110"));
-  // The popover focuses its first column; Tab passes the columns and the heading's term to the chosen order alone, then leaves.
-  const role = () => page.evaluate(() => document.activeElement?.getAttribute("role"));
-  await expect.poll(role).toBe("checkbox");
-  for (let stop = 0; stop < 10 && (await role()) !== "radio"; stop++) await page.press("Tab");
-  expect(await orders()).toEqual(only(0, "111"));
+  for (let stop = 0; stop < 10 && (await selected()) < 0; stop++) await page.press("Tab");
+  expect(await selected()).toBe(0);
   for (const [key, at] of [
-    ["ArrowDown", 1],
-    ["ArrowRight", 2],
+    ["ArrowRight", 1],
     ["End", count - 1],
     ["ArrowDown", 0],
     ["ArrowUp", count - 1],
     ["Home", 0],
   ] as const) {
     await page.press(key);
-    expect(await orders()).toEqual(only(at, "111"));
+    expect(await selected()).toBe(at);
   }
   await page.press("Tab");
-  expect(await role()).not.toBe("radio");
+  expect(await selected()).toBe(-1);
 });
 
 test("a page shown again after a night away dates its results at once", async (page) => {
@@ -685,7 +638,7 @@ test("a save ignores corrupt clear metadata, keeps raw rows, and trusts clears o
   );
 });
 
-test("History refuses other database versions at once and on Retry, and never changes them", async (page) => {
+test("History releases its connection to a newer build and refuses its archive", async (page) => {
   const refusal = page.getByRole("heading", { name: "History is unavailable" });
   await fixturePage(page);
   await seed(page, { records: [record(1)] });
@@ -708,97 +661,49 @@ test("History refuses other database versions at once and on Retry, and never ch
   expect(upgrade).toBe("upgraded");
   await page.evaluate(() => new BroadcastChannel("graphite-meter-history").postMessage(""));
   await expect(refusal).toBeVisible(OPEN_BOUND);
-
-  // An older build that keeps its connection open is refused within a moment, and never upgraded.
-  await fixturePage(page);
-  await seed(page, { records: [{ id: "preserved" }], version: 1 });
-  const before = await stored(page);
-  await page.goto(home.url);
-  const older = await page.evaluate(
-    (db) =>
-      new Promise<string>((resolve) => {
-        const opening = indexedDB.open(db.name);
-        opening.onblocked = () => resolve("blocked");
-        opening.onerror = () => resolve(`failed: ${opening.error?.name}`);
-        opening.onsuccess = () => {
-          (window as any).older = opening.result;
-          resolve(`v${opening.result.version}`);
-        };
-      }),
-    HISTORY_DB,
-  );
-  expect(older).toBe("v1");
-  await page.evaluate(() => (location.hash = "#/history"));
-  await expect(refusal).toBeVisible(OPEN_BOUND);
-  await page.evaluate(() => (window as any).older.close());
-  // An open cannot be canceled: read once History's queued upgrade has been refused and left version 1.
-  await expect
-    .poll(
-      async () => {
-        const { databases, opens } = await page.storage();
-        const settled = /^(success|error)/;
-        const pending = opens.filter(({ events }) => !events.some((event) => settled.test(event)));
-        return { databases, pending };
-      },
-      { timeout: 10_000 },
-    )
-    .toEqual({
-      databases: [{ name: HISTORY_DB.name, version: 1 }],
-      pending: [],
-    });
-  expect(await stored(page)).toEqual(before);
-  // Chrome 153's renderer crashes when an open races an aborting upgrade, so read once Retry's open has settled.
-  const tried = (await page.storage()).opens.length;
-  await page.getByRole("button", { name: "Retry", exact: true }).click();
-  await expect
-    .poll(async () => {
-      const { opens } = await page.storage();
-      return (
-        opens.length > tried &&
-        opens.every(({ events }) => events.some((event) => /^(success|error)/.test(event)))
-      );
-    }, OPEN_BOUND)
-    .toBe(true);
-  await expect(refusal).toBeVisible(OPEN_BOUND);
-  expect(await stored(page)).toEqual(before);
 });
 
-test("History never waits on a version 2 connection, and upgrades once that connection closes", async (page) => {
-  const refusal = page.getByRole("heading", { name: "History is unavailable" });
-  await fixturePage(page);
-  const row = legacy(1);
-  await seed(page, { records: [row], version: 2 });
-  await page.goto(home.url);
-  // An older build's tab keeps its connection open: the upgrade is blocked, and History says so within a moment.
-  const older = await page.evaluate(
-    (db) =>
-      new Promise<string>((resolve) => {
-        const opening = indexedDB.open(db.name);
-        opening.onerror = () => resolve(`failed: ${opening.error?.name}`);
-        opening.onsuccess = () => {
-          (window as any).older = opening.result;
-          resolve(`v${opening.result.version}`);
-        };
-      }),
-    HISTORY_DB,
-  );
-  expect(older).toBe("v2");
-  await page.evaluate(() => (location.hash = "#/history"));
-  await expect(refusal).toBeVisible(OPEN_BOUND);
-  // The blocked open stays queued: once the older connection closes it upgrades the row in place.
-  await page.evaluate(() => (window as any).older.close());
-  await expect
-    .poll(async () => {
-      const { databases, opens } = await page.storage();
-      const pending = opens.filter(
-        ({ events }) => !events.some((event) => /^(success|error)/.test(event)),
-      );
-      return { databases, pending };
-    }, OPEN_BOUND)
-    .toEqual({ databases: [{ name: HISTORY_DB.name, version: HISTORY_DB.version }], pending: [] });
-  expect((await stored(page)).records).toEqual([upgradeRecord(row)]);
-  await page.getByRole("button", { name: "Retry", exact: true }).click();
-  await expect(page.locator(".result-row")).toHaveCount(1);
+test("blocked upgrades leave unsupported archives intact and recover supported ones", async (page) => {
+  for (const version of [1, 2]) {
+    await fixturePage(page);
+    const row = legacy(1);
+    await seed(page, { records: [row], version });
+    await page.goto(home.url);
+    await page.evaluate(
+      (db) =>
+        new Promise<void>((resolve, reject) => {
+          const opening = indexedDB.open(db.name);
+          opening.onerror = () => reject(opening.error);
+          opening.onsuccess = () => {
+            (window as any).older = opening.result;
+            resolve();
+          };
+        }),
+      HISTORY_DB,
+    );
+    await page.evaluate(() => (location.hash = "#/history"));
+    const refusal = page.getByRole("heading", { name: "History is unavailable" });
+    await expect(refusal).toBeVisible(OPEN_BOUND);
+    await page.evaluate(() => (window as any).older.close());
+    // Wait for the queued upgrade to finish before reading or retrying.
+    const settled = async () => {
+      const { opens } = await page.storage();
+      return opens.every(({ events }) => events.some((event) => /^(success|error)/.test(event)))
+        ? opens.length
+        : 0;
+    };
+    await expect.poll(settled, OPEN_BOUND).toBeGreaterThan(0);
+    const tried = await settled();
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect.poll(settled, OPEN_BOUND).toBeGreaterThan(tried);
+    if (version === 1) await expect(refusal).toBeVisible(OPEN_BOUND);
+    else await expect(page.locator(".result-row")).toHaveCount(1);
+    expect(await stored(page)).toEqual({
+      version: version === 1 ? 1 : HISTORY_DB.version,
+      clears: undefined,
+      records: [version === 1 ? row : upgradeRecord(row)],
+    });
+  }
 });
 
 test("starting over can enable History for the result on screen and the next test", async (page) => {

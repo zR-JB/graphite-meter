@@ -614,7 +614,8 @@ const poll = (fn: () => unknown, options: { timeout?: number } = {}) =>
   });
 
 export const expect: any = Object.assign(
-  (actual: unknown) => (actual instanceof Locator ? locatorExpect(actual) : bunExpect(actual)),
+  (actual: unknown, message?: string) =>
+    actual instanceof Locator ? locatorExpect(actual) : bunExpect(actual, message),
   { poll },
 );
 

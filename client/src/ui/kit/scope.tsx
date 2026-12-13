@@ -1,9 +1,17 @@
 // Chooses one server among several, as the lens over results, the server Details inspects or the History detail's.
+import type { Servers } from "../../engine/net/servers";
 import { For } from "../../lib/dom";
 import { effect } from "../../lib/signal";
 import { serverLabel } from "../../view/words";
 import { Icon } from "./icon";
 import { tip } from "./tip";
+
+export function selectedServers(servers: Servers, ids = servers.selected()) {
+  const views = servers.views();
+  return (servers.catalog()?.servers ?? [])
+    .filter((entry) => ids.includes(entry.id))
+    .map((entry) => views.get(entry.id)?.server ?? entry);
+}
 
 interface ScopeServer {
   id: string;
@@ -32,7 +40,7 @@ export function ServerScope(props: {
       class={props.quiet ? "server-scope quiet" : "server-scope"}
       aria-label={props.label}
       ref={props.issues && tip(props.issues)}
-      disabled={() => props.disabled?.() ?? false}
+      disabled={props.disabled}
       onchange={(event) => props.onChange(event.currentTarget.value)}
     >
       {"HTMLSelectedContentElement" in window && (

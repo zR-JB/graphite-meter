@@ -7,9 +7,6 @@
     scrollbar-gutter: stable;
   }
   .settings {
-    display: grid;
-    align-content: start;
-    gap: var(--space-5);
     container: settings / inline-size;
     & .group-head > .aside {
       color: var(--text-soft);

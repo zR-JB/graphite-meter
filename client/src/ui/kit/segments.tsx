@@ -1,7 +1,7 @@
 // Chooses one among a few equal segments. The pressed one carries the thumb.
-import { tip } from "../kit/tip";
+import { tip } from "./tip";
 
-export interface Segment<T extends string> {
+interface Segment<T> {
   value: T;
   label: string;
   /** Replaces the accessible name when the word alone is too short. */
@@ -10,7 +10,7 @@ export interface Segment<T extends string> {
   expanded?: () => boolean;
 }
 
-export function Segments<T extends string>(props: {
+export function Segments<T extends string | boolean>(props: {
   label: string;
   options: readonly Segment<T>[];
   value: () => T;
@@ -25,7 +25,7 @@ export function Segments<T extends string>(props: {
           aria-pressed={() => String(props.value() === option.value)}
           aria-label={option.name}
           aria-expanded={option.expanded && (() => String(option.expanded!()))}
-          disabled={() => props.disabled?.() ?? false}
+          disabled={props.disabled}
           ref={option.tip && tip(option.tip)}
           onclick={() => props.choose(option.value)}
         >

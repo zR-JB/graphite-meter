@@ -70,22 +70,22 @@ export function savePlots(
   return plots;
 }
 
-type Point = [number, number, number, number, number, number];
-
-function unpack(buffer?: ArrayBuffer): Point[] {
+function unpack(
+  buffer: ArrayBuffer | undefined,
+  point: (a: number, b: number, c: number, d: number, e: number, f: number) => void,
+) {
   const stride = WIDTH * Float32Array.BYTES_PER_ELEMENT;
   if (
     !(buffer instanceof ArrayBuffer) ||
+    !buffer.byteLength ||
     buffer.byteLength % stride ||
     buffer.byteLength > POINTS * stride
   )
-    return [];
+    return;
   const data = new Float32Array(buffer);
-  if (!data.every((value) => value >= 0 && value <= Number.MAX_SAFE_INTEGER)) return [];
-  return Array.from(
-    { length: data.length / WIDTH },
-    (_, i) => Array.from(data.subarray(i * WIDTH, (i + 1) * WIDTH)) as Point,
-  );
+  if (!data.every((value) => value >= 0 && value <= Number.MAX_SAFE_INTEGER)) return;
+  for (let i = 0; i < data.length; i += WIDTH)
+    point(data[i]!, data[i + 1]!, data[i + 2]!, data[i + 3]!, data[i + 4]!, data[i + 5]!);
 }
 
 export function readPlots(saved?: SavedPlots): Plots {
@@ -102,7 +102,7 @@ export function readPlots(saved?: SavedPlots): Plots {
     const samples: PlotRate[] = [];
     if (stage !== "latency") {
       for (const dir of directions(stage)) {
-        for (const [t, t0, t1, bytesPerSec, ticks, continuityId] of unpack(plot[dir])) {
+        unpack(plot[dir], (t, t0, t1, bytesPerSec, ticks, continuityId) => {
           if (
             t0 <= t &&
             t <= t1 &&
@@ -112,15 +112,13 @@ export function readPlots(saved?: SavedPlots): Plots {
             Number.isInteger(continuityId)
           )
             samples.push({ stage, dir, t, t0, t1, bytesPerSec, ticks, continuityId });
-        }
+        });
       }
       if (!samples.length) continue;
       samples.sort((a, b) => a.t - b.t);
     }
     const buckets: PlotBucket[] = [];
-    for (const [startT, endT, minRttMs, medianRttMs, maxRttMs, continuityId] of unpack(
-      plot.replies,
-    )) {
+    unpack(plot.replies, (startT, endT, minRttMs, medianRttMs, maxRttMs, continuityId) => {
       if (
         startT <= endT &&
         minRttMs <= medianRttMs &&
@@ -128,7 +126,7 @@ export function readPlots(saved?: SavedPlots): Plots {
         Number.isInteger(continuityId)
       )
         buckets.push({ phase: stage, startT, endT, minRttMs, medianRttMs, maxRttMs, continuityId });
-    }
+    });
     if (stage !== "latency" || buckets.length) plots[stage] = { span: plot.span, samples, buckets };
   }
   return plots;

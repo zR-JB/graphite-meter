@@ -14,6 +14,6 @@ network:
   - '**'
   - '!**/*.md'
   - '!docs/**'
-  - '!client/src/ui/**'
+  - '!client/src/ui/{details,history}/**'
   - '!client/src/styles/**'
   - '!client/src/view/**'

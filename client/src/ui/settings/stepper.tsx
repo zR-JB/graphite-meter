@@ -73,11 +73,9 @@ export function Stepper(props: {
       class="btn btn-icon btn-quiet"
       tabindex="-1"
       aria-label={() => `${props.label()}, ${direction > 0 ? "increase" : "decrease"}`}
-      aria-disabled={() =>
-        String(direction > 0 ? props.value() >= props.max() : props.value() <= props.min)
-      }
+      aria-disabled={() => String(atLimit(direction))}
       onpointerdown={(event) => {
-        if (event.button !== 0) return;
+        if (!event.isPrimary || event.button !== 0) return;
         event.currentTarget.setPointerCapture(event.pointerId);
         release();
         tap = event.pointerType === "touch";
@@ -89,12 +87,13 @@ export function Stepper(props: {
         };
         hold = window.setTimeout(repeat, HOLD_MS);
       }}
-      onpointerup={() => {
+      onpointerup={(event) => {
+        if (!event.isPrimary) return;
         if (tap) nudge(direction);
         release();
       }}
-      onpointercancel={release}
-      onlostpointercapture={release}
+      onpointercancel={(event) => event.isPrimary && release()}
+      onlostpointercapture={(event) => event.isPrimary && release()}
       oncontextmenu={(event) => event.preventDefault()}
       // A keyboard's or assistive activation arrives as a click without a pointer. A pointer's press already stepped.
       onclick={(event) => {
@@ -125,13 +124,7 @@ export function Stepper(props: {
           aria-valuenow={() => props.value() / unit}
           aria-valuetext={text}
           aria-invalid={() => String(props.value() > props.max())}
-          onchange={(event) => {
-            const input = event.currentTarget;
-            const current = props.value();
-            const { min, format, parse } = props;
-            const next = typedValue(input.value, current, { min, max: props.max(), format, parse });
-            input.value = props.format(next === current || props.onChange(next) ? next : current);
-          }}
+          onchange={() => apply(origin())}
           onkeydown={(event) => {
             const input = event.currentTarget;
             // Escape drops typed text first and keeps the sheet open. The next one closes it.

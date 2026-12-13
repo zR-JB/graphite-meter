@@ -85,7 +85,7 @@ export function StageTrack(props: {
         popover={() => (folded() ? "auto" : undefined)}
         aria-label={title}
       >
-        <Show when={next}>{() => <h3>{title}</h3>}</Show>
+        <Show when={() => next() || (props.wide() && !live.ready())}>{() => <h3>{title}</h3>}</Show>
         <div class="chips">
           <For each={stages} by={(stage) => stage}>
             {(stage) => <Chip app={app} live={live} away={props.away} stage={stage()} />}

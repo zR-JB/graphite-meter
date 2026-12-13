@@ -190,7 +190,7 @@ export const reachMs = (fraction: number, from: number, sweepMs: number) =>
   fraction <= from ? 0 : (1 - Math.cbrt(1 - (fraction - from) / (1 - from))) * sweepMs;
 
 export const RISE_MS = 520;
-export const DRAIN_MS = 300;
+const DRAIN_MS = 300;
 /** A scale change glides the needle and the result arcs alike. */
 export const RESCALE_MS = 360;
 /** Frames further apart than this leave the needle at rest between them. */
@@ -319,12 +319,10 @@ export function endingHint(table: Grid): string {
       .join("; ");
   }
   // Each server says its causes once; servers that say the same share a line: "Frankfurt and Oslo: connection lost in Download".
-  const said = Map.groupBy(
-    rows.filter((row) => row.causes.length),
-    ({ causes }) =>
-      [...Map.groupBy(causes, (cause) => cause.reason).values()]
-        .map((group) => causeAt(...group))
-        .join(", "),
+  const said = Map.groupBy(troubled, ({ causes }) =>
+    [...Map.groupBy(causes, (cause) => cause.reason).values()]
+      .map((group) => causeAt(...group))
+      .join(", "),
   );
   const lines = [...said].map(
     ([what, named]) => `${listed(named.map((row) => row.server.name))}: ${what}`,

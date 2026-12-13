@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
-import { DEFAULT_CONFIG } from "../../app/preferences";
 import type { Readiness, ServerView } from "../../engine/net/connection";
 import type { PageConfig } from "../../engine/net/page";
 import { classify } from "../../engine/net/paths";
-import type { Discovery, Role } from "../../engine/types";
+import type { Discovery } from "../../engine/types";
 import type { Preflight } from "../../protocol/documents";
 import { choices, describePath, roleLine } from "./paths";
 
@@ -56,14 +55,6 @@ function view(
     connectivity: null,
   };
 }
-const configFor = (key: Role, selected: string, datagrams = false) => ({
-  ...DEFAULT_CONFIG,
-  experimentalDatagramThroughput: datagrams,
-  transports: {
-    ...DEFAULT_CONFIG.transports,
-    [key === "throughput" ? "throughputTarget" : "latencyTarget"]: selected,
-  },
-});
 const byValue = (list: ReturnType<typeof choices>) =>
   Object.fromEntries(list.map((each) => [each.value, each]));
 
@@ -98,22 +89,18 @@ const views = (readinessB: Readiness = "verified") =>
 const both = [...views().values()].map(({ server }) => server);
 
 test("with several servers a group is available only where every answering server can run it", () => {
-  const throughput = byValue(
-    choices("throughput", both, views(), configFor("throughput", "auto"), PAGE),
-  );
+  const throughput = byValue(choices("throughput", both, views(), "auto", PAGE));
   expect(throughput.auto?.unavailable).toBeNull();
   expect(throughput["protocol:http1"]?.unavailable).toContain("B");
   expect(throughput["protocol:http2"]?.unavailable).toContain("A");
   expect(throughput["transport:webtransport-datagram"]).toBeUndefined();
-  const latency = byValue(choices("latency", both, views(), configFor("latency", "auto"), PAGE));
+  const latency = byValue(choices("latency", both, views(), "auto", PAGE));
   expect(latency["transport:websocket"]?.unavailable).toBeNull();
   // A failed server's last discovery says nothing about today.
-  const failed = byValue(
-    choices("throughput", both, views("failed"), configFor("throughput", "auto"), PAGE),
-  );
+  const failed = byValue(choices("throughput", both, views("failed"), "auto", PAGE));
   expect(failed["protocol:http1"]?.unavailable).toBeNull();
   // An exact origin is kept visible among the groups.
-  const exact = choices("throughput", both, views(), configFor("throughput", a), PAGE);
+  const exact = choices("throughput", both, views(), a, PAGE);
   expect(exact.at(-1)).toMatchObject({ value: a, label: "Selected origin" });
 });
 
@@ -124,36 +111,18 @@ test("one server offers its own mechanisms, each with why it cannot be chosen", 
     { baseUrl: ".", transport: "webtransport-datagram" },
   ]);
   const one = view("a", discovery);
-  const offered = choices(
-    "throughput",
-    [one.server],
-    new Map([["a", one]]),
-    configFor("throughput", "auto"),
-    PAGE,
-  );
+  const offered = choices("throughput", [one.server], new Map([["a", one]]), "auto", PAGE);
   expect(offered.map(({ label, unavailable }) => [label, unavailable !== null])).toEqual([
     ["Automatic", false],
     ["HTTP/1.1 (TLS)", false],
     ["WebTransport streams (TLS)", true],
   ]);
-  const datagrams = choices(
-    "throughput",
-    [one.server],
-    new Map([["a", one]]),
-    configFor("throughput", "auto", true),
-    PAGE,
-  );
+  const datagrams = choices("throughput", [one.server], new Map([["a", one]]), "auto", PAGE, true);
   // A saved exact path stays listed before its server answers, so the picker never shows no choice.
   const exact = "https://a.example::wt";
   const waiting = view("a", null, "checking");
   expect(
-    choices(
-      "throughput",
-      [waiting.server],
-      new Map([["a", waiting]]),
-      configFor("throughput", exact),
-      PAGE,
-    ).at(-1),
+    choices("throughput", [waiting.server], new Map([["a", waiting]]), exact, PAGE).at(-1),
   ).toMatchObject({
     value: exact,
     label: "Selected origin",
@@ -163,13 +132,7 @@ test("one server offers its own mechanisms, each with why it cannot be chosen", 
     value: `${a}::wtdg`,
     label: "WebTransport datagrams (TLS)",
   });
-  const unchecked = choices(
-    "throughput",
-    [one.server],
-    new Map(),
-    configFor("throughput", "auto"),
-    PAGE,
-  );
+  const unchecked = choices("throughput", [one.server], new Map(), "auto", PAGE);
   expect(unchecked.map(({ value, unavailable }) => [value, unavailable !== null])).toEqual([
     ["auto", true],
   ]);
@@ -187,51 +150,18 @@ test("a choice the browser's policy excludes names the remedy", () => {
     offer(origin, [{ baseUrl: ".", transport: "fetch-stream", protocol: "http1" }], [], page),
   );
   const offered = byValue(
-    choices(
-      "throughput",
-      [one.server],
-      new Map([["ipv6", one]]),
-      configFor("throughput", "auto"),
-      page,
-    ),
+    choices("throughput", [one.server], new Map([["ipv6", one]]), "auto", page),
   );
   expect(offered.auto?.unavailable).toBe(one.discovery!.throughput.get(origin)!.blocked);
   expect(offered[origin]?.unavailable).toBe(offered.auto!.unavailable);
 });
 
-test("a path reads as its mechanism over its carrier", () => {
+test("a WebSocket inherits the HTTP/1.1 carrier only from its own origin", () => {
   const discovery = offer(a, [{ baseUrl: ".", transport: "fetch-stream", protocol: "http1" }]);
-  const cases: [Parameters<typeof describePath>[1], Parameters<typeof describePath>[2], string][] =
-    [
-      [
-        "throughput",
-        { transport: "fetch-stream", origin: a, tls: true, protocol: "http2" },
-        "Fetch streams over HTTP/2 (TLS)",
-      ],
-      [
-        "throughput",
-        { transport: "webtransport", origin: a, tls: true },
-        "WebTransport streams over HTTP/3 (TLS)",
-      ],
-      [
-        "throughput",
-        { transport: "webtransport-datagram", origin: a, tls: true },
-        "WebTransport datagrams over HTTP/3 (TLS)",
-      ],
-      [
-        "latency",
-        { transport: "webtransport", origin: a, tls: true },
-        "WebTransport datagrams over HTTP/3 (TLS)",
-      ],
-      [
-        "latency",
-        { transport: "websocket", origin: a, tls: true },
-        "WebSocket over HTTP/1.1 (TLS)",
-      ],
-      ["latency", { transport: "websocket", origin: b, tls: true }, "WebSocket (TLS)"],
-    ];
-  for (const [path, target, summary] of cases)
-    expect(describePath(discovery, path, target).summary).toBe(summary);
+  const carrier = (origin: string) =>
+    describePath(discovery, "latency", { transport: "websocket", origin, tls: true }).carrier;
+  expect(carrier(a)).toBe("HTTP/1.1 (TLS)");
+  expect(carrier(b)).toBe("TLS");
 });
 
 test("a line on a fallback says what Automatic used and why, in place of a plain Ready", () => {

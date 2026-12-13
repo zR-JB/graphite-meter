@@ -13,6 +13,7 @@
   }
   .instrument {
     --key-gap: 10px;
+    --key-height: 52px;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "dial" "station" "record" "latency";
@@ -77,10 +78,6 @@
       width: min(100%, calc(var(--stages) * (176px + var(--key-gap)) - var(--key-gap)));
       place-self: center;
       gap: var(--key-gap);
-    }
-    & .chips {
-      grid-auto-flow: column;
-      grid-auto-columns: minmax(0, 1fr);
     }
     & .instrument.ready {
       max-width: 1080px;
@@ -377,7 +374,7 @@
     color: var(--tone);
     background: radial-gradient(ellipse 46% 44%, var(--tone-wash), transparent);
     &:has(canvas:not([hidden])) {
-      --light: color-mix(in srgb, currentColor 19%, transparent);
+      --light: color-mix(in srgb, currentColor 13%, transparent);
       background:
         radial-gradient(
           ellipse var(--wing) 28% at calc(var(--wing) / 2) 56%,
@@ -396,9 +393,11 @@
       width: var(--wing);
       height: 44%;
       overflow: clip;
-      mask-image: linear-gradient(90deg, transparent, black 24% 76%, transparent);
+      --fade: transparent, black 16% 58%, transparent;
+      mask-image: linear-gradient(to left, var(--fade));
       pointer-events: auto;
       &:first-child {
+        mask-image: linear-gradient(to right, var(--fade));
         inset-inline: 0 auto;
       }
       &:has([hidden]) {
@@ -1245,13 +1244,12 @@
   .chips {
     display: grid;
     gap: var(--key-gap);
-  }
-  :is(.compact, .tablet) .chips {
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
   }
   .chip,
   .run-button {
+    height: var(--key-height);
     --hit-pad: 0px;
     isolation: isolate;
     overflow: hidden;
@@ -1263,7 +1261,6 @@
     container-type: inline-size;
     align-items: center;
     min-width: 0;
-    height: 52px;
     padding-inline: var(--space-2);
     text-align: start;
     &:not(.chip--off) {
@@ -1497,7 +1494,6 @@
     background-color: light-dark(var(--control-surface), oklch(from var(--action) 0.34 0.048 h));
     gap: var(--space-3);
     width: min(100%, 288px);
-    height: 52px;
     padding-inline: var(--space-4);
     font: var(--role-panel-title);
     &.running {
@@ -1514,7 +1510,6 @@
     z-index: 1;
     place-self: start center;
     width: clamp(132px, 1.12 * var(--radius, 140px), 184px);
-    height: 48px;
     margin-top: var(--dock, 0px);
     padding-inline: var(--space-3);
   }

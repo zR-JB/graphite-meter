@@ -71,48 +71,47 @@ class Stage implements StageResources {
   #probesReady = false;
   #probesMeasuring = false;
   readonly #stalls: Record<Direction, boolean> = { down: false, up: false };
-  #unprepared: ((error: Error) => void) | null = null;
-  #changed = Promise.withResolvers<void>();
+  #preparing: AbortController | null = null;
+  #changed: PromiseWithResolvers<void> | null = null;
   #signInCheck: { at: number; ended: Promise<boolean> } | null = null;
   /** Lanes and feeds that reopened once already; a second ending other than a server bound fails the stage. */
   readonly #reopened = new Set<string>();
   /** The run's clock runs for this stage, so its planned end is exact. */
   #planned = false;
-  #uploadId: Promise<string | null>;
 
   constructor(setup: StageSetup) {
     this.#setup = setup;
-    this.#uploadId = setup.uploadId;
   }
 
   async prepare(signal: AbortSignal): Promise<void> {
-    const budget = AbortSignal.any([signal, this.#released.signal, AbortSignal.timeout(READY_MS)]);
-    const failed = new Promise<never>((_, reject) => (this.#unprepared = reject));
+    this.#preparing = new AbortController();
+    const budget = AbortSignal.any([
+      signal,
+      this.#released.signal,
+      this.#preparing.signal,
+      AbortSignal.timeout(READY_MS),
+    ]);
     const { stage, transfer } = this.#setup.activity;
     try {
+      budget.throwIfAborted();
       this.#openProbes();
       if (transfer.includes("down")) this.#down = this.#carrier("down");
-      await Promise.race([
-        failed,
-        Promise.all([
-          this.#down && this.#until(() => this.#down!.ready, budget),
-          transfer.includes("up") &&
-            this.#prepareUpload(budget).then(async (receiver) => {
-              await receiver.accepted(budget);
-              this.#up?.promote();
-            }),
-        ]),
-      ]);
       // Loaded latency never holds throughput back. Its channel reports its own stall.
-      if (stage === "latency" && this.#probes)
-        await Promise.race([
-          failed,
-          this.#until(() => this.#probesReady || this.#latencyEnded, budget),
+      if (stage === "latency") {
+        if (this.#probes) await this.#until(() => this.#probesReady || this.#latencyEnded, budget);
+      } else {
+        await Promise.all([
+          this.#down && this.#until(() => this.#down!.ready, budget),
+          transfer.includes("up") && this.#prepareUpload(budget, "initial"),
         ]);
+      }
+      budget.throwIfAborted();
     } catch (error) {
+      this.#preparing.abort(error);
       throw this.#unready(error, signal);
     } finally {
-      this.#unprepared = null;
+      this.#preparing = null;
+      this.#changed = null;
     }
   }
 
@@ -143,10 +142,12 @@ class Stage implements StageResources {
 
   async checkpoint(signal: AbortSignal, final = false): Promise<Checkpoint | null> {
     signal.throwIfAborted();
-    if (!this.#receiver) return null;
+    const receiver = this.#receiver;
+    if (!receiver) return null;
     // Free the yieldable 6th HTTP/1.1 upload lane before the final boundary checkpoint so it never queues behind POSTs.
     if (final && this.#yieldable("up")) await this.#up?.parkLast();
-    return this.#receiver.checkpoint(signal, final);
+    if (receiver !== this.#receiver) return null;
+    return receiver.checkpoint(signal, final);
   }
 
   async countAt(at: number): Promise<number | null> {
@@ -169,6 +170,7 @@ class Stage implements StageResources {
     try {
       await this.#prepareUpload(
         AbortSignal.any([signal, this.#released.signal, AbortSignal.timeout(READY_MS)]),
+        "replacement",
       );
     } catch (error) {
       if (signal.aborted || this.#released.signal.aborted) return;
@@ -211,12 +213,10 @@ class Stage implements StageResources {
   }
 
   async #until(test: () => boolean, signal: AbortSignal): Promise<void> {
-    while (!test()) await abortable(this.#changed.promise, signal);
-  }
-
-  #notify(): void {
-    this.#changed.resolve();
-    this.#changed = Promise.withResolvers();
+    while (!test()) {
+      this.#changed = Promise.withResolvers();
+      await abortable(this.#changed.promise, signal);
+    }
   }
 
   #openProbes(): void {
@@ -234,14 +234,17 @@ class Stage implements StageResources {
     const own: ProbeChannelEvents = {
       ready: () => {
         this.#probesReady = true;
-        this.#notify();
+        this.#changed?.resolve();
       },
       outcomes: (outcomes) => events.probes(outcomes),
       unmeasured: (rtts) => events.warmupReplies(rtts),
       interrupted: (count, reason) => events.probesInterrupted(count, reason),
       stalled: (detail, stopped) => {
         this.#probesReady = false;
-        if (this.#yieldable("down")) void this.#down?.parkLast();
+        if (this.#yieldable("down")) {
+          void this.#down?.parkLast();
+          this.#changed?.resolve();
+        }
         if (this.#yieldable("up")) void this.#up?.parkLast();
         if (stopped) return this.#fail("server-stopped", `Latency bus failed: ${detail}`);
         events.latencyStalled(detail);
@@ -252,10 +255,7 @@ class Stage implements StageResources {
     };
     const { target } = server.latency;
     const idle = activity.stage === "latency";
-    const http1Transfer =
-      server.throughput.target.transport === "fetch-stream" &&
-      server.throughput.fetch.protocol !== "http2" &&
-      server.throughput.fetch.protocol !== "http3";
+    const http1Transfer = server.throughput.target.transport === "fetch-stream" && !this.#timed;
     const httpProbe = idle || (isGecko() && target.transport === "websocket" && http1Transfer);
     // A handshake behind a stage's own transfers can take seconds, so a stage adopts the server's bus already open.
     const adopted = bus.adopt(target, own);
@@ -283,14 +283,12 @@ class Stage implements StageResources {
   }
 
   /** Mints an upload id and opens its receiver; HTTP lanes write only once the feed is open, so it reports from the first byte. */
-  async #prepareUpload(signal: AbortSignal): Promise<Receiver> {
+  async #prepareUpload(signal: AbortSignal, kind: "initial" | "replacement"): Promise<void> {
     const { auth, discovery, server, throughput } = this.#setup.server;
     // The run's id serves the stage's first upload; a replacement is minted.
-    const minted = this.#uploadId;
-    this.#uploadId = Promise.resolve(null);
-    const id =
-      (await abortable(minted, signal)) ??
-      (await mintUpload(this.#setup.server, signal, () => this.#signedOut()));
+    const minted = kind === "initial" ? await abortable(this.#setup.uploadId, signal) : null;
+    const id = minted ?? (await mintUpload(this.#setup.server, signal, () => this.#signedOut()));
+    signal.throwIfAborted();
     if (this.#throughputEnded) throw new Error("throughput already ended");
     const carried = throughput.target.transport !== "fetch-stream";
     const route = carried ? "session" : feedSocket(discovery) ? "websocket" : "http";
@@ -301,17 +299,16 @@ class Stage implements StageResources {
     if (carried) this.#up = this.#carrier("up", receiver);
     await receiver.opened(signal);
     if (!carried) this.#up = this.#carrier("up", receiver);
-    return receiver;
+    if (kind === "initial") await receiver.accepted(signal);
+    if (receiver === this.#receiver) this.#up?.promote();
   }
 
   /** Whether `direction` uses all BROWSER_POOL HTTP/1.1 connections on this origin and must yield its 6th lane to control. */
   #yieldable(direction: Direction): boolean {
     const { server, streams } = this.#setup;
-    const { target, fetch } = server.throughput;
     return (
-      target.transport === "fetch-stream" &&
-      fetch.protocol !== "http2" &&
-      fetch.protocol !== "http3" &&
+      server.throughput.target.transport === "fetch-stream" &&
+      !this.#timed &&
       streams[direction] >= BROWSER_POOL
     );
   }
@@ -330,7 +327,6 @@ class Stage implements StageResources {
         pool: server.link.workers,
         worker: WORKERS.lane,
         lanes: count,
-        gating: direction === "down" ? count : 0,
         session: false,
         deferredLast: direction === "up" && this.#yieldable("up"),
         open: (lane, epoch) =>
@@ -373,7 +369,6 @@ class Stage implements StageResources {
         pool: server.link.workers,
         worker: WORKERS.session,
         lanes: 1,
-        gating: direction === "down" ? 1 : 0,
         session: true,
         open: (_, epoch) =>
           this.#signedIn((): SessionCommand => {
@@ -419,7 +414,7 @@ class Stage implements StageResources {
       record: (record) => this.#receiver?.record(record),
       // Only a lane that reopened proves a download moves again: bytes read before its own break arrive after others'.
       delivered: () => {
-        this.#notify();
+        this.#changed?.resolve();
         if (direction === "down") this.#progress("down");
       },
       ended: (lane, ending, broken, delayMs, signal) =>
@@ -525,10 +520,10 @@ class Stage implements StageResources {
       this.#throughputEnded = true;
       this.#releaseThroughput();
     } else this.#latencyEnded = true;
-    this.#notify();
+    this.#changed?.resolve();
     // Loaded latency alone never ends the stage, so it never fails a preparation.
-    if (this.#unprepared && (role === "throughput" || this.#setup.activity.stage === "latency"))
-      this.#unprepared(new SignInRequired(this.#setup.server.server));
+    if (this.#preparing && (role === "throughput" || this.#setup.activity.stage === "latency"))
+      this.#preparing.abort(new SignInRequired(this.#setup.server.server));
     else this.#setup.events.signInRequired(role);
   }
 
@@ -536,7 +531,7 @@ class Stage implements StageResources {
     if (this.#released.signal.aborted || this.#throughputEnded) return;
     this.#throughputEnded = true;
     this.#releaseThroughput();
-    if (this.#unprepared) this.#unprepared(new StageFailure(reason, message));
+    if (this.#preparing) this.#preparing.abort(new StageFailure(reason, message));
     else this.#setup.events.failed(reason, message);
   }
 

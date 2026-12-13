@@ -7,6 +7,7 @@ export const COLUMN_MS = 250;
 const BASELINE = 8;
 const COLUMNS = 24 + BASELINE;
 const STEP = 0.9;
+export const travelFrames = [-2, -1, 0, 1].map((n) => ({ transform: `scaleX(${STEP ** n})` }));
 const inward = Array.from({ length: COLUMNS }, (_, i) => 320 * STEP ** (COLUMNS - i - 1));
 const outward = inward.map((x) => 320 - x);
 
@@ -56,10 +57,10 @@ export class Contour {
       newer = bucket;
     }
     if (!newest) return null;
-    return this.#ridge(newest.endT, newest.endT - newest.startT, 12, inward);
+    return this.#ridge(newest.endT, newest.endT - newest.startT, 4, inward, 1);
   }
 
-  #ridge(time: number, interval: number, gain: number, travel: readonly number[]) {
+  #ridge(time: number, interval: number, gain: number, travel: readonly number[], floor = 0) {
     const values = this.#values;
     const lines = this.#lines;
     let lo = Infinity;
@@ -77,7 +78,7 @@ export class Contour {
         count++;
       }
       const mean = count ? total / count : value;
-      values[i] = 52 * Math.tanh((gain * (mean - value)) / (mean + value || 1));
+      values[i] = 52 * Math.tanh((gain * (mean - value)) / (mean + value + floor || 1));
     }
     let path = "";
     for (let i = BASELINE; i < COLUMNS; i++) {

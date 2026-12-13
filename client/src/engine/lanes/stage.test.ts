@@ -31,6 +31,7 @@ const FETCH: FetchTarget = {
   protocol: "http2",
   tls: true,
 };
+const HTTP1 = { ...FETCH, protocol: "http1", lanes: 6 } as const;
 const SESSION: SessionTarget = {
   id: `${ORIGIN}::wt`,
   origin: ORIGIN,
@@ -64,7 +65,7 @@ const DOWNLOAD: Activity = { stage: "download", transfer: ["down"], loadedLatenc
 function stage(
   activity: Activity,
   auth: Partial<ServerAuth> = {},
-  target: FetchTarget | SessionTarget = FETCH,
+  target: (FetchTarget | SessionTarget) & { lanes?: number } = FETCH,
   link: Link = testLink(),
   server: Partial<PreparedServer> = {},
   uploadId: StageSetup["uploadId"] = Promise.resolve(null),
@@ -85,6 +86,7 @@ function stage(
     ended: async () => (checks++, false),
     ...auth,
   };
+  const up = activity.transfer.includes("up") ? (target.lanes ?? 1) : 0;
   const resources = openStage({
     server: {
       server: { id: "peer", url: ORIGIN, name: "Peer" },
@@ -97,10 +99,10 @@ function stage(
     } as unknown as PreparedServer,
     activity,
     streams: {
-      down: activity.transfer.includes("down") ? 3 : 0,
-      up: activity.transfer.includes("up") ? 1 : 0,
+      down: activity.transfer.includes("down") ? (target.lanes ?? 3) : 0,
+      up,
     },
-    uploadLanes: activity.transfer.includes("up") ? 1 : 0,
+    uploadLanes: up,
     cadence: "fast",
     events: new Proxy({} as StageEvents, {
       get:
@@ -596,6 +598,7 @@ test("a session's eighth failed handshake in the page throttles WebTransport: it
     // The page's ledger lifts with time, for the tests after this one.
     await elapse(0);
     jest.advanceTimersByTime(5 * 60_000);
+    expect(handshakes.throttled()).toBe(false);
   }
 });
 
@@ -617,6 +620,8 @@ test("a session discarded while it dials, its worker never acknowledging, counts
     eighth.resources.discard();
     await elapse(3_250);
     expect(handshakes.throttled()).toBe(true);
+    jest.advanceTimersByTime(5 * 60_000 - 3_250);
+    expect(handshakes.throttled()).toBe(false);
   } finally {
     await elapse(0);
     jest.advanceTimersByTime(5 * 60_000);
@@ -904,78 +909,52 @@ test("a stage discarded while its bus is stalled parks it with the server, whose
   expect(probe!.terminated).toBe(true);
 });
 
-test("a 6-lane HTTP/1.1 download parks its 6th lane on a WebSocket latency stall while keeping exact edge totals", async () => {
-  const HTTP1: FetchTarget = { ...FETCH, protocol: "http1" };
-  const events: [keyof StageEvents, ...unknown[]][] = [];
-  const spawned = FakeWorker.spawned.length;
-  const resources = openStage({
-    server: {
-      server: { id: "peer", url: ORIGIN, name: "Peer" },
-      auth: {
-        kind: "grant",
-        left: () => Infinity,
-        request: () => ({ headers: {}, credentials: "omit", redirect: "error" }),
-        fetch: async () => new Response(null),
-        socket: (url: string) => url,
-        ended: async () => false,
-      },
-      throughput: { target: HTTP1, fetch: HTTP1 },
-      latency: { target: LATENCY },
-      discovery: DISCOVERY,
-      link: testLink(),
-    } as unknown as PreparedServer,
-    activity: { stage: "download", transfer: ["down"], loadedLatency: true },
-    streams: { down: 6, up: 0 },
-    uploadLanes: 0,
-    cadence: "fast",
-    events: new Proxy({} as StageEvents, {
-      get:
-        (_, type: keyof StageEvents) =>
-        (...args: unknown[]) =>
-          events.push([type, ...args]),
-    }),
-    now: () => performance.now(),
-    endsIn: () => 6_000,
-    uploadId: Promise.resolve(null),
-  });
-  const workers = (url: string) => FakeWorker.spawned.slice(spawned).filter((w) => w.url === url);
+test("a latency stall releases download readiness while the last lane is waiting for a slot", async () => {
+  const { resources, lanes, probes } = stage({ ...DOWNLOAD, loadedLatency: true }, {}, HTTP1);
   const prepared = outcome(resources.prepare(new AbortController().signal));
-  await elapse(500);
-  const lanes = workers("lane");
-  expect(lanes).toHaveLength(6);
-  for (const lane of lanes) bytes(lane, 0);
-  await elapse(5);
-  expect(prepared.error).toBeUndefined();
+  await elapse(310);
+  for (const lane of lanes().slice(0, 5)) bytes(lane, 0);
+  await elapse(0);
+  expect(prepared.at).toBeUndefined();
+  probes()[0]!.report({ type: "stalled", detail: "websocket closed" });
+  await elapse(200);
+  expect(prepared).toEqual({ at: 310 });
+  expect(lanes()[5]!.commands).toHaveLength(0);
+  resources.discard();
+});
 
+test("a 6-lane HTTP/1.1 download parks its 6th lane on a WebSocket latency stall while keeping exact edge totals", async () => {
+  const download = stage({ ...DOWNLOAD, loadedLatency: true }, {}, HTTP1);
+  const { resources, events } = download;
+  const prepared = resources.prepare(new AbortController().signal);
+  await elapse(500);
+  const lanes = download.lanes();
+  for (const lane of lanes) bytes(lane, 0);
+  await prepared;
   resources.measure(1_000);
-  // All 6 lanes report edge 1 with 1,000 bytes each (6,000 total).
   for (const lane of lanes)
     lane.report({ type: "bytes", bytes: 1_000, epoch: 1, edges: { first: 1, totals: [1_000] } });
   expect(events.filter(([t]) => t === "edge").at(-1)).toEqual(["edge", 1, 1_250, 6_000]);
 
-  // WS latency stalls -> 6th lane gets a "park" command (no throughput "stalled" event!).
-  const [probe] = workers("probe");
+  const [probe] = download.probes();
   probe!.report({ type: "stalled", detail: "websocket closed" });
   expect(lanes[5]!.commands.at(-1)).toEqual({ type: "park" });
   lanes[5]!.report({ type: "parked" });
   expect(events.some(([t]) => t === "stalled")).toBe(false);
 
-  // Remaining 5 lanes report edge 2 with 2,000 bytes each -> parked lane contributes its frozen 1,000 -> 11,000 total!
   for (const lane of lanes.slice(0, 5))
     lane.report({ type: "bytes", bytes: 1_000, epoch: 1, edges: { first: 2, totals: [2_000] } });
   expect(events.filter(([t]) => t === "edge").at(-1)).toEqual(["edge", 2, 1_500, 11_000]);
   resources.discard();
 });
 
-test("a 6-lane HTTP/1.1 upload defers lane 6 until accepted and parks it before the final checkpoint", async () => {
-  const HTTP1: FetchTarget = { ...FETCH, protocol: "http1" };
-  const RealWebSocket = globalThis.WebSocket;
-  let ws!: { onopen?: () => void; onmessage?: (e: { data: string }) => void; close(): void };
-  let checkpointCalls = 0;
+test("the sixth upload lane yields to admission and a final checkpoint even if parking goes unacknowledged", async () => {
+  const original = globalThis.WebSocket;
+  let ws!: { onmessage?: (e: { data: string }) => void };
+  const accepted = Promise.withResolvers<Response>();
   try {
     Object.assign(globalThis, {
       WebSocket: class {
-        onopen?: () => void;
         onmessage?: (e: { data: string }) => void;
         constructor() {
           ws = this;
@@ -983,60 +962,52 @@ test("a 6-lane HTTP/1.1 upload defers lane 6 until accepted and parks it before 
         close() {}
       },
     });
-    const spawned = FakeWorker.spawned.length;
-    const resources = openStage({
-      server: {
-        server: { id: "peer", url: ORIGIN, name: "Peer" },
-        auth: {
-          kind: "grant",
-          left: () => Infinity,
-          request: () => ({ headers: {}, credentials: "omit", redirect: "error" }),
-          fetch: async (url: string) => {
-            if (url.includes("/upload/checkpoint")) {
-              checkpointCalls++;
-              return new Response(JSON.stringify({ bytes: 500, nanos: 100_000_000 }), {
-                headers: { "content-type": "application/json" },
-              });
-            }
-            return new Response(null);
-          },
-          socket: (url: string) => url,
-          ended: async () => false,
+    let first = true;
+    const { resources, lanes, probes } = stage(
+      { stage: "upload", transfer: ["up"], loadedLatency: true },
+      {
+        fetch: async () => {
+          if (!first) return Response.json({ bytes: 900, nanos: 200_000_000 });
+          first = false;
+          return accepted.promise;
         },
-        throughput: { target: HTTP1, fetch: HTTP1 },
-        latency: { target: LATENCY },
-        discovery: DISCOVERY,
-        link: testLink(),
-      } as unknown as PreparedServer,
-      activity: { stage: "upload", transfer: ["up"], loadedLatency: false },
-      streams: { down: 0, up: 6 },
-      uploadLanes: 6,
-      cadence: "fast",
-      events: new Proxy({} as StageEvents, { get: () => () => {} }),
-      now: () => performance.now(),
-      endsIn: () => 6_000,
-      uploadId: Promise.resolve("u1"),
-    });
-    const lanes = () => FakeWorker.spawned.slice(spawned).filter((w) => w.url === "lane");
-    const prepared = outcome(resources.prepare(new AbortController().signal));
+      },
+      HTTP1,
+    );
+    const signal = new AbortController().signal;
+    const ready = resources.prepare(signal);
     await elapse(0);
-    // Attach WS progress feed so upload carrier opens with 5 active lanes + 1 deferred.
     ws.onmessage?.({ data: '{"type":"ready"}' });
     await elapse(500);
-    expect(lanes()).toHaveLength(6);
-    // After accepted() resolves via checkpoint, lane 6 is promoted and receives its upload command.
-    expect(prepared.error).toBeUndefined();
-    expect(lanes()[5]!.commands.some((c) => c.type === "upload")).toBe(true);
-
-    // Final checkpoint parks lane 6 first, then runs the final checkpoint.
-    const before = checkpointCalls;
-    const fin = resources.checkpoint(new AbortController().signal, true);
-    expect(lanes()[5]!.commands.at(-1)).toEqual({ type: "park" });
-    lanes()[5]!.report({ type: "parked" });
-    await fin;
-    expect(checkpointCalls).toBe(before + 1);
+    const sixth = lanes()[5]!;
+    expect(sixth.commands).toHaveLength(0);
+    accepted.resolve(Response.json({ bytes: 500, nanos: 100_000_000 }));
+    await ready;
+    expect(sixth.commands.at(-1)?.type).toBe("upload");
+    probes()[0]!.report({ type: "stalled", detail: "websocket closed" });
+    expect(sixth.commands.at(-1)?.type).toBe("park");
+    const checkpoint = resources.checkpoint(signal, true);
+    const final = outcome(checkpoint);
+    await elapse(300);
+    expect(final).toEqual({ at: 250 });
+    expect(await checkpoint).toMatchObject({ bytes: 900, nanos: 200_000_000 });
     resources.discard();
   } finally {
-    Object.assign(globalThis, { WebSocket: RealWebSocket });
+    Object.assign(globalThis, { WebSocket: original });
   }
+});
+
+test("a failed worker allocation retires lanes already taken", async () => {
+  const link = testLink();
+  const take = link.workers.take;
+  link.workers.take = (script) => {
+    if (FakeWorker.spawned.length === 2) throw new Error("worker limit");
+    return take(script);
+  };
+  const download = stage(DOWNLOAD, {}, FETCH, link);
+  await expect(download.resources.prepare(new AbortController().signal)).rejects.toThrow(
+    "worker limit",
+  );
+  await elapse(1_300);
+  expect(download.lanes().map((lane) => lane.terminated)).toEqual([true, true]);
 });

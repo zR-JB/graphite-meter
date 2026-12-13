@@ -7,7 +7,7 @@ import { ROUTES } from "../../protocol/routes";
 import { SignInRequired, type Checkpoint, type Ending, type ServerAuth } from "../types";
 import { lost, refusal, refused, restartMs, REVOKED, socketClosed } from "./endings";
 import { FINAL_GRACE_MS, parse, readRecords } from "./records";
-import { abortable, delay } from "../run/clock";
+import { abortable, delay, pageClock } from "../run/clock";
 
 /** One checkpoint request's bound, and the final checkpoint's whole window. */
 const CHECKPOINT_MS = 1_500;
@@ -68,7 +68,7 @@ export class Receiver {
   #advanced = true;
   #heard = () => {};
   #inFlight: Promise<Checkpoint | null> | null = null;
-  #slowCheckpoint: AbortController | null = null;
+  #cancelSlow?: () => void;
 
   constructor(
     host: ReceiverHost,
@@ -140,20 +140,14 @@ export class Receiver {
 
   /** An ordinary checkpoint joins the one in flight; a final one asks afresh and retries a miss within its bound. */
   checkpoint(signal: AbortSignal, final = false): Promise<Checkpoint | null> {
+    if (signal.aborted) return Promise.reject(signal.reason);
     if (final) return this.#final(AbortSignal.any([signal, AbortSignal.timeout(CHECKPOINT_MS)]));
     if (!this.#inFlight) {
-      const done = new AbortController();
-      this.#slowCheckpoint = done;
       if (this.#host.onSlowCheckpoint)
-        void delay(SLOW_CHECKPOINT_MS, AbortSignal.any([this.#closed.signal, done.signal])).then(
-          () => {
-            if (!done.signal.aborted && !this.#closed.signal.aborted)
-              this.#host.onSlowCheckpoint?.();
-          },
-        );
-      this.#inFlight = this.#request().finally(() => {
-        done.abort();
-        if (this.#slowCheckpoint === done) this.#slowCheckpoint = null;
+        this.#cancelSlow = pageClock.after(SLOW_CHECKPOINT_MS, this.#host.onSlowCheckpoint);
+      this.#inFlight = this.#request(AbortSignal.timeout(CHECKPOINT_MS)).finally(() => {
+        this.#cancelSlow?.();
+        this.#cancelSlow = undefined;
         this.#inFlight = null;
       });
     }
@@ -193,6 +187,7 @@ export class Receiver {
   }
 
   close(): void {
+    this.#cancelSlow?.();
     this.#closed.abort();
   }
 
@@ -203,7 +198,7 @@ export class Receiver {
     if (checkpoint.nanos > nanos) {
       this.#advanced = true;
       // The live feed already advanced, so a queued opening HTTP checkpoint must not park lane 6.
-      this.#slowCheckpoint?.abort();
+      this.#cancelSlow?.();
       this.#heard();
     }
     this.#last = checkpoint;
@@ -270,7 +265,6 @@ export class Receiver {
     }
     return new Promise((resolve) => {
       const closed = new AbortController();
-      let heard = () => {};
       const done = (end: End | null) => {
         this.#heard = () => {};
         closed.abort();
@@ -283,12 +277,11 @@ export class Receiver {
       signal.addEventListener("abort", abort);
       // Only an open feed promises its messages; opening one over a loaded uplink can take seconds.
       socket.onopen = () =>
-        (heard = this.#heard =
-          watch(closed.signal, () =>
-            done({ ending: lost("progress socket went silent"), broken: false }),
-          ));
+        (this.#heard = watch(closed.signal, () =>
+          done({ ending: lost("progress socket went silent"), broken: false }),
+        ));
       socket.onmessage = ({ data }: MessageEvent<unknown>) => {
-        heard();
+        this.#heard();
         let record: ReturnType<typeof parse>;
         try {
           record = typeof data === "string" ? parse(data) : null;
@@ -325,7 +318,7 @@ export class Receiver {
     for (;;) {
       signal.throwIfAborted();
       try {
-        const answer = await abortable(this.#request(), signal);
+        const answer = await abortable(this.#request(signal), signal);
         if (answer) return answer;
       } catch (error) {
         if (signal.aborted || error instanceof SignInRequired) throw error;
@@ -336,10 +329,10 @@ export class Receiver {
   }
 
   /** One checkpoint, or none on refusal; an observation that overtook the answer is newer, so it answers instead. */
-  async #request(): Promise<Checkpoint | null> {
+  async #request(deadline: AbortSignal): Promise<Checkpoint | null> {
     if (this.#closed.signal.aborted) return null;
     const requestedAtMs = this.#host.now();
-    const signal = AbortSignal.any([this.#closed.signal, AbortSignal.timeout(CHECKPOINT_MS)]);
+    const signal = AbortSignal.any([this.#closed.signal, deadline]);
     const response = await this.#auth.fetch(this.#checkpoint, {
       method: "POST",
       signal,
@@ -355,7 +348,7 @@ export class Receiver {
       if (error instanceof DecodeError || error instanceof SyntaxError) return null;
       throw error;
     }
-    if (this.#closed.signal.aborted) return null;
+    if (signal.aborted) return null;
     const checkpoint = { id: this.id, ...answer, requestedAtMs, receivedAtMs: this.#host.now() };
     return this.#observe(checkpoint) ? checkpoint : { ...this.#last!, requestedAtMs };
   }

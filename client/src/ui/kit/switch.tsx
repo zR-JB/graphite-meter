@@ -12,14 +12,14 @@ export function Switch(props: {
 }): Node {
   const described = props.tip ? `switch-${++ids}-tip` : undefined;
   return (
-    <label class={() => (props.disabled?.() ? "switch link-row disabled" : "switch link-row")}>
+    <label class="switch link-row">
       <input
         class="sr-only"
         type="checkbox"
         role="switch"
         aria-describedby={described}
         checked={props.checked}
-        disabled={() => props.disabled?.() ?? false}
+        disabled={props.disabled}
         onchange={(event) => {
           const next = event.currentTarget.checked;
           // The row is controlled, so it shows what the owner keeps.
@@ -27,9 +27,7 @@ export function Switch(props: {
           props.onToggle(next);
         }}
       />
-      <span class="switch-track" aria-hidden="true">
-        <span class="switch-knob" />
-      </span>
+      <span class="switch-track" aria-hidden="true" />
       {described && (
         <span hidden id={described}>
           {props.tip}

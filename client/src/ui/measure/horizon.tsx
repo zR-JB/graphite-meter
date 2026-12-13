@@ -6,7 +6,7 @@ import { fmtLatencyRange, rateReading } from "../../view/format";
 import { STAGE } from "../../view/words";
 import { tip } from "../kit/tip";
 import type { DialLayout, ResultArc } from "./dial-model";
-import { COLUMN_MS, Contour } from "./horizon-model";
+import { COLUMN_MS, Contour, travelFrames } from "./horizon-model";
 import type { Live } from "./live";
 
 export function Horizon(props: {
@@ -48,9 +48,11 @@ export function Horizon(props: {
   const layer = (<div class="horizon" data-tone={() => stage() ?? "latency"} />) as HTMLElement;
   const wing = computed(() => {
     const { width, radius } = props.layout();
-    return Math.max(0, width / 2 - radius);
+    return Math.max(0, width / 2 - radius * 0.28);
   });
   effect(() => layer.style.setProperty("--wing", `${wing()}px`));
+  const leftPath = computed(() => view()?.left?.path);
+  const leftStroke = computed(() => (leftPath() ? new Path2D(leftPath()!) : null));
   const repaint: (() => void)[] = [];
   for (const side of ["left", "right"] as const) {
     const data = computed(() => view()?.[side]);
@@ -78,7 +80,10 @@ export function Horizon(props: {
       </span>,
     );
     let ink: Stage | undefined;
-    const shape = computed(() => data()?.path);
+    const shape = computed(() => {
+      const path = data()?.path;
+      return path === leftPath() ? leftStroke() : path ? new Path2D(path) : null;
+    });
     const draw = () => {
       const source = shape();
       const color = tone();
@@ -105,7 +110,7 @@ export function Horizon(props: {
       }
       ctx.clearRect(0, 0, w, h);
       ctx.save();
-      const path = new Path2D(source);
+
       const left = side === "left";
       for (let i = -1; i < 10; i++) {
         const t = Math.max(i, 0) / 9;
@@ -114,7 +119,7 @@ export function Horizon(props: {
         ctx.setTransform(w / (left ? -320 : 320), 0, 0, scaleY, left ? w : 0, (y * h) / 176);
         ctx.lineWidth = ((i < 0 ? 5 : i ? 0.85 : 1.25) * dpr) / scaleY;
         ctx.globalAlpha = i < 0 ? 0.08 : i ? 0.7 * (1 - t) ** 1.4 + 0.045 : 0.96;
-        ctx.stroke(path);
+        ctx.stroke(source);
       }
       ctx.restore();
     };
@@ -133,7 +138,7 @@ export function Horizon(props: {
         motion = undefined;
         return;
       }
-      const { time, interval, step } = series;
+      const { time, interval } = series;
       const delta = time - previous;
       previous = time;
       if (
@@ -147,12 +152,7 @@ export function Horizon(props: {
       }
       if (motion && delta === 0) return;
       motion?.cancel();
-      const frames = [-2, -1, 0, 1].flatMap((n) => {
-        const frame = { transform: `scaleX(${step ** n})` };
-        if (tone() !== "latency" || n === 1) return [frame];
-        return [frame, { transform: `scaleX(${step ** n * 1.012})` }];
-      });
-      motion = canvas.animate(frames, { duration: 3 * interval, fill: "both" });
+      motion = canvas.animate(travelFrames, { duration: 3 * interval, fill: "both" });
       motion.startTime = Number(now) - interval;
     });
     onCleanup(() => motion?.cancel());

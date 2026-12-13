@@ -34,7 +34,7 @@ import {
   orderHeading,
   PAGE_ROWS,
   rowPresenter,
-  SORT_LABEL,
+  sortLabel,
   type Cell,
   type Days,
   type Row,
@@ -288,7 +288,7 @@ export function ResultsList(props: {
     const order = () => (props.sort().descending ? "descending" : "ascending");
     const unit = () => (column === "date" ? "" : scales()[column].unit);
     const name = () =>
-      column === "date" ? SORT_LABEL.date : `${COLUMN[column].short} ${unit()}`.trim();
+      column === "date" ? sortLabel("date") : `${COLUMN[column].short} ${unit()}`.trim();
     return (
       <button
         type="button"
@@ -303,7 +303,7 @@ export function ResultsList(props: {
         }
       >
         {column === "date" ? (
-          <span>{SORT_LABEL.date}</span>
+          <span>{sortLabel("date")}</span>
         ) : (
           [
             <span class="head-icon" data-tone={column}>

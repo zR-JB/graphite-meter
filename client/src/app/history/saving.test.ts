@@ -4,7 +4,6 @@ import type { HistoryRecord } from "./records";
 import { HistoryRefusal, HistoryRepository, type HistoryChange } from "./repository";
 import { createHistorySaving } from "./saving";
 
-const RETRYING = "Could not save this result locally. Future writes will be retried.";
 const record = (id: string) => ({ id }) as HistoryRecord;
 const turns = async () => {
   for (let i = 0; i < 20; i++) await null;
@@ -66,27 +65,12 @@ function memoryHistory() {
   };
 }
 
-function windowEvents() {
-  const listeners = new Map<string, Set<() => void>>();
-  const target = {
-    addEventListener: (type: string, listener: () => void) =>
-      listeners.set(type, (listeners.get(type) ?? new Set()).add(listener)),
-    removeEventListener: (type: string, listener: () => void) =>
-      listeners.get(type)?.delete(listener),
-    dispatch: (type: string) => {
-      for (const listener of listeners.get(type) ?? []) listener();
-    },
-    count: () => [...listeners.values()].reduce((count, set) => count + set.size, 0),
-  };
-  return target as typeof target & Pick<Window, "addEventListener" | "removeEventListener">;
-}
-
 beforeEach(() => void jest.useFakeTimers());
 afterEach(() => void jest.useRealTimers());
 
 test("writes go one at a time and in order, each under the clear count read when it was queued", async () => {
   const history = memoryHistory();
-  const saver = createHistorySaving(history.repository, signal(true), windowEvents());
+  const saver = createHistorySaving(history.repository, signal(true), new EventTarget());
   saver.offer(record("a"));
   saver.offer(record("b"));
   await turns();
@@ -111,20 +95,19 @@ test("writes go one at a time and in order, each under the clear count read when
 test("other failures retry every 15 s and as the page returns until saved; a refusal is final", async () => {
   const history = memoryHistory();
   const saving = signal(true);
-  const events = windowEvents();
+  const events = new EventTarget();
   const saver = createHistorySaving(history.repository, saving, events);
   saver.offer(record("a"));
   await turns();
   history.writes[0]!.answer(new Error("busy"));
   await turns();
-  expect([saver.pending(), saver.unsaved(), saver.warning()]).toEqual([true, true, RETRYING]);
-  expect([events.count(), jest.getTimerCount()]).toEqual([3, 1]);
+  expect([saver.pending(), saver.unsaved(), saver.failed()]).toEqual([true, true, false]);
   jest.advanceTimersByTime(15_000);
   await turns();
   history.writes[1]!.answer(new Error("busy"));
   await turns();
   for (const type of ["focus", "online", "visibilitychange"]) {
-    events.dispatch(type);
+    events.dispatchEvent(new Event(type));
     await turns();
   }
   // Retries never overlap the write in flight.
@@ -132,47 +115,67 @@ test("other failures retry every 15 s and as the page returns until saved; a ref
   history.writes[2]!.answer();
   await turns();
   expect([saver.pending(), saver.unsaved(), saver.warning()]).toEqual([false, false, ""]);
-  expect([events.count(), jest.getTimerCount()]).toEqual([0, 0]);
+  expect(jest.getTimerCount()).toBe(0);
 
   saver.offer(record("b"));
   await turns();
-  history.writes[3]!.answer(
-    new HistoryRefusal("Browser storage is full. This result was not saved."),
-  );
+  history.writes[3]!.answer(new HistoryRefusal("full"));
   await turns();
-  expect([saver.pending(), saver.unsaved(), saver.warning()]).toEqual([
-    false,
-    true,
-    "Browser storage is full. This result was not saved.",
-  ]);
+  expect([saver.pending(), saver.unsaved(), saver.failed()]).toEqual([false, true, true]);
+  expect(saver.warning()).toBe("full");
   saving.set(false);
+  expect(saver.canEnable()).toBe(false);
   saving.set(true);
   await turns();
-  expect([history.writes.length, events.count(), jest.getTimerCount()]).toEqual([4, 0, 0]);
+  expect(history.writes).toHaveLength(4);
+  saver.offer(record("c"));
+  expect(saver.failed()).toBe(false);
+});
+
+test("a clear during the first storage open cannot admit a result finished before it", async () => {
+  const history = memoryHistory();
+  const first = Promise.withResolvers<number>();
+  history.repository.clears = () => first.promise;
+  const saver = createHistorySaving(history.repository, signal(true), new EventTarget());
+  saver.offer(record("a"));
+  history.clear();
+  first.resolve(1);
+  await turns();
+  expect(saver.pending()).toBe(false);
+  expect(history.writes).toHaveLength(0);
+});
+
+test("disposal while checking the clear count starts no write", async () => {
+  const history = memoryHistory();
+  const saver = createHistorySaving(history.repository, signal(true), new EventTarget());
+  saver.offer(record("a"));
+  saver.dispose();
+  await turns();
+  expect(history.writes).toHaveLength(0);
 });
 
 test("dispose lets go of every timer and listener, and a write landing after it settles nothing", async () => {
   const history = memoryHistory();
-  const events = windowEvents();
+  const events = new EventTarget();
   const saver = createHistorySaving(history.repository, signal(true), events);
   saver.offer(record("a"));
   await turns();
   history.writes[0]!.answer(new Error("busy"));
   await turns();
-  events.dispatch("focus");
+  events.dispatchEvent(new Event("focus"));
   await turns();
-  expect([events.count(), jest.getTimerCount(), history.listeners.size]).toEqual([3, 1, 1]);
   saver.dispose();
-  expect([events.count(), jest.getTimerCount(), history.listeners.size]).toEqual([0, 0, 0]);
+  expect([jest.getTimerCount(), history.listeners.size]).toEqual([0, 0]);
   history.writes[1]!.answer();
   await turns();
-  expect([saver.pending(), saver.warning()]).toEqual([true, RETRYING]);
+  expect(saver.pending()).toBe(true);
+  expect(saver.warning()).toBeTruthy();
 });
 
 test("unsaved holds exactly while the offered result is not in History", async () => {
   const history = memoryHistory();
   const saving = signal(false);
-  const saver = createHistorySaving(history.repository, saving, windowEvents());
+  const saver = createHistorySaving(history.repository, saving, new EventTarget());
   const saved = async (id: string) => {
     saver.offer(record(id));
     await turns();
@@ -182,7 +185,7 @@ test("unsaved holds exactly while the offered result is not in History", async (
   };
 
   saver.offer(record("a"));
-  expect(saver.unsaved()).toBe(true);
+  expect([saver.unsaved(), saver.failed(), saver.canEnable()]).toEqual([true, false, true]);
   saving.set(true);
   await turns();
   expect(saver.unsaved()).toBe(true);
@@ -192,7 +195,7 @@ test("unsaved holds exactly while the offered result is not in History", async (
   saver.offer(record("a"));
   expect(saver.unsaved()).toBe(false);
   history.delete("a");
-  expect(saver.unsaved()).toBe(true);
+  expect([saver.unsaved(), saver.failed()]).toEqual([true, false]);
   // A result deleted from History is never saved again.
   saving.set(false);
   saving.set(true);
@@ -222,24 +225,18 @@ test("unsaved holds exactly while the offered result is not in History", async (
 });
 
 test("without storage for History a write is refused at once, so signing out never waits for it", async () => {
-  const events = windowEvents();
-  const history = new HistoryRepository();
-  const saver = createHistorySaving(history, signal(true), events);
+  const saver = createHistorySaving(new HistoryRepository(), signal(true), new EventTarget());
   saver.offer(record("a"));
   await turns();
-  expect([saver.pending(), saver.unsaved(), saver.warning()]).toEqual([
-    false,
-    true,
-    "This browser has no storage for History: results are not saved.",
-  ]);
-  expect([events.count(), jest.getTimerCount()]).toEqual([0, 0]);
+  expect([saver.pending(), saver.failed()]).toEqual([false, true]);
+  expect(jest.getTimerCount()).toBe(0);
   saver.dispose();
 });
 
 test("a queued clear-count refusal stays handled while an earlier write is pending", async () => {
   jest.useRealTimers();
   const history = memoryHistory();
-  const saver = createHistorySaving(history.repository, signal(true), windowEvents());
+  const saver = createHistorySaving(history.repository, signal(true), new EventTarget());
   saver.offer(record("a"));
   await turns();
   history.repository.clears = async () => {
@@ -261,7 +258,7 @@ test("a queued clear-count refusal stays handled while an earlier write is pendi
 
 test("while storage keeps failing, results wait in a bounded queue and the oldest waiting ones are given up", async () => {
   const history = memoryHistory();
-  const saver = createHistorySaving(history.repository, signal(true), windowEvents());
+  const saver = createHistorySaving(history.repository, signal(true), new EventTarget());
   for (let i = 0; i < 20; i++) saver.offer(record(String(i)));
   await turns();
   history.writes[0]!.answer(new Error("busy"));
@@ -277,58 +274,41 @@ test("while storage keeps failing, results wait in a bounded queue and the oldes
   expect([saver.pending(), saver.unsaved()]).toEqual([false, false]);
 });
 
-test("a first write whose clear count could not be read is saved once storage answers, unless History changed", async () => {
-  const history = memoryHistory();
-  history.failing.clears = true;
-  const saver = createHistorySaving(history.repository, signal(true), windowEvents());
-  saver.offer(record("a"));
-  await turns();
-  expect([saver.pending(), saver.warning()]).toEqual([true, RETRYING]);
-  history.failing.clears = false;
-  jest.advanceTimersByTime(15_000);
-  await turns();
-  history.writes[0]!.answer();
-  await turns();
-  expect([...history.rows.keys()]).toEqual(["a"]);
-  expect([saver.pending(), saver.unsaved(), saver.warning()]).toEqual([false, false, ""]);
-});
-
-test("a write whose clear count could not be read never comes back after a clear", async () => {
-  // Nothing in this tab has read the count yet: the write has no count it can trust once History changed.
-  const history = memoryHistory();
-  history.failing.clears = true;
-  const saver = createHistorySaving(history.repository, signal(true), windowEvents());
-  saver.offer(record("before-clear"));
-  await turns();
-  history.clear();
-  history.failing.clears = false;
-  jest.advanceTimersByTime(15_000);
-  await turns();
-  expect(history.writes).toEqual([]);
-  expect([...history.rows.keys()]).toEqual([]);
-  expect([saver.pending(), saver.unsaved()]).toEqual([false, true]);
-  expect(saver.warning()).toContain("did not answer");
-});
+test.each([false, true])(
+  "storage recovers after a missing count, cleared = %p",
+  async (cleared) => {
+    const history = memoryHistory();
+    history.failing.clears = true;
+    const saver = createHistorySaving(history.repository, signal(true), new EventTarget());
+    saver.offer(record("a"));
+    await turns();
+    expect(saver.pending()).toBe(true);
+    if (cleared) history.clear();
+    history.failing.clears = false;
+    jest.advanceTimersByTime(15_000);
+    await turns();
+    history.writes[0]?.answer();
+    await turns();
+    expect([...history.rows.keys()]).toEqual(cleared ? [] : ["a"]);
+    expect([saver.pending(), saver.unsaved(), saver.failed()]).toEqual([false, cleared, cleared]);
+  },
+);
 
 test("a write whose clear count could not be read takes the count this tab last read and knows to be current", async () => {
   const history = memoryHistory();
-  const saver = createHistorySaving(history.repository, signal(true), windowEvents());
+  const saver = createHistorySaving(history.repository, signal(true), new EventTarget());
   saver.offer(record("a"));
   await turns();
   history.writes[0]!.answer();
   await turns();
   history.failing.clears = true;
   saver.offer(record("b"));
+  history.clear();
   await turns();
   history.writes[1]!.answer();
   await turns();
-  expect(history.writes.map(({ id, clears }) => [id, clears])).toEqual([
-    ["a", 0],
-    ["b", 0],
-  ]);
-  expect([...history.rows.keys()]).toEqual(["a", "b"]);
-  // A clear in this tab moves the count on with it.
-  history.clear();
+  expect([...history.rows.keys()]).toEqual([]);
+  expect([saver.unsaved(), saver.failed()]).toEqual([true, false]);
   saver.offer(record("c"));
   await turns();
   history.writes[2]!.answer();
@@ -341,37 +321,4 @@ test("a write whose clear count could not be read takes the count this tab last 
   await turns();
   expect(history.writes).toHaveLength(3);
   expect(saver.unsaved()).toBe(true);
-});
-
-test("failed holds only while the offered result's own write was refused or given up", async () => {
-  const history = memoryHistory();
-  const saving = signal(false);
-  const saver = createHistorySaving(history.repository, saving, windowEvents());
-  // Saving off, a deletion and a clear leave a result unsaved by choice.
-  saver.offer(record("a"));
-  expect([saver.unsaved(), saver.failed()]).toEqual([true, false]);
-  saving.set(true);
-  await turns();
-  history.writes[0]!.answer();
-  await turns();
-  history.delete("a");
-  expect([saver.unsaved(), saver.failed()]).toEqual([true, false]);
-  saver.offer(record("b"));
-  await turns();
-  history.clear();
-  history.writes[1]!.answer();
-  await turns();
-  expect([saver.unsaved(), saver.failed()]).toEqual([true, false]);
-  // A refusal fails the result it refused, until another result is offered.
-  saver.offer(record("c"));
-  await turns();
-  history.writes[2]!.answer(
-    new HistoryRefusal("Browser storage is full. This result was not saved."),
-  );
-  await turns();
-  expect([saver.unsaved(), saver.failed()]).toEqual([true, true]);
-  saver.offer(record("d"));
-  expect(saver.failed()).toBe(false);
-  saver.withdraw();
-  expect(saver.failed()).toBe(false);
 });

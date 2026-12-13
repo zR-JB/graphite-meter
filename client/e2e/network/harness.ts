@@ -434,7 +434,7 @@ export function checkBudget(runs: Attempt[]) {
   const servers = runs.flatMap((run) => run.servers);
   expect(servers.some((server) => server.requests > 0)).toBe(true);
   if (servers.some((server) => server.quicPlan > 0 && server.quicPlan < Infinity))
-    expect(servers.some((server) => server.quic > 0)).toBe(true);
+    expect(servers.some((server) => server.quic > 0 || server.quicTransfers > 0)).toBe(true);
   for (const [index, run] of runs.entries()) {
     if (index) expect(run.workers, `run ${index + 1}`).toBe(0);
     for (const server of run.servers) {

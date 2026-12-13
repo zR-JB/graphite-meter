@@ -2,7 +2,6 @@
 import type { App } from "../../app/app";
 import type { Preparation, ShownPhase } from "../../app/run";
 import type { LatencyBucket } from "../../engine/measure/buckets";
-import type { ServerIdentity } from "../../engine/types";
 import type { LatencySummary } from "../../engine/measure/latency";
 import { needsPings } from "../../engine/net/streams";
 import type { Phase } from "../../engine/run/run";
@@ -19,6 +18,7 @@ import { batch, computed, effect, scope, signal, untrack, type Read } from "../.
 import type { RateUnits, Units } from "../../view/format";
 import { latencyAxisMs, throughputScales } from "../../view/scales";
 import { stageState, type StageFacts, type StageState } from "../../view/words";
+import { selectedServers } from "../kit/scope";
 import { cardLine, shownEvidence } from "./cards-model";
 import { resultArcs } from "./dial-model";
 
@@ -363,13 +363,7 @@ function createLive(app: App) {
       ? "blocked"
       : own;
   });
-  const targets = computed<readonly ServerIdentity[]>(() => {
-    const views = servers.views();
-    const selected = servers.upcoming();
-    return (servers.catalog()?.servers ?? [])
-      .filter((entry) => selected.includes(entry.id))
-      .map((entry) => views.get(entry.id)?.server ?? entry);
-  });
+  const targets = computed(() => selectedServers(servers, servers.upcoming()));
   const indicated = computed(() => run.details()?.selection ?? targets());
   const latencyStages = computed(() =>
     activities(shownPlan())

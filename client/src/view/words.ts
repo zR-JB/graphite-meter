@@ -108,17 +108,7 @@ export function statusLabel(
 }
 
 /** A stage in the shown run; `skipped` the run left out, `unreached` it ended without reaching or settling. */
-export type StageState =
-  | "skipped"
-  | "upcoming"
-  | "warmup"
-  | "running"
-  | "recovering"
-  | "complete"
-  | "partial"
-  | "failed"
-  | "stopped"
-  | "unreached";
+export type StageState = CellStatus | "upcoming" | "warmup" | "running" | "recovering" | "stopped";
 
 /** One word and tone per stage state on cards, chips and History alike. */
 export const STAGE_STATE = {

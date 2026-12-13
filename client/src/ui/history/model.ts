@@ -2,12 +2,13 @@
 import {
   HISTORY_LIMIT,
   historyEntry,
+  naturalDescending,
   type HistoryEntry,
   type HistorySort,
 } from "../../app/history/records";
 import type { HistoryChange } from "../../app/history/repository";
 import type { HistoryColumn } from "../../app/preferences";
-import type { CellStatus, Outcome } from "../../engine/run/result";
+import type { Outcome } from "../../engine/run/result";
 import {
   fmtAddedMs,
   fmtMs,
@@ -48,38 +49,27 @@ export const COLUMN: Record<
   },
 };
 
-export const SORT_LABEL: Record<HistorySort, string> = {
-  date: "Date",
-  download: COLUMN.download.label,
-  upload: COLUMN.upload.label,
-  bidirectional: COLUMN.bidirectional.label,
-  idle: COLUMN.idle.label,
-  loaded: COLUMN.loaded.label,
-};
+export const sortLabel = (sort: HistorySort) => (sort === "date" ? "Date" : COLUMN[sort].label);
 
 const isLatency = (column: HistoryColumn) => column === "idle" || column === "loaded";
 
-/** The two orders a sort offers, the one it opens with first. */
-export function orders(sort: HistorySort): { descending: boolean; label: string }[] {
-  if (sort === "date")
-    return [
-      { descending: true, label: "Newest first" },
-      { descending: false, label: "Oldest first" },
-    ];
-  if (sort === "idle" || sort === "loaded")
-    return [
-      { descending: false, label: "Lowest first" },
-      { descending: true, label: "Highest first" },
-    ];
+export function orders(sort: HistorySort) {
+  const descending = naturalDescending(sort);
+  const [first, second] =
+    sort === "date"
+      ? ["Newest first", "Oldest first"]
+      : descending
+        ? ["Fastest first", "Slowest first"]
+        : ["Lowest first", "Highest first"];
   return [
-    { descending: true, label: "Fastest first" },
-    { descending: false, label: "Slowest first" },
+    { value: descending, label: first },
+    { value: !descending, label: second },
   ];
 }
 
 export function orderHeading(sort: HistorySort, descending: boolean): string {
-  const { label } = orders(sort).find((order) => order.descending === descending)!;
-  return `${SORT_LABEL[sort]}, ${label.toLowerCase()}`;
+  const { label } = orders(sort).find((order) => order.value === descending)!;
+  return `${sortLabel(sort)}, ${label.toLowerCase()}`;
 }
 
 /** A column's one unit and the value that fills its bars. `tier` is null for latency and for rates never measured. */
@@ -206,15 +196,6 @@ export interface RowContext {
   byDay: boolean;
 }
 
-/** A missing value reads its column's word. */
-export const STATUS_WORD: Record<CellStatus, string> = {
-  complete: MISSING,
-  partial: STAGE_STATE.partial.label,
-  failed: STAGE_STATE.failed.label,
-  unreached: STAGE_STATE.unreached.label,
-  skipped: STAGE_STATE.skipped.label,
-};
-
 /** Under a rate, the latency its load added; under idle, its jitter; under loaded, whose load it was. */
 function note(entry: HistoryEntry, column: HistoryColumn): string {
   if (column === "idle") return entry.jitterMs == null ? "" : `jitter ${fmtMs(entry.jitterMs)}`;
@@ -227,10 +208,10 @@ function note(entry: HistoryEntry, column: HistoryColumn): string {
 /** Why a value is missing, in the stage's own word; a bidirectional stage that kept one direction says which. */
 function missing(entry: HistoryEntry, column: HistoryColumn): string {
   if (column === "loaded") return MISSING;
-  if (column === "idle") return STATUS_WORD[entry.stages.latency];
   if (column === "bidirectional" && entry.lone)
     return entry.lone === "down" ? "Down only" : "Up only";
-  return STATUS_WORD[entry.stages[column]];
+  const status = entry.stages[column === "idle" ? "latency" : column];
+  return status === "complete" ? MISSING : STAGE_STATE[status].label;
 }
 
 /** A partial value's tip: who measured it, then who fell short and why. */
@@ -287,7 +268,7 @@ function resultRow(entry: HistoryEntry, context: RowContext, days: Days): Row {
     [exact, where, `${OUTCOME[outcome].label.toLowerCase()} result`].filter(Boolean).join(", "),
     ...columns.map((column, index) => {
       const { text, value, note, partial } = cells[index]!;
-      const reading = `${SORT_LABEL[column]} ${text}${value === null ? "" : ` ${scales[column].unit}`}${partial ? ", partial" : ""}`;
+      const reading = `${COLUMN[column].label} ${text}${value === null ? "" : ` ${scales[column].unit}`}${partial ? ", partial" : ""}`;
       return note ? `${reading}, ${notePhrase(column, note)}` : reading;
     }),
   ].join(". ");

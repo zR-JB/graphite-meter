@@ -5,6 +5,7 @@ import type { WireModel } from "../../engine/measure/overhead";
 import { epochMs } from "../../engine/run/clock";
 import {
   graded,
+  worseOutcome,
   grid,
   incoherence,
   type Cell,
@@ -87,8 +88,11 @@ const among =
     values.includes(value);
 const list =
   (check: Check): Check =>
-  (value) =>
-    Array.isArray(value) && value.every((entry) => check(entry));
+  (value) => {
+    if (!Array.isArray(value)) return false;
+    for (const entry of value) if (!check(entry)) return false;
+    return true;
+  };
 const shape = (fields: Record<string, Check>): Check => {
   const checks = Object.entries(fields);
   return (value) => isRecord(value) && checks.every(([key, check]) => check(value[key]));
@@ -177,14 +181,19 @@ function recordShape(upgraded: boolean): Check {
 const readable = recordShape(true);
 const stored = recordShape(false);
 
-/** A readable record, its stages judged again: older builds read a stage by its sum alone, not by who was missing. */
-export function readHistoryRecord(value: unknown): HistoryRecord | null {
+export function storedRecord(value: unknown): HistoryRecord | null {
   if (!isRecord(value)) return null;
   const { plots, ...fields } = value;
   if (!plain(fields) || !readable(fields)) return null;
   const record = fields as unknown as HistoryRecord;
-  record.result = graded(record.result);
   if (isRecord(plots)) record.plots = plots;
+  return record;
+}
+
+/** Older builds read a stage by its sum alone, not by who was missing. */
+export function readHistoryRecord(value: unknown): HistoryRecord | null {
+  const record = storedRecord(value);
+  if (record) record.result = graded(record.result);
   return record;
 }
 
@@ -495,20 +504,20 @@ export function historyEntry(record: HistoryRecord): HistoryEntry {
   const up = result.bidirectional?.up?.reportedBytesPerSec;
   // The highest loaded median, as the detail's lanes center on it, with or without idle latency.
   let loadedStage: TransferStage | null = null;
+  let loaded: number | null = null;
   for (const stage of LOADED) {
     const median = result.latencyByStage[stage]?.p50Ms;
-    if (
-      median != null &&
-      (loadedStage === null || median > result.latencyByStage[loadedStage]!.p50Ms!)
-    )
+    if (median != null && (loaded === null || median > loaded)) {
+      loaded = median;
       loadedStage = stage;
+    }
   }
   const selection = result.multiServer.selection;
   const table = grid(result);
   return {
     id: record.id,
     completedAt: record.completedAt,
-    outcome: result.outcome,
+    outcome: worseOutcome(result.outcome, table.outcome),
     servers: selection.length,
     server: selection[0]?.name ?? "",
     stages: table.columns,
@@ -533,7 +542,7 @@ export function historyEntry(record: HistoryRecord): HistoryEntry {
       // A large surviving lane must not outrank a complete bidirectional result.
       bidirectional: down != null && up != null ? down + up : null,
       idle: result.latency?.reportedMs ?? null,
-      loaded: loadedStage && result.latencyByStage[loadedStage]!.p50Ms,
+      loaded,
     },
   };
 }

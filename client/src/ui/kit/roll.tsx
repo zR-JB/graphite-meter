@@ -1,5 +1,6 @@
 // A changed figure rolls like a counter, only its changed digits when the words around them stay.
 import { pageMs } from "../../lib/frame";
+import { visible } from "./focus";
 import { reducedMotion } from "../../lib/motion";
 import { effect, untrack } from "../../lib/signal";
 
@@ -8,14 +9,11 @@ const ROLL_PX = 10;
 const CUBIC_OUT = "cubic-bezier(0.33, 1, 0.68, 1)";
 const CUBIC_IN = "cubic-bezier(0.32, 0, 0.67, 0)";
 
-const FIGURE = /(\d+(?:\.\d+)?)/;
+const FIGURE = /(\d+(?:\.\d+)?)/g;
 const parts = (text: string) => text.split(FIGURE).filter(Boolean);
 const isFigure = (part: string) => /\d/.test(part);
 /** Reads the words between a text's figures. Two texts of one shape roll figure by figure. */
-const shape = (text: string) =>
-  parts(text)
-    .map((part) => (isFigure(part) ? "#" : part))
-    .join("");
+const shape = (text: string) => text.replace(FIGURE, "#");
 
 const span = (className: string, text: string) =>
   Object.assign(document.createElement("span"), { className, textContent: text });
@@ -89,7 +87,7 @@ export function Roll(props: { text: () => string; rank: () => number }): Node {
       if (rank !== null && next !== rank) direction = next > rank ? 1 : -1;
       rank = next;
       if (shown && shownText === text) return;
-      const still = !shown || reducedMotion.peek() || !root.checkVisibility();
+      const still = !shown || reducedMotion.peek() || document.hidden || !visible(root);
       if (shown && !still && shape(text) === shape(shownText)) {
         // The words match, so each changed figure rolls in its slot.
         const figures = parts(text).filter(isFigure);

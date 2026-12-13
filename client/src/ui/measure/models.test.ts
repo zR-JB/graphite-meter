@@ -16,6 +16,7 @@ import {
   type Evidence,
   type LiveEvidence,
 } from "./cards-model";
+import { endingHint } from "./dial-model";
 import { lanesAxisMs, nearestMetric, present, stepMetric, values } from "./lanes-model";
 import { Lane, monotoneTangents, replyBars, stripScale } from "./strip-model";
 import type { ThroughputSample } from "../../app/series";
@@ -420,6 +421,7 @@ test("aggregate cards leave server causes to their rows; a server lens keeps its
       failures: [failure("o", "connection-lost"), failure("b", "server-capacity")],
     },
   } as unknown as RunResult);
+  expect(endingHint(table)).toContain("2 servers");
   expect(cardLine(table, "download")).toBe("");
   expect(cardLine(table, "upload")).toBe("");
   expect(cardLine(table, "download", "o")).toBe("Connection lost");
@@ -442,6 +444,7 @@ test("aggregate cards leave server causes to their rows; a server lens keeps its
     },
   } as unknown as RunResult);
   expect(cardLine(both, "download")).toBe("");
+  expect(endingHint(both)).toContain("Frankfurt and Oslo");
 });
 
 test("a card says each confirmed speed change, naming its server when several ran and its lane when both ran", () => {

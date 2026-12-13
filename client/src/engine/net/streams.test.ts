@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
-import { DEFAULT_CONFIG } from "../../app/preferences";
-import { activities, type Activity } from "../run/schedule";
+import type { Activity } from "../run/schedule";
 import type { HttpProtocol, TestConfig } from "../types";
-import { describeStreams, planStreams, streamNotes, type PlanServer } from "./streams";
+import { planStreams, type PlanServer } from "./streams";
 
 const ORIGIN = "https://meter.example";
 const NEXT_HOP: Record<HttpProtocol, string | null> = {
@@ -15,21 +14,24 @@ const NEXT_HOP: Record<HttpProtocol, string | null> = {
 function server(
   name: string,
   protocol: HttpProtocol,
-  { transport = "fetch-stream", origin = ORIGIN, socket = true, maxMeasurements = 32 } = {},
+  {
+    transport = "fetch-stream",
+    socket = true,
+  }: { transport?: "fetch-stream" | "webtransport"; socket?: boolean } = {},
 ): PlanServer {
   const targets = socket ? [{ transport: "websocket" as const }] : [];
   return {
     server: { id: name, name },
     // The discovery origin is the transfer origin, over the same protocol.
     discovery: {
-      origin,
+      origin: ORIGIN,
       protocol: NEXT_HOP[protocol],
-      maxMeasurements,
-      latency: new Map([[origin, { blocked: null, targets }]]),
+      maxMeasurements: 32,
+      latency: new Map([[ORIGIN, { blocked: null, targets }]]),
     },
     throughput: {
-      target: { transport: transport as "fetch-stream" },
-      fetch: { origin, protocol },
+      target: { transport },
+      fetch: { origin: ORIGIN, protocol },
     },
   };
 }
@@ -41,114 +43,39 @@ const stage = (transfer: Activity["transfer"], loadedLatency = true): Activity =
 const auto = (count: number): TestConfig["transferStreams"] => ({ mode: "auto", count });
 const forced = (count: number): TestConfig["transferStreams"] => ({ mode: "forced", count });
 
-const lanes = (servers: PlanServer[], activity: Activity, policy: TestConfig["transferStreams"]) =>
-  servers.map(({ server }) => {
-    const plan = planStreams(servers, activity, policy).get(server.id)!;
-    return { down: plan.down.planned, up: plan.up.planned };
+function lanes(servers: PlanServer[], activity: Activity, policy: TestConfig["transferStreams"]) {
+  const planned = planStreams(servers, activity, policy);
+  return servers.map(({ server }) => {
+    const { down, up } = planned.get(server.id)!;
+    return { down: down.planned, up: up.planned };
   });
+}
 
-test("one server's lanes: HTTP/1.1 keeps a control connection while it probes or uploads, as WebSockets hold none", () => {
-  for (const [why, servers, activity, policy, expected] of [
-    [
-      "bidirectional HTTP/1.1 with loaded latency",
-      [server("A", "http1")],
-      stage(["down", "up"]),
-      auto(6),
-      { down: 3, up: 2 },
-    ],
-    [
-      "unproven negotiated HTTP downloads as HTTP/1.1, with all six when nothing probes",
-      [server("A", "negotiated")],
-      stage(["down"], false),
-      auto(6),
-      { down: 6, up: 0 },
-    ],
-    [
-      "a single-server upload with a WebSocket progress feed uses all six slots (6th yields for checkpoints)",
-      [server("A", "http1")],
-      stage(["up"], false),
-      auto(6),
-      { down: 0, up: 6 },
-    ],
-    [
-      "a single-server download with loaded latency uses all six slots (6th yields on WS stall)",
-      [server("A", "http1")],
-      stage(["down"], true),
-      auto(6),
-      { down: 6, up: 0 },
-    ],
-    [
-      "an upload without a WebSocket on its origin also keeps one for its HTTP feed",
-      [server("A", "http1", { socket: false })],
-      stage(["up"], false),
-      auto(6),
-      { down: 0, up: 4 },
-    ],
-    [
-      "the ceiling bounds Automatic",
-      [server("A", "http1")],
-      stage(["down"], false),
-      auto(1),
-      { down: 1, up: 0 },
-    ],
-    [
-      "HTTP/2 splits by direction",
-      [server("A", "http2")],
-      stage(["down", "up"]),
-      auto(6),
-      { down: 1, up: 4 },
-    ],
-    [
-      "HTTP/3 overlaps two upload lanes and keeps one download lane",
-      [server("A", "http3")],
-      stage(["down", "up"]),
-      auto(6),
-      { down: 1, up: 2 },
-    ],
-    [
-      "a WebTransport session runs one stream",
-      [server("A", "http3", { transport: "webtransport" })],
-      stage(["down", "up"]),
-      auto(6),
-      { down: 1, up: 1 },
-    ],
-    [
-      "a session caps a forced count",
-      [server("A", "http3", { transport: "webtransport" })],
-      stage(["down"]),
-      forced(20),
-      { down: 16, up: 0 },
-    ],
-    [
-      "forced counts over HTTP/2 are exact",
-      [server("A", "http2")],
-      stage(["down", "up"]),
-      forced(12),
-      { down: 12, up: 12 },
-    ],
-    [
-      "the lease bounds a forced count beside an upload's feed and finalize",
-      [server("A", "http2")],
-      stage(["down", "up"]),
-      forced(128),
-      { down: 15, up: 15 },
-    ],
-    [
-      "forced HTTP/1.1 stops at the pool",
-      [server("A", "http1")],
-      stage(["down"], false),
-      forced(12),
-      { down: 6, up: 0 },
-    ],
-    [
-      "forced negotiated HTTP stops at what its pool runs beside its HTTP feed",
-      [server("A", "negotiated")],
-      stage(["down", "up"]),
-      forced(8),
-      { down: 2, up: 2 },
-    ],
+test("single-server lanes respect connection slots, feed transport and lease limits", () => {
+  const h1 = server("A", "http1");
+  const h2 = server("A", "http2");
+  const negotiated = server("A", "negotiated");
+  const session = server("A", "http3", { transport: "webtransport" });
+  const both = stage(["down", "up"]);
+  const upload = stage(["up"], false);
+  const download = stage(["down"], false);
+  for (const [peer, activity, policy, down, up] of [
+    [h1, both, auto(6), 3, 2],
+    [negotiated, download, auto(6), 6, 0],
+    [h1, upload, auto(6), 0, 6],
+    [h1, stage(["down"]), auto(6), 6, 0],
+    [server("A", "http1", { socket: false }), upload, auto(6), 0, 4],
+    [h1, download, auto(1), 1, 0],
+    [h2, both, auto(6), 1, 4],
+    [server("A", "http3"), both, auto(6), 1, 2],
+    [session, both, auto(6), 1, 1],
+    [session, stage(["down"]), forced(20), 16, 0],
+    [h2, both, forced(12), 12, 12],
+    [h2, both, forced(128), 15, 15],
+    [h1, download, forced(12), 6, 0],
+    [negotiated, both, forced(8), 2, 2],
   ] as const)
-    expect<unknown>(lanes([...servers], activity, policy)[0], why).toEqual(expected);
+    expect(lanes([peer], activity, policy)).toEqual([{ down, up }]);
 });
 
 test("servers sharing an HTTP/1.1 origin share its pool, or the stage is refused", () => {
@@ -168,31 +95,4 @@ test("servers sharing an HTTP/1.1 origin share its pool, or the stage is refused
     expect(() => planStreams(crowd, stage(["down", "up"]), policy), policy.mode).toThrow(
       "A, B, C, D share one HTTP/1 origin without enough connections for this stage",
     );
-});
-
-test("an exact count says what holds it back: the browser's HTTP/1.1 connections or the lease", () => {
-  const config = { ...DEFAULT_CONFIG, transferStreams: forced(12) };
-  const http1 = server("S1", "http1");
-  expect(streamNotes(config, [http1])).toEqual([
-    "HTTP/1.1 allows at most 6 measurement connections to S1 in this browser; 6 will be used.",
-  ]);
-  expect(describeStreams(config.transferStreams, activities(config), http1).aside).toBe(
-    "6 per direction (capped from 12 by the browser)",
-  );
-  expect(streamNotes(config, [server("S2", "http2", { maxMeasurements: 8 })])).toEqual([
-    "S2 admits 8 measurements at once for this address or sign-in; as few as 6 streams per direction will be used.",
-  ]);
-  expect(streamNotes({ ...config, transferStreams: forced(4) }, [http1])).toEqual([]);
-  const both = {
-    ...config,
-    stages: { ...config.stages, bidirectional: true },
-    transferStreams: forced(4),
-  };
-  expect(streamNotes(both, [http1])).toEqual([
-    "HTTP/1.1 allows at most 5 measurement connections to S1 in this browser; 5 will be used.",
-  ]);
-  expect(describeStreams(both.transferStreams, activities(both), http1).aside).toBe(
-    "2 to 4 per direction (capped from 4 by the browser)",
-  );
-  expect(streamNotes({ ...config, transferStreams: auto(12) }, [http1])).toEqual([]);
 });

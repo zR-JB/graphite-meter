@@ -1,10 +1,6 @@
 /* The Details sheet's body: groups of facts, path rows with their status, and the masked address with its key. */
 @layer components {
   .infra {
-    display: grid;
-    align-content: start;
-    gap: var(--space-5);
-
     & dl {
       border-bottom: 0;
     }

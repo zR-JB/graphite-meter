@@ -4,7 +4,7 @@ import type { App } from "../../app/app";
 import { protocolFromNextHop } from "../../engine/net/paths";
 import { describeStreams, feedSocket, needsPings } from "../../engine/net/streams";
 import { activities } from "../../engine/run/schedule";
-import type { Role } from "../../engine/types";
+import { ROLES, type Role } from "../../engine/types";
 import { For, Show } from "../../lib/dom";
 import { reducedMotion } from "../../lib/motion";
 import { computed, effect, onCleanup, signal, untrack } from "../../lib/signal";
@@ -21,7 +21,7 @@ import {
 import { announce } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { tipGroup } from "../kit/rove";
-import { ServerScope } from "../kit/scope";
+import { selectedServers, ServerScope } from "../kit/scope";
 import { term, tip } from "../kit/tip";
 import { serverIssues } from "../measure/cards-model";
 import { liveOf } from "../measure/live";
@@ -30,7 +30,6 @@ import { describePath, pathSummary, shownTarget } from "../settings/paths";
 import { capabilities, evidence, httpPaths, loadSummary } from "./facts";
 import { diagnosticReport } from "./report";
 
-const ROLES = ["throughput", "latency"] as const;
 const COPIED_MS = 1_500;
 // A release stamps the full commit; the row shows git's short form, its tip and the report the whole one.
 const REVISION = /^[0-9a-f]{12,}$/.test(BUILD.revision)
@@ -50,11 +49,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
   const listed = computed(() => {
     const prepared = run.prepared();
     if (prepared.length) return prepared.map(({ server }) => server);
-    const ids = servers.selected();
-    const views = servers.views();
-    return (servers.catalog()?.servers ?? [])
-      .filter((entry) => ids.includes(entry.id))
-      .map((entry) => views.get(entry.id)?.server ?? entry);
+    return selectedServers(servers);
   });
   // Details follows the results lens, or the server whose latency shows, until someone inspects another here.
   const followed = computed(() => live.lens() || live.focus());

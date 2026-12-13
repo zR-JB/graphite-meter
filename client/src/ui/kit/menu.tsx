@@ -65,7 +65,7 @@ export function MoreMenu(props: { label: string; items: MenuItem[]; danger?: boo
       style={`position-anchor: --${id}`}
       ontoggle={(event) => {
         open.set(event.newState === "open");
-        if (event.newState === "open") {
+        if (event.newState === "open" && !event.currentTarget.contains(document.activeElement)) {
           const list = items();
           focus(list, last ? list.length - 1 : 0);
         }

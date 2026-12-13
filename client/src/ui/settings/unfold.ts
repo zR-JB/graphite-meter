@@ -1,5 +1,6 @@
 // Rows that unfold as they arrive and fold before they leave; out of sight they land at once.
 import { clear, insert, type Child } from "../../lib/jsx-runtime";
+import { visible } from "../kit/focus";
 import { reducedMotion } from "../../lib/motion";
 import { computed, effect, onCleanup, scope, untrack } from "../../lib/signal";
 
@@ -79,8 +80,7 @@ export function Unfold(props: { when: () => boolean; children: () => Child }): N
   const wanted = computed(() => !!props.when());
   effect(() => {
     open = wanted();
-    const moving =
-      !reducedMotion() && mounted && !document.hidden && start.parentElement?.checkVisibility();
+    const moving = !reducedMotion() && mounted && !document.hidden && visible(start.parentElement);
     mounted = true;
     untrack(() => {
       if (!content) {

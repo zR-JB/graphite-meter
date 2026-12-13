@@ -43,7 +43,7 @@ const resultOf = (route: Route) =>
   route.kind === "app" && route.workspace.kind === "history" ? (route.workspace.id ?? "") : null;
 
 /** What a route change moves on the spring: the stage and sheets as one surface, or the History panes; null when it applies in place. */
-export function moves(
+function moves(
   current: Route,
   next: Route,
   docked: boolean,

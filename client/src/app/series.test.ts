@@ -138,30 +138,9 @@ test("a short stage after a long one keeps its own detail", () => {
   expect(series.buckets.length).toBeLessThanOrEqual(SERIES_LIMIT);
 });
 
-/** Peak and Stability so far as the cards computed them before, over every sample the stage took. */
-function exactShape(samples: readonly ThroughputSample[]) {
-  const seconds = new Map<number, Map<string, { sum: number; n: number }>>();
-  for (const sample of samples) {
-    const second = Math.floor((sample.t - samples[0]!.t) / 1000);
-    const lanes = seconds.get(second) ?? new Map<string, { sum: number; n: number }>();
-    seconds.set(second, lanes);
-    const cell = lanes.get(sample.dir) ?? { sum: 0, n: 0 };
-    lanes.set(sample.dir, cell);
-    cell.sum += sample.bytesPerSec;
-    cell.n++;
-  }
-  const rates = [...seconds.values()].map((lanes) =>
-    lanes.values().reduce((total, { sum, n }) => total + sum / n, 0),
-  );
-  const mean = rates.reduce((a, b) => a + b, 0) / rates.length;
-  const cv =
-    Math.sqrt(rates.reduce((sum, rate) => sum + (rate - mean) ** 2, 0) / rates.length) / mean;
-  return { peak: Math.max(...rates), stability: Math.max(0, 1 - cv) * 100 };
-}
-
 test("three hours of bidirectional samples keep the budget, exact Peak and Stability so far, and steady strip columns", () => {
   const series = new ThroughputSeries();
-  const all: ThroughputSample[] = [];
+  const seconds: { sum: number; ticks: number }[] = [];
   const spanMs = 3 * 3_600_000;
   const columns = 150;
   const lane = new Lane();
@@ -172,6 +151,8 @@ test("three hours of bidirectional samples keep the budget, exact Peak and Stabi
   let before = means();
   let worst = 0;
   for (let t = 0; t < spanMs; t += 60) {
+    const second = (seconds[Math.floor(t / 1000)] ??= { sum: 0, ticks: 0 });
+    second.ticks++;
     for (const dir of ["down", "up"] as const) {
       const sample: ThroughputSample = {
         t,
@@ -185,7 +166,7 @@ test("three hours of bidirectional samples keep the budget, exact Peak and Stabi
         t0: t,
         t1: t,
       };
-      all.push(sample);
+      second.sum += sample.bytesPerSec;
       series.append(sample);
     }
     if (t % 6_000) continue;
@@ -197,13 +178,17 @@ test("three hours of bidirectional samples keep the budget, exact Peak and Stabi
   // Every column but the live one keeps its mean within half a percent as folds go by, under a pixel on the strip.
   expect(worst).toBeLessThan(0.005);
   expect(series.samples.length).toBeLessThanOrEqual(SERIES_LIMIT);
-  expect(series.samples.reduce((sum, each) => sum + each.ticks, 0)).toBe(all.length);
+  const count = (spanMs / 60) * 2;
+  expect(series.samples.reduce((sum, each) => sum + each.ticks, 0)).toBe(count);
   const trace = series.traces.bidirectional!;
   const shape = trace.shape()!;
-  const exact = exactShape(all);
-  expect(shape.peak).toBeCloseTo(exact.peak, 3);
-  expect(shape.stability!).toBeCloseTo(exact.stability, 9);
-  expect([trace.first, trace.last, trace.count]).toEqual([0, spanMs - 60, all.length]);
+  const rates = seconds.map(({ sum, ticks }) => sum / ticks);
+  const mean = rates.reduce((a, b) => a + b, 0) / rates.length;
+  const cv =
+    Math.sqrt(rates.reduce((sum, rate) => sum + (rate - mean) ** 2, 0) / rates.length) / mean;
+  expect(shape.peak).toBeCloseTo(Math.max(...rates), 3);
+  expect(shape.stability!).toBeCloseTo((1 - cv) * 100, 9);
+  expect([trace.first, trace.last, trace.count]).toEqual([0, spanMs - 60, count]);
 });
 
 test("a fold never averages a recovery with what failed before it", () => {

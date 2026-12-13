@@ -48,7 +48,9 @@ test.chrome(
           return { scale: mark.scale, fill: mark.backgroundColor };
         });
       await page.evaluate(settled);
-      expect((await radioMark()).scale).toBe("1");
+      const selected = await radioMark();
+      expect(selected.scale).toBe("1");
+      expect(selected.fill).not.toBe("rgba(0, 0, 0, 0)");
       for (const control of [preset, wire]) {
         const size = await control.evaluate((el: HTMLElement) => {
           const { width, height } = el.getBoundingClientRect();
@@ -71,11 +73,8 @@ test.chrome(
       await page.evaluate(settled);
       const mark = () =>
         wire.evaluate((el: HTMLElement) => {
-          const knob = el.querySelector(".switch-knob")!;
-          return {
-            position: getComputedStyle(knob).translate,
-            fill: getComputedStyle(knob).backgroundColor,
-          };
+          const style = getComputedStyle(el.querySelector(".switch-track")!, "::before");
+          return { position: style.translate, fill: style.backgroundColor };
         });
       const off = await mark();
       await wire.click();
@@ -90,22 +89,11 @@ test.chrome(
       });
       expect(await page.evaluate(() => matchMedia("(forced-colors: active)").matches)).toBe(true);
       expect((await radioMark()).fill).not.toBe("rgba(0, 0, 0, 0)");
-      const forced = await wire.evaluate((el: HTMLElement) => {
-        const knob = el.querySelector(".switch-knob")!;
-        const style = getComputedStyle(knob);
-        return {
-          position: style.translate,
-          fill: style.backgroundColor,
-        };
-      });
+      const forced = await mark();
       expect(forced.fill).not.toBe("rgba(0, 0, 0, 0)");
       await wire.click();
       await page.evaluate(settled);
-      expect(
-        await wire.evaluate(
-          (el: HTMLElement) => getComputedStyle(el.querySelector(".switch-knob")!).translate,
-        ),
-      ).not.toBe(forced.position);
+      expect((await mark()).position).not.toBe(forced.position);
       expect(
         await preset.evaluate((el: HTMLElement) => getComputedStyle(el).forcedColorAdjust),
       ).toBe("none");
@@ -116,20 +104,7 @@ test.chrome(
   },
 );
 
-test("selected radio paths keep a visible center", async (page) => {
-  await open(page);
-  const settings = await openSettings(page);
-  const radio = settings.locator('input.check[type="radio"]:checked').nth(0);
-  await page.evaluate(settled);
-  const mark = await radio.evaluate((el: HTMLElement) => {
-    const style = getComputedStyle(el, "::after");
-    return { scale: style.scale, fill: style.backgroundColor };
-  });
-  expect(mark.scale).toBe("1");
-  expect(mark.fill).not.toBe("rgba(0, 0, 0, 0)");
-});
-
-test("finding a setting keeps its controls live and Escape clears the filter first", async (page) => {
+test("filtered settings keep edits through Escape and cancel until reset is confirmed", async (page) => {
   await open(page);
   const settings = await openSettings(page);
   const search = settings.locator('input[type="search"]');
@@ -145,21 +120,15 @@ test("finding a setting keeps its controls live and Escape clears the filter fir
   await expect(search).toHaveValue("");
   await expect(reset).toBeVisible();
   await expect(bytes).toHaveAttribute("aria-pressed", "true");
-});
 
-test("reset settings confirms, preserves on cancel and restores defaults", async (page) => {
-  await open(page);
-  const settings = await openSettings(page);
   await settings.getByRole("button", { name: "Custom", exact: true }).click();
   const warmup = settings.getByRole("spinbutton", { name: "Warmup time" });
   await warmup.fill("1.2");
-  await settings.getByRole("button", { name: "Bytes", exact: true }).click();
   const wireLabel = "Show estimated wire rate";
   const wire = settings.getByRole("switch", { name: wireLabel });
   await settings.locator("label.switch", { hasText: wireLabel }).click();
   expect(await checked(wire)).toBe(false);
 
-  const reset = settings.getByRole("button", { name: "Reset settings" });
   await reset.click();
   const dialog = page.getByRole("alertdialog", { name: "Reset settings?" });
   const keep = dialog.getByRole("button", { name: "Keep settings" });
@@ -334,6 +303,7 @@ test("a docked panel's edge steps 16 px from the keyboard, within its limits", a
   for (const [key, width] of [
     ["ArrowRight", "436"],
     ["Home", "360"],
+    ["ArrowLeft", "360"],
     ["End", "720"],
     ["Enter", "420"],
   ] as const) {

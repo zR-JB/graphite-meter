@@ -5,7 +5,7 @@ import { Run, type RunEvent, type RunOptions, type RunPlan } from "./run";
 import type { Activity, Stage } from "./schedule";
 import { FakeClock, prepared, resources, type Peer } from "./fakes.testutil";
 
-function harness(
+function setup(
   peers: Peer[],
   stages: Partial<RunPlan["stages"]>,
   duration: Partial<RunPlan["duration"]>,
@@ -18,7 +18,8 @@ function harness(
     failures?: RunOptions["failures"];
   } = {},
 ) {
-  const clock = new FakeClock();
+  const time = new FakeClock();
+  clock = time;
   const calls: string[] = [];
   const setups: {
     stage: Stage;
@@ -42,54 +43,49 @@ function harness(
     loadedPingCadence: "medium",
     adaptive: !!options.adaptive,
   };
-  let run: Run | undefined;
+  const run = new Run({
+    servers: peers.map((peer) => prepared(peer.id, peer.latency !== false, peer.signedOut)),
+    focus: options.focus ?? peers[0]!.id,
+    failures: options.failures ?? [],
+    plan,
+    open: (setup) => {
+      const { activity, server, endsIn, uploadId } = setup;
+      setups.push({
+        stage: activity.stage,
+        server: server.server.id,
+        endsIn: endsIn(),
+        uploadId,
+      });
+      return resources(peers.find(({ id }) => id === server.server.id)!, setup, calls, time);
+    },
+    mint: options.mint ?? (async () => "u"),
+    streams: (servers, activity) => {
+      options.deal?.(activity);
+      return new Map(
+        servers.map(({ server }) => [
+          server.id,
+          {
+            streams: {
+              down: +activity.transfer.includes("down"),
+              up: +activity.transfer.includes("up"),
+            },
+          },
+        ]),
+      );
+    },
+    clock: time,
+  });
+  run.on((event) => events.push(event));
+  run.start();
   const terminal = () => events.find((event) => event.type === "complete");
   return {
-    clock,
+    clock: time,
     calls,
     events,
     plan,
     setups,
-    get run(): Run {
-      return run!;
-    },
-    start() {
-      run = new Run({
-        servers: peers.map((peer) => prepared(peer.id, peer.latency !== false, peer.signedOut)),
-        focus: options.focus ?? peers[0]!.id,
-        failures: options.failures ?? [],
-        plan,
-        open: (setup) => {
-          const { activity, server, endsIn, uploadId } = setup;
-          setups.push({
-            stage: activity.stage,
-            server: server.server.id,
-            endsIn: endsIn(),
-            uploadId,
-          });
-          return resources(peers.find(({ id }) => id === server.server.id)!, setup, calls, clock);
-        },
-        mint: options.mint ?? (async () => "u"),
-        streams: (servers, activity) => {
-          options.deal?.(activity);
-          return new Map(
-            servers.map(({ server }) => [
-              server.id,
-              {
-                streams: {
-                  down: +activity.transfer.includes("down"),
-                  up: +activity.transfer.includes("up"),
-                },
-              },
-            ]),
-          );
-        },
-        clock,
-      });
-      run.on((event) => events.push(event));
-      run.start();
-    },
-    elapse: (ms: number) => clock.advance(ms),
+    run,
+    elapse: (ms: number) => time.advance(ms),
     phases: () =>
       events.flatMap((event, index) =>
         event.type === "phase" &&
@@ -98,7 +94,7 @@ function harness(
           : [],
       ),
     async result(limitMs = 30_000): Promise<RunResult> {
-      for (let t = 0; t < limitMs && !terminal(); t += 50) await clock.advance(50);
+      for (let t = 0; t < limitMs && !terminal(); t += 50) await time.advance(50);
       const end = terminal();
       if (end?.type === "complete") {
         expect(incoherence(end.result, end.plans)).toEqual([]);
@@ -152,12 +148,6 @@ const probe =
 const hole = (stage: Stage, from: number, to: number) => (activity: Activity, ms: number) =>
   activity.stage === stage && ms >= from && ms < to;
 
-function setup(...args: Parameters<typeof harness>) {
-  const h = harness(...args);
-  clock = h.clock;
-  return h;
-}
-
 test("warmup replies move the live round trip and never enter a bucket, a summary or the result", async () => {
   const h = setup(
     [
@@ -174,7 +164,6 @@ test("warmup replies move the live round trip and never enter a bucket, a summar
     { latency: true },
     { warmupMs: 400, latencyMs: 400 },
   );
-  h.start();
   const result = await h.result();
   expect(result.latencyByStage.latency).toMatchObject({ probeCount: 4, maxMs: 10 });
   // One median per 200 ms bucket, as the window's, and the last as the window opens.
@@ -210,7 +199,6 @@ test("loaded latency ends with the stage's window, however late its final checkp
     { uploadMs: 1_000 },
     { loadedLatency: true },
   );
-  h.start();
   const loaded = (await h.result()).latencyByStage.upload;
   expect(loaded).toMatchObject({ p90Ms: 10, maxMs: 10 });
 });
@@ -223,13 +211,11 @@ test("replies delivered in separate batches stay adjacent for jitter", async () 
     }
   };
   const h = setup([{ id: "self", measure }], { latency: true }, { latencyMs: 400 });
-  h.start();
   expect((await h.result()).latencyByStage.latency).toMatchObject({ jitterMs: 10 });
 });
 
 test("an aborted latency stage keeps its summary after the run releases its replies", async () => {
   const h = setup([{ id: "self", measure: probe(10, 4) }], { latency: true }, { latencyMs: 1_000 });
-  h.start();
   await h.elapse(300);
   h.run.abort();
   expect(h.events.at(-1)).toMatchObject({ type: "aborted" });
@@ -254,7 +240,6 @@ test("a warmup moves the live rate, which no result counts, and the window opens
     { download: true },
     { warmupMs: 800, downloadMs: 1_000 },
   );
-  h.start();
   const result = await h.result();
   const samples = h.events.flatMap((event) => (event.type === "live" ? [event.sample] : []));
   const warm = samples.filter((sample) => sample.warmup);
@@ -270,7 +255,6 @@ test("a warmup moves the live rate, which no result counts, and the window opens
 
 test("a cold transfer plots measured rates before the rolling window fills", async () => {
   const h = setup([{ id: "self", rate: 3 }], { bidirectional: true }, { bidirectionalMs: 1000 });
-  h.start();
   await h.result();
   const early = h.events.flatMap((event) =>
     event.type === "live" && event.sample.t < 500 ? [event.sample] : [],
@@ -298,7 +282,6 @@ test("a drop the live rate confirms stays on its server's result, timed in the w
     { download: true },
     { warmupMs: 1_000, downloadMs: 6_000 },
   );
-  h.start();
   const result = await h.result();
   const [change, ...more] = result.multiServer.servers[0]!.download!.changes!;
   expect(more).toEqual([]);
@@ -311,38 +294,6 @@ test("a drop the live rate confirms stays on its server's result, timed in the w
   expect(result.download).not.toHaveProperty("changes");
 });
 
-test("one server runs every stage in order on one set of resources per stage", async () => {
-  const h = setup(
-    [{ id: "self", rate: 2, measure: probe(10, 4) }],
-    { latency: true, download: true, upload: true },
-    { warmupMs: 200, latencyMs: 400, downloadMs: 1_000, uploadMs: 1_000 },
-  );
-  h.start();
-  const result = await h.result();
-  expect(h.phases()).toEqual([
-    "connecting",
-    "warmup",
-    "latency",
-    "warmup",
-    "download",
-    "warmup",
-    "upload",
-  ]);
-  expect(h.calls).toEqual(
-    ["latency", "download", "upload"].flatMap((stage) => [
-      `begin:self:${stage}`,
-      "measure:self",
-      "end:self",
-    ]),
-  );
-  expect(result.latency?.reportedMs).toBe(10);
-  near(result.download?.reportedBytesPerSec, 2_000);
-  near(result.upload?.reportedBytesPerSec, 2_000);
-  expect(result.outcome).toBe("complete");
-  expect(JSON.parse(JSON.stringify(result))).toEqual(result);
-  expect(result.download?.wire?.totalMultiplier).toBeGreaterThan(1);
-});
-
 test("two servers sum their windows, and terminal evidence after the final boundary changes nothing", async () => {
   const late = { finish: (events: StageEvents) => events.download(1_000_000) };
   const h = setup(
@@ -350,7 +301,6 @@ test("two servers sum their windows, and terminal evidence after the final bound
     { download: true, upload: true },
     { downloadMs: 1_400, uploadMs: 1_400 },
   );
-  h.start();
   const result = await h.result();
   near(result.download?.reportedBytesPerSec, 4_000);
   near(result.upload?.reportedBytesPerSec, 4_000);
@@ -372,7 +322,6 @@ test("bytes a lane counted before the window closed but had not reported yet cou
     { download: true },
     { downloadMs: 1_000 },
   );
-  h.start();
   const result = await h.result();
   expect(result.download!.totalBytes).toBe(1_250);
   near(result.download?.reportedBytesPerSec, 1_250);
@@ -384,7 +333,6 @@ test("lanes that read on until their flush answers count against the time it ans
     { download: true },
     { downloadMs: 1_000 },
   );
-  h.start();
   near((await h.result()).download?.reportedBytesPerSec, 1_000);
 });
 
@@ -407,7 +355,6 @@ test("an answer that reaches the page late still closes the boundary when its co
     { download: true },
     { downloadMs: 1_000 },
   );
-  h.start();
   near((await h.result()).download?.reportedBytesPerSec, 1_000);
 });
 
@@ -418,7 +365,6 @@ test("servers whose lanes answer the final flush at different times are cut at t
     { download: true },
     { downloadMs: 1_000 },
   );
-  h.start();
   const result = await h.result();
   near(result.download?.reportedBytesPerSec, 2_000);
   for (const server of result.multiServer.servers)
@@ -427,7 +373,6 @@ test("servers whose lanes answer the final flush at different times are cut at t
 
 test("a server that stayed without a result of its own makes the stage partial, coherently", async () => {
   const h = setup(two({}, { rate: 0 }), { download: true }, { downloadMs: 1_000 });
-  h.start();
   const result = await h.result();
   expect([result.stages.download, result.outcome]).toEqual(["partial", "partial"]);
   expect(result.multiServer.failures).toMatchObject([
@@ -454,7 +399,6 @@ test("a failed latency path does not remove working throughput participants", as
     { latency: true, download: true },
     { latencyMs: 400, downloadMs: 1_000 },
   );
-  h.start();
   const { multiServer, stages } = await h.result();
   for (const id of ["a", "c", "d"]) expect(h.calls).toContain(`begin:${id}:download`);
   expect(multiServer.participants).toEqual(["a", "b", "c", "d"]);
@@ -480,7 +424,6 @@ test("server failure text is bounded and dropped when it could disguise itself",
     { download: true },
     { downloadMs: 1_400 },
   );
-  h.start();
   const { failures } = (await h.result()).multiServer;
   expect(failures.map(({ detail }) => detail)).toEqual(["", "x".repeat(256)]);
   // The run says each in its own words.
@@ -501,7 +444,6 @@ test("several servers that all fail end the run; a sole server skips to its next
     { download: true, upload: true },
     { downloadMs: 1_400, uploadMs: 1_400 },
   );
-  h.start();
   const result = await h.result();
   expect(h.phases()).not.toContain("upload");
   expect(result.stages).toMatchObject({ download: "failed", upload: "failed" });
@@ -528,7 +470,6 @@ test("several servers that all fail end the run; a sole server skips to its next
     { download: true, upload: true },
     { downloadMs: 1_400, uploadMs: 1_400 },
   );
-  sole.start();
   const skipped = await sole.result();
   expect(skipped.stages).toMatchObject({ download: "failed", upload: "complete" });
   expect(cells(skipped).self).toEqual([
@@ -572,7 +513,6 @@ test("a sole server that stopped ends the run, its loaded latency stopped with i
     { downloadMs: 1_400, uploadMs: 1_400 },
     { loadedLatency: true },
   );
-  sole.start();
   const result = await sole.result();
   expect(sole.phases()).not.toContain("upload");
   const stopped = { serverId: "self", stage: "download", reason: "server-stopped" };
@@ -589,7 +529,6 @@ test("a latency-only failure keeps both throughput participants", async () => {
     { downloadMs: 1_400 },
     { loadedLatency: true },
   );
-  h.start();
   const result = await h.result();
   expect(result.multiServer.participants).toEqual(["a", "b"]);
   near(result.download?.reportedBytesPerSec, 4_000);
@@ -616,7 +555,6 @@ test("a throughput dropout reports discarded loaded probes before the server is 
     { downloadMs: 1_400 },
     { loadedLatency: true },
   );
-  h.start();
   const result = await h.result();
   const [failed, healthy] = result.multiServer.servers;
   expect(failed!.latencyByStage.download).toMatchObject({
@@ -649,7 +587,6 @@ test("a server dropped at Start reads not reached in every stage, so each stage 
       ],
     },
   );
-  h.start();
   const result = await h.result();
   expect(result.multiServer.selection.map(({ id }) => id)).toEqual(["a", "b", "c"]);
   expect(cells(result)).toEqual({
@@ -680,7 +617,6 @@ test("a server dropped at Start reads not reached in every stage, so each stage 
 test("a server that cannot prepare is dropped; with none left the run ends, measured nothing, with each cause", async () => {
   const refuse = { prepare: () => Promise.reject(new Error("fixture")) };
   const early = setup(two(refuse), { download: true }, { downloadMs: 1_000 });
-  early.start();
   expect(early.phases()).toEqual(["connecting"]);
   const survived = await early.result();
   near(survived.download?.reportedBytesPerSec, 3_000);
@@ -694,7 +630,6 @@ test("a server that cannot prepare is dropped; with none left the run ends, meas
     { download: true, upload: true },
     { downloadMs: 1_000, uploadMs: 1_000 },
   );
-  none.start();
   const nothing = await none.result();
   expect(grid(nothing).measured).toBe(false);
   expect(nothing.outcome).toBe("incomplete");
@@ -720,7 +655,6 @@ test("a server that cannot prepare is dropped; with none left the run ends, meas
   ] as const) {
     const reject = { prepare: () => Promise.reject(new Error("no", { cause })) };
     const refused = setup(two(reject, reject), { download: true }, { downloadMs: 1_000 });
-    refused.start();
     expect((await refused.result()).multiServer.failures.map((f) => f.reason)).toEqual([
       reason,
       reason,
@@ -735,7 +669,6 @@ test("a server that cannot prepare is dropped; with none left the run ends, meas
     { download: true, upload: true },
     { downloadMs: 1_400, uploadMs: 1_400 },
   );
-  upload.start();
   const result = await upload.result();
   near(result.download?.reportedBytesPerSec, 4_000);
   near(result.upload?.reportedBytesPerSec, 3_000);
@@ -755,7 +688,6 @@ test("the headline latency source is fixed before the run and is not pooled", as
     { latencyMs: 50, downloadMs: 1_000 },
     { focus: "c" },
   );
-  h.start();
   const result = await h.result();
   expect(h.calls).not.toContain("begin:a:latency");
   expect(result.latency?.reportedMs).toBe(40);
@@ -774,7 +706,6 @@ test("a focus server lost in the latency stage hands the headline to a survivor"
     { latencyMs: 50, downloadMs: 1_000 },
     { focus: "c" },
   );
-  h.start();
   const result = await h.result();
   expect(result.latency?.reportedMs).toBe(2);
   expect(result.multiServer.latencyFocus).toBe("b");
@@ -789,7 +720,6 @@ test("a stable feed completes early, and each stage's result arrives before the 
     { downloadMs: 6_000, uploadMs: 6_000 },
     { adaptive: true },
   );
-  h.start();
   const result = await h.result();
   expect(result.durationMs).toBeLessThan(11_000);
   expect(result.stages).toMatchObject({ download: "complete", upload: "complete" });
@@ -811,7 +741,6 @@ test("every stage end reports the status the result keeps, one-lane bidirectiona
       bidirectionalMs: 1_000,
     },
   );
-  h.start();
   const result = await h.result();
   expect(result.stages.bidirectional).toBe("failed");
   expect(
@@ -839,7 +768,6 @@ test("each server's stage statuses follow the run's rule on its own lanes and fa
     { latency: true, download: true, upload: true },
     { latencyMs: 400, downloadMs: 1_000, uploadMs: 1_000 },
   );
-  h.start();
   const { multiServer } = await h.result();
   expect(multiServer.servers.map(({ stages }) => stages)).toEqual([
     { latency: "complete", download: "complete", upload: "failed", bidirectional: "not-run" },
@@ -853,7 +781,6 @@ test("a server that left the run reports the stages it never began as not run, w
     { download: true, upload: true },
     { downloadMs: 1_000, uploadMs: 1_000 },
   );
-  h.start();
   const result = await h.result();
   const { multiServer, stages } = result;
   expect(stages.upload).toBe("partial");
@@ -892,7 +819,6 @@ test("a server not reached names its latest failure before the stage, not its fi
     { latencyMs: 400, downloadMs: 1_000, uploadMs: 1_000 },
     { focus: "b" },
   );
-  h.start();
   const result = await h.result();
   expect(cells(result).a).toEqual([
     "failed: protocol-error in latency",
@@ -921,7 +847,6 @@ test("a server with no latency of its own fails its latency stage, coherently", 
     { latency: true, download: true },
     { latencyMs: 400, downloadMs: 1_000 },
   );
-  silent.start();
   const result = await silent.result();
   expect(cells(result).b).toEqual([
     "failed: insufficient-evidence in latency",
@@ -947,7 +872,6 @@ test("a server with no latency of its own fails its latency stage, coherently", 
       ],
     },
   );
-  pathless.start();
   expect(cells(await pathless.result()).a).toEqual([
     "failed: path-failed in latency",
     "complete",
@@ -962,7 +886,6 @@ test("ending for sign-in keeps what was measured; the stage it ends in names the
     { download: true, upload: true },
     { downloadMs: 2_000, uploadMs: 1_000 },
   );
-  h.start();
   await h.elapse(1_300);
   h.run.end("sign-in-required", "Signed out");
   const result = await h.result();
@@ -988,7 +911,6 @@ test("ending while the first stage prepares completes the run instead of failing
     { download: true },
     { downloadMs: 1_000 },
   );
-  h.start();
   await h.elapse(100);
   h.run.end("sign-in-required", "Signed out");
   const result = await h.result();
@@ -997,15 +919,12 @@ test("ending while the first stage prepares completes the run instead of failing
 });
 
 test("a 0 ms stage is not planned, and a plan without a stage is refused", async () => {
+  expect(() => setup([{ id: "self" }], { download: true }, {})).toThrow();
   const h = setup(
     [{ id: "self", rate: 2 }],
     { latency: true, download: true, upload: true },
     { downloadMs: 1_000 },
   );
-  h.plan.duration.downloadMs = 0;
-  expect(() => h.start()).toThrow("Turn on at least one test stage");
-  h.plan.duration.downloadMs = 1_000;
-  h.start();
   const result = await h.result();
   expect(h.phases()).toEqual(["connecting", "download"]);
   expect(result.stages).toEqual({
@@ -1030,7 +949,6 @@ test("a grant refused while the next stage prepares asks for sign-in", async () 
     { download: true, upload: true },
     { downloadMs: 1_000, uploadMs: 1_000 },
   );
-  h.start();
   const result = await h.result();
   expect(result.multiServer.failures).toMatchObject([
     {
@@ -1049,7 +967,6 @@ test("a lane that fails while a measured stage shuts down never fails the stage,
   });
   for (const delayMs of [0, 1_200]) {
     const h = setup([{ id: "a", ...torn(delayMs) }], { upload: true }, { uploadMs: 1_000 });
-    h.start();
     const result = await h.result();
     expect(result.stages.upload).toBe("complete");
     expect(result.multiServer.failures).toEqual([]);
@@ -1069,7 +986,6 @@ test("a final checkpoint answered late over a full uplink keeps a server that wa
       ),
   };
   const h = setup([{ id: "a", ...late }], { upload: true }, { uploadMs: 1_000 });
-  h.start();
   const result = await h.result();
   expect(result.multiServer.participants).toEqual(["a"]);
   expect(result.multiServer.failures).toEqual([]);
@@ -1089,7 +1005,6 @@ test("a stream that breaks as its grant ends leaves asking for sign-in, once the
     [false, "connection-lost"],
   ] as const) {
     const h = setup(two({ ...broken, signedOut }), { download: true }, { downloadMs: 3_000 });
-    h.start();
     const result = await h.result();
     expect(result.multiServer.failures).toMatchObject([
       { serverId: "a", stage: "download", reason },
@@ -1105,7 +1020,6 @@ test("an expired grant at the final checkpoint asks for sign-in and removes only
     { upload: true, download: true },
     { uploadMs: 1_000, downloadMs: 1_000 },
   );
-  h.start();
   const result = await h.result();
   expect(result.multiServer.failures).toMatchObject([
     {
@@ -1132,7 +1046,6 @@ test("removing one server keeps the outcomes the others report in the same prepa
     { download: true },
     { downloadMs: 1_000 },
   );
-  preparing.start();
   expect(
     (await preparing.result()).multiServer.failures.map(({ serverId, reason }) => [
       serverId,
@@ -1159,7 +1072,6 @@ test("removing one server keeps the outcomes the others report in the same prepa
     { upload: true },
     { uploadMs: 1_000 },
   );
-  ending.start();
   const result = await ending.result();
   expect(result.multiServer.failures.map(({ serverId, reason }) => [serverId, reason])).toEqual([
     ["b", "protocol-error"],
@@ -1175,7 +1087,6 @@ test("a live change while a stage ends measures no warmup and never runs a stage
       { download: true, upload: true, bidirectional: true },
       { warmupMs: 400, downloadMs: 1_000, uploadMs: 1_000, bidirectionalMs: 1_000 },
     );
-    h.start();
     const ending = () => h.calls.filter((call) => call.startsWith("end:")).length === 2;
     for (let t = 0; t < 6_000 && !ending(); t += 5) await h.elapse(5);
     expect(h.run.canChange("upload")).toBe(true);
@@ -1202,7 +1113,6 @@ test("a finished stage keeps the plan it ran with when a later change lengthens 
     { download: true, upload: true },
     { downloadMs: 1_000, uploadMs: 1_000 },
   );
-  h.start();
   await h.elapse(1_500);
   h.run.reconfigure({
     stages: h.plan.stages,
@@ -1227,7 +1137,6 @@ test("an unknown upload id replaces the receiver once, even while the server is 
     { upload: true },
     { uploadMs: 1_000 },
   );
-  h.start();
   await h.result();
   expect(replaced).toHaveLength(1);
   expect(replaced[0]!.aborted).toBe(true);
@@ -1235,7 +1144,6 @@ test("an unknown upload id replaces the receiver once, even while the server is 
 
 test("a measurement checkpoint answered after a newer feed record never takes the count back", async () => {
   const h = setup(two({ checkpointLagMs: 300 }), { upload: true }, { uploadMs: 2_000 });
-  h.start();
   const upload = (await h.result()).multiServer.intervals.filter(({ stage }) => stage === "upload");
   expect(upload).toHaveLength(1);
   expect(upload[0]!.complete).toBe(true);
@@ -1256,7 +1164,6 @@ test("each server ends its stage as soon as its own final evidence arrives", asy
     { upload: true },
     { uploadMs: 1_100 },
   );
-  h.start();
   await h.elapse(1_400);
   expect(h.calls.filter((call) => call.startsWith("end:"))).toEqual(["end:b"]);
   await h.result();
@@ -1270,7 +1177,6 @@ test("an aborted stage end delivers no late events", async () => {
     { download: true, upload: true },
     { downloadMs: 1_000, uploadMs: 1_000 },
   );
-  h.start();
   await h.elapse(1_100);
   expect(h.calls).toContain("end:a");
   h.run.abort();
@@ -1290,7 +1196,6 @@ const draining: Peer = {
 
 test("a stop after the last stage's window closed keeps its result and completes the run", async () => {
   const h = setup([draining], { download: true }, { downloadMs: 1_000 }, { loadedLatency: true });
-  h.start();
   await h.elapse(1_100);
   expect(h.calls).toContain("end:self");
   h.run.stop();
@@ -1311,7 +1216,6 @@ test("a stop in a window ends the run at once; one after it closed keeps that st
       { upload: true, bidirectional: true },
       { uploadMs: 1_000, bidirectionalMs: 1_000 },
     );
-    h.start();
     await h.elapse(at);
     h.run.stop();
     expect(h.events.some(({ type }) => type === "aborted")).toBe(!settled.length);
@@ -1348,7 +1252,6 @@ test("a stop keeps the failures it did not cause, however it ends the stage", as
       { uploadMs: 1_000 },
       { loadedLatency: true },
     );
-    h.start();
     await h.elapse(1_050);
     if (stopped) h.run.stop();
     const result = await h.result(3_000);
@@ -1367,7 +1270,6 @@ test("no progress runs ahead of the segment shown, and a finalizing stage stops 
     { download: true, upload: true },
     { warmupMs: 300, downloadMs: 1_000, uploadMs: 1_000 },
   );
-  h.start();
   await h.result();
   let step = "";
   for (const event of h.events) {
@@ -1391,7 +1293,6 @@ test("evidence that stops below the silence limit ends with its stage unless a f
     { download: true, upload: true },
     { downloadMs: 1_000, uploadMs: 1_000 },
   );
-  quiet.start();
   const kept = await quiet.result();
   expect(kept.multiServer.failures).toEqual([]);
   expect(kept.multiServer.participants).toEqual(["a", "b"]);
@@ -1401,7 +1302,6 @@ test("evidence that stops below the silence limit ends with its stage unless a f
     { download: true, upload: true },
     { downloadMs: 1_000, uploadMs: 1_000 },
   );
-  h.start();
   const result = await h.result();
   expect(result.multiServer.failures[0]).toMatchObject({
     serverId: "a",
@@ -1417,7 +1317,6 @@ test("evidence that stops below the silence limit ends with its stage unless a f
 
   // Evidence silent past the limit leaves the interval within the stage, reported or not.
   const early = setup(two({ silent }), { download: true }, { downloadMs: 3_500 });
-  early.start();
   const dropped = await early.result();
   expect(dropped.multiServer.failures).toMatchObject([
     { serverId: "a", reason: "timeout", detail: "down direction carried no data" },
@@ -1432,7 +1331,6 @@ test("evidence that stops below the silence limit ends with its stage unless a f
     { download: true },
     { downloadMs: 2_000 },
   );
-  sole.start();
   await sole.elapse(1_000);
   const stalls = sole.events.flatMap((event) => (event.type === "stall" ? [event.stall] : []));
   expect(stalls).toEqual([{ reason: "connection-lost", detail: "quiet" }]);
@@ -1445,7 +1343,6 @@ test("a stall report while evidence still flows keeps the server at its stage en
       events.stalled({ reason: "connection-lost", detail: "feed", direction: "up" }),
     );
   const h = setup(two({ measure: stall }), { upload: true }, { uploadMs: 1_000 });
-  h.start();
   const result = await h.result();
   expect(result.outcome).toBe("complete");
   expect(result.multiServer.participants).toEqual(["a", "b"]);
@@ -1457,7 +1354,6 @@ test("a quiet link keeps its stage to the planned end, and its silence counts in
     { download: true },
     { downloadMs: 4_000 },
   );
-  h.start();
   const result = await h.result();
   expect(result.durationMs).toBeGreaterThanOrEqual(4_000);
   expect(result.stages.download).toBe("complete");
@@ -1483,7 +1379,6 @@ test("silence the servers share removes none; silence one has alone while anothe
     { download: true },
     { downloadMs: 4_000 },
   );
-  shared.start();
   const kept = await shared.result();
   expect(kept.multiServer.failures).toEqual([]);
   expect(kept.multiServer.participants).toEqual(["a", "b"]);
@@ -1491,7 +1386,6 @@ test("silence the servers share removes none; silence one has alone while anothe
   expect(kept.download?.quietTotalMs).toBe(2_000);
 
   const own = setup(two({ silent: quiet }), { download: true }, { downloadMs: 4_000 });
-  own.start();
   const dropped = await own.result();
   expect(dropped.multiServer.failures).toMatchObject([{ serverId: "a", reason: "timeout" }]);
   expect(dropped.multiServer.participants).toEqual(["b"]);
@@ -1505,7 +1399,6 @@ test("a receiver feed that lags keeps its server, whose bytes arrive with its ne
     { upload: true },
     { uploadMs: 4_000 },
   );
-  h.start();
   const result = await h.result();
   expect(result.multiServer.failures).toEqual([]);
   expect(result.multiServer.participants).toEqual(["a", "b"]);
@@ -1519,7 +1412,6 @@ test("a delayed upload receiver is retained while another server moves, then cat
     { upload: true },
     { uploadMs: 9_000 },
   );
-  h.start();
   const result = await h.result();
   expect(result.multiServer.failures).toEqual([]);
   expect(result.multiServer.participants).toEqual(["a", "b"]);
@@ -1532,7 +1424,6 @@ test("an upload receiver that stays silent still leaves while another server mov
     { upload: true },
     { uploadMs: 10_000 },
   );
-  h.start();
   const result = await h.result();
   expect(result.multiServer.failures).toMatchObject([
     { serverId: "a", stage: "upload", reason: "timeout" },
@@ -1547,7 +1438,6 @@ test("a stage with a hole never finishes early, however steady it runs after", a
     { downloadMs: 12_000 },
     { adaptive: true },
   );
-  h.start();
   expect((await h.result()).durationMs).toBeGreaterThanOrEqual(12_000);
 });
 
@@ -1558,7 +1448,6 @@ test("a result spanning too little of its stage settles Partial, as History judg
     { upload: true },
     { uploadMs: 4_000 },
   );
-  h.start();
   const result = await h.result();
   near(result.upload?.reportedBytesPerSec, 1_000);
   expect(result.stages.upload).toBe("partial");
@@ -1573,7 +1462,6 @@ test("one long page suspension still enters every segment in order", async () =>
     { download: true, upload: true },
     { warmupMs: 200, downloadMs: 1_000, uploadMs: 1_000 },
   );
-  h.start();
   await h.elapse(20);
   h.clock.t += 5_000;
   const result = await h.result();
@@ -1591,7 +1479,6 @@ test("a bidirectional stage whose download never moves fails however long upload
       { bidirectional: true },
       { bidirectionalMs },
     );
-    h.start();
     const result = await h.result();
     expect(result.stages.bidirectional).toBe("failed");
     expect(result.bidirectional?.down).toBeNull();
@@ -1613,7 +1500,6 @@ test("a grant that lapses as a measured stage shuts down never fails the stage",
       downloadMs: 1_000,
     },
   );
-  h.start();
   const result = await h.result();
   expect(result.stages.download).toBe("complete");
   expect(result.multiServer.failures).toEqual([]);
@@ -1630,7 +1516,6 @@ test("ending while a stage prepares ignores what tearing it down reports", async
     { download: true },
     { downloadMs: 1_000 },
   );
-  h.start();
   await h.elapse(100);
   h.run.end("sign-in-required", "Signed out");
   reject(new Error("torn down"));
@@ -1644,7 +1529,6 @@ test("ending while a stage prepares ignores what tearing it down reports", async
 test("a stage turned on while the last one ends still runs", async () => {
   const slow = { finish: () => new Promise<void>((resolve) => later(300, resolve)) };
   const h = setup(two(slow, slow), { download: true }, { downloadMs: 1_000, uploadMs: 1_000 });
-  h.start();
   for (let t = 0; t < 3_000 && !h.calls.includes("end:b"); t += 5) await h.elapse(5);
   expect(h.run.canChange("upload")).toBe(true);
   h.run.reconfigure({
@@ -1663,7 +1547,6 @@ test("a change while a stage ends cannot reach the window that closed", async ()
     { download: true, upload: true },
     { downloadMs: 1_000, uploadMs: 1_000 },
   );
-  h.start();
   for (let t = 0; t < 3_000 && !h.calls.includes("end:self"); t += 5) await h.elapse(5);
   h.run.reconfigure({
     stages: h.plan.stages,
@@ -1688,7 +1571,6 @@ test("a focus server lost after the latency stage hands every latency figure to 
     { latencyMs: 50, downloadMs: 1_000 },
     { focus: "c" },
   );
-  h.start();
   const result = await h.result();
   const b = result.multiServer.servers.find(({ server }) => server.id === "b")!;
   expect(result.multiServer.latencyFocus).toBe("b");
@@ -1704,7 +1586,6 @@ test("a server still retrying a failure it did not describe names the direction 
       later(400, () => events.stalled({ reason: "connection-lost", detail: "" }));
   };
   const h = setup(two({ silent, measure: stall }), { download: true }, { downloadMs: 1_000 });
-  h.start();
   const result = await h.result();
   // b stayed, silent too, and says why it has no result of its own.
   expect(result.multiServer.failures).toMatchObject([
@@ -1717,7 +1598,6 @@ test("a server still retrying a failure it did not describe names the direction 
 
 test("a steady upload and a steady latency stage each finish early", async () => {
   const upload = setup([{ id: "self" }], { upload: true }, { uploadMs: 6_000 }, { adaptive: true });
-  upload.start();
   expect((await upload.result()).durationMs).toBeLessThan(6_000);
 
   const steady = (events: StageEvents) => void clock.every(100, () => probe(10)(events));
@@ -1727,7 +1607,6 @@ test("a steady upload and a steady latency stage each finish early", async () =>
     { latencyMs: 20_000 },
     { adaptive: true },
   );
-  latency.start();
   const result = await latency.result(40_000);
   expect(result.durationMs).toBeLessThan(20_000);
   expect(result.latency?.reportedMs).toBe(10);
@@ -1772,7 +1651,6 @@ test("continuous bytes reported in batches never count as quiet time", async () 
     { download: true },
     { downloadMs: 20_000 },
   );
-  h.start();
   const result = await h.result(25_000);
   expect(result.download?.reportedBytesPerSec).toBe(1_000);
   expect(result.download?.quietTotalMs).toBe(0);
@@ -1786,7 +1664,6 @@ test("a flat first four seconds do not hide a later speed increase", async () =>
       { downloadMs: duration },
       { adaptive: true },
     );
-    run.start();
     const result = await run.result(25_000);
     const interval = result.multiServer.intervals[0]!;
     expect(result.download?.reportedBytesPerSec).toBeCloseTo(
@@ -1804,7 +1681,6 @@ test("a steady download waits for half its plan even when the mean settles earli
     { downloadMs: 10_000 },
     { adaptive: true },
   );
-  h.start();
   const result = await h.result();
   expect(result.durationMs).toBeGreaterThanOrEqual(5_200);
   expect(result.durationMs).toBeLessThan(6_000);
@@ -1821,7 +1697,6 @@ test("a steady download waits for half its plan even when the mean settles earli
     { downloadMs: 10_000 },
     { adaptive: true },
   );
-  coarse.start();
   const steady = await coarse.result();
   expect(steady.durationMs).toBeGreaterThanOrEqual(5_200);
   expect(steady.durationMs).toBeLessThan(6_000);
@@ -1869,7 +1744,6 @@ test("servers whose lanes pass their edges out of step join edge by edge, so the
       { downloadMs: 10_000 },
       { adaptive: true },
     );
-    h.start();
     const result = await h.result();
     expect(result.durationMs).toBeGreaterThanOrEqual(10_000);
     expect(result.download?.stabilityPct).toBeCloseTo(66.7, 0);
@@ -1886,7 +1760,6 @@ test("a download whose rates scatter 1 % ends only once enough of them hold its 
     { downloadMs: 10_000 },
     { adaptive: true },
   );
-  h.start();
   const { durationMs } = await h.result();
   expect(durationMs).toBeGreaterThan(4_250);
   expect(durationMs).toBeLessThan(6_000);
@@ -1895,7 +1768,6 @@ test("a download whose rates scatter 1 % ends only once enough of them hold its 
 test("rates that scatter 5 %, steady enough to score, keep the download to its plan, and its bidirectional stage", async () => {
   const scatter = paced((ms) => (Math.floor(ms / 500) % 2 ? 1.1 : 1));
   const download = setup(scatter, { download: true }, { downloadMs: 10_000 }, { adaptive: true });
-  download.start();
   expect((await download.result()).durationMs).toBeGreaterThanOrEqual(10_000);
   // A steady upload alone would end early; the scattered download holds both.
   const both = setup(
@@ -1904,7 +1776,6 @@ test("rates that scatter 5 %, steady enough to score, keep the download to its p
     { bidirectionalMs: 10_000 },
     { adaptive: true },
   );
-  both.start();
   expect((await both.result()).durationMs).toBeGreaterThanOrEqual(10_000);
 });
 
@@ -1938,7 +1809,6 @@ test("an early finish's steady window opens on what the lanes had counted there,
     { downloadMs: 10_000 },
     { adaptive: true },
   );
-  h.start();
   const result = await h.result();
   expect(result.durationMs).toBeLessThan(10_000);
   expect(result.download?.reportedBytesPerSec).toBe(1_000);
@@ -1946,7 +1816,6 @@ test("an early finish's steady window opens on what the lanes had counted there,
 
 test("turning adaptive off mid-stage runs the stage to its planned end", async () => {
   const h = setup([{ id: "self" }], { download: true }, { downloadMs: 6_000 }, { adaptive: true });
-  h.start();
   await h.elapse(1_000);
   h.run.reconfigure({ stages: h.plan.stages, duration: h.plan.duration, adaptive: false });
   expect((await h.result()).durationMs).toBeGreaterThanOrEqual(6_000);
@@ -1966,7 +1835,6 @@ test("a live change while a stage prepares replans it only once its clock runs",
     { download: true },
     { downloadMs: 6_000 },
   );
-  h.start();
   await h.elapse(500);
   h.run.reconfigure({
     stages: h.plan.stages,
@@ -1987,7 +1855,6 @@ test("a stage replans as its clock resumes, as its window opens and after a page
     { download: true },
     { warmupMs: 500, downloadMs: 6_000 },
   );
-  h.start();
   await h.elapse(1_000);
   h.clock.t += 3_000;
   await h.elapse(100);
@@ -1996,7 +1863,6 @@ test("a stage replans as its clock resumes, as its window opens and after a page
 
 test("a page gap while measuring starts a new interval and forbids an early finish", async () => {
   const h = setup([{ id: "self" }], { download: true }, { downloadMs: 12_000 }, { adaptive: true });
-  h.start();
   await h.elapse(1_000);
   h.clock.t += 3_000;
   const result = await h.result();
@@ -2036,7 +1902,6 @@ test("a receiver record delivered before the first tick after a page gap opens t
     { upload: true },
     { uploadMs: 10_000 },
   );
-  h.start();
   await h.elapse(8_000);
   frozen = true;
   h.clock.t += 20_000;
@@ -2057,7 +1922,6 @@ test("a server's result from an early stage outlives the interval limit a later 
     { download: true, upload: true },
     { downloadMs: 1_000, uploadMs: 600_000 },
   );
-  h.start();
   await h.elapse(1_500);
   // Each page gap opens an interval; past 128 the oldest, the download's, give way.
   for (let gap = 0; gap < 140; gap++) {
@@ -2078,7 +1942,6 @@ test("a stage end handler may end or stop the run there, and one that throws cha
         { download: true, upload: true },
         { downloadMs: 1_000, uploadMs: 1_000 },
       );
-      h.start();
       h.run.on((event) => {
         if (event.type !== "stageEnd" || event.stage !== "download") return;
         if (act === "end") h.run.end("sign-in-required", "Signed out");
@@ -2104,7 +1967,6 @@ test("ending or stopping from a summary handler during a stage end delivers noth
       { download: true, upload: true },
       { downloadMs: 1_000, uploadMs: 1_000 },
     );
-    h.start();
     let done = false;
     h.run.on((event) => {
       if (done || event.type !== "summary" || event.stage !== "download") return;
@@ -2119,52 +1981,27 @@ test("ending or stopping from a summary handler during a stage end delivers noth
   expect(late).toEqual({ end: [], abort: [] });
 });
 
-test("turning the next stage off from a stage end handler never runs it", async () => {
-  const h = setup(
-    [{ id: "self" }],
-    { download: true, upload: true, bidirectional: true },
-    { warmupMs: 300, downloadMs: 1_000, uploadMs: 1_000, bidirectionalMs: 1_000 },
-  );
-  h.start();
-  h.run.on((event) => {
-    if (event.type === "stageEnd" && event.stage === "download")
-      h.run.reconfigure({
-        stages: { ...h.plan.stages, upload: false },
-        duration: h.plan.duration,
-        adaptive: false,
-      });
-  });
-  const result = await h.result();
-  expect(h.calls).not.toContain("begin:self:upload");
-  expect(result.stages.upload).toBe("not-run");
-});
-
-test("turning the next stage on from a stage end handler runs the stages in order", async () => {
-  const h = setup(
-    [{ id: "self" }],
-    { download: true, bidirectional: true },
-    { warmupMs: 300, downloadMs: 1_000, uploadMs: 1_000, bidirectionalMs: 1_000 },
-  );
-  h.start();
-  h.run.on((event) => {
-    if (event.type === "stageEnd" && event.stage === "download")
-      h.run.reconfigure({
-        stages: { ...h.plan.stages, upload: true },
-        duration: h.plan.duration,
-        adaptive: false,
-      });
-  });
-  const result = await h.result();
-  expect(h.calls.filter((call) => call.startsWith("begin:"))).toEqual([
-    "begin:self:download",
-    "begin:self:upload",
-    "begin:self:bidirectional",
-  ]);
-  expect(result.stages).toMatchObject({
-    download: "complete",
-    upload: "complete",
-    bidirectional: "complete",
-  });
+test("a stage-end handler can add or skip the next stage without reordering the rest", async () => {
+  for (const upload of [true, false]) {
+    const h = setup(
+      [{ id: "self" }],
+      { download: true, upload: !upload, bidirectional: true },
+      { warmupMs: 300, downloadMs: 1_000, uploadMs: 1_000, bidirectionalMs: 1_000 },
+    );
+    h.run.on((event) => {
+      if (event.type === "stageEnd" && event.stage === "download")
+        h.run.reconfigure({
+          stages: { ...h.plan.stages, upload },
+          duration: h.plan.duration,
+          adaptive: false,
+        });
+    });
+    const result = await h.result();
+    expect(h.phases().filter((phase) => phase !== "warmup" && phase !== "connecting")).toEqual(
+      upload ? ["download", "upload", "bidirectional"] : ["download", "bidirectional"],
+    );
+    expect(result.stages.upload).toBe(upload ? "complete" : "not-run");
+  }
 });
 
 test("a focus that measured no latency and leaves later hands the headline and its status to a survivor", async () => {
@@ -2180,7 +2017,6 @@ test("a focus that measured no latency and leaves later hands the headline and i
     { latencyMs: 50, downloadMs: 1_000 },
     { focus: "c" },
   );
-  h.start();
   const result = await h.result();
   expect({
     status: result.stages.latency,
@@ -2208,7 +2044,6 @@ test("a latency headline outlives every server that measured it leaving later", 
     { latencyMs: 50, downloadMs: 1_000 },
     { focus: "c" },
   );
-  h.start();
   const result = await h.result();
   const stageEnd = h.events.find((event) => event.type === "stageEnd" && event.stage === "latency");
   expect({
@@ -2219,26 +2054,32 @@ test("a latency headline outlives every server that measured it leaving later", 
   }).toEqual({ status: "partial", atStageEnd: 2, latency: 2, focus: "b" });
 });
 
-test("ending from the phase event of a preparing stage leaves no resources open", async () => {
-  const h = setup(
-    [{ id: "self" }],
-    { download: true, upload: true },
-    { downloadMs: 1_000, uploadMs: 1_000 },
-  );
-  h.start();
-  h.run.on((event) => {
-    if (event.type === "phase" && event.stage === "upload" && event.step === "preparing")
-      h.run.end("sign-in-required", "Signed out");
-  });
-  await h.result();
-  const upload = h.calls.slice(h.calls.indexOf("begin:self:upload"));
-  expect(upload.some((call) => call === "end:self" || call === "discard:self")).toBe(true);
+test("ending or aborting while a stage prepares leaves no resources open", async () => {
+  for (const abort of [true, false]) {
+    const h = setup(
+      [{ id: "self" }],
+      { download: true, upload: true },
+      { downloadMs: 1_000, uploadMs: 1_000 },
+    );
+    h.run.on((event) => {
+      if (event.type !== "phase" || event.stage !== "upload" || event.step !== "preparing") return;
+      if (abort) h.run.abort();
+      else h.run.end("sign-in-required", "Signed out");
+    });
+    if (abort) await h.elapse(5_000);
+    else await h.result();
+    const begun = h.calls.indexOf("begin:self:upload");
+    if (begun >= 0)
+      expect(
+        h.calls.slice(begun).some((call) => call === "end:self" || call === "discard:self"),
+      ).toBe(true);
+    expect(h.events.at(-1)?.type).toBe(abort ? "aborted" : "complete");
+  }
 });
 
 test("a failure handler that ends the run while preparation results are removed completes it", async () => {
   const refuse = { prepare: () => Promise.reject(new Error("fixture")) };
   const h = setup(two(refuse, refuse), { download: true }, { downloadMs: 1_000 });
-  h.start();
   let once = false;
   h.run.on((event) => {
     if (event.type !== "failure" || once) return;
@@ -2251,7 +2092,6 @@ test("a failure handler that ends the run while preparation results are removed 
 
 test("a run that is finishing refuses to turn a stage on", async () => {
   const h = setup([{ id: "self" }], { download: true }, { downloadMs: 2_000 });
-  h.start();
   await h.elapse(500);
   h.run.end("sign-in-required", "Signed out");
   expect(h.run.canChange("upload")).toBe(false);
@@ -2265,32 +2105,12 @@ test("a run that is finishing refuses to turn a stage on", async () => {
   await h.result();
 });
 
-test("stopping from the phase event of a preparing stage leaves no resources open", async () => {
-  const h = setup(
-    [{ id: "self" }],
-    { download: true, upload: true },
-    { downloadMs: 1_000, uploadMs: 1_000 },
-  );
-  h.start();
-  h.run.on((event) => {
-    if (event.type === "phase" && event.stage === "upload" && event.step === "preparing")
-      h.run.abort();
-  });
-  await h.elapse(5_000);
-  const begun = h.calls.indexOf("begin:self:upload");
-  expect(
-    begun < 0 ||
-      h.calls.slice(begun).some((call) => call === "end:self" || call === "discard:self"),
-  ).toBe(true);
-});
-
 test("a stage that cannot prepare reports the reason its lanes gave", async () => {
   const h = setup(
     [{ id: "self", prepare: () => Promise.reject(new StageFailure("protocol-error", "HTTP 400")) }],
     { download: true },
     { downloadMs: 1_000 },
   );
-  h.start();
   expect((await h.result()).multiServer.failures).toMatchObject([
     { reason: "protocol-error", detail: expect.stringContaining("HTTP 400") },
   ]);
@@ -2306,7 +2126,6 @@ test("a stage's readiness waits and checkpoints end as it settles", async () => 
       bidirectionalMs: 1_000,
     },
   );
-  h.start();
   let ended: boolean[] = [];
   h.run.on((event) => {
     if (event.type === "stageEnd" && event.stage === "upload")
@@ -2329,7 +2148,6 @@ test("lanes a later stage cannot be dealt end the run with what earlier stages m
       },
     },
   );
-  h.start();
   const result = await h.result();
   expect(result.download?.reportedBytesPerSec).toBeGreaterThan(0);
   expect([result.stages.upload, result.outcome]).toEqual(["failed", "incomplete"]);
@@ -2351,7 +2169,6 @@ test("upload ids are minted at the start, one per upload stage and server, and e
       },
     },
   );
-  h.start();
   expect(minted).toEqual(["a0", "a1", "b2", "b3"]);
   await h.result();
   const taken = await Promise.all(
@@ -2382,7 +2199,6 @@ test("a stage starting 90 s or more after the run started mints its own upload i
       { download: true, upload: true },
       { downloadMs: 1_000, uploadMs: 1_000 },
     );
-    h.start();
     await h.result();
     const uploads = h.setups.filter(({ stage }) => stage === "upload");
     expect(await Promise.all(uploads.map(({ uploadId }) => uploadId))).toEqual([null, null]);

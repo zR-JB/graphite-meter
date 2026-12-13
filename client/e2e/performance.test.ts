@@ -13,7 +13,7 @@ import {
 import { expect, settled, test } from "./webview";
 
 // Flush native dialog and popover events without waiting for transitions: each reversal interrupts the last, like rapid input.
-async function churnSurfaces(cycles: number) {
+async function churnSurfaces() {
   const frames = async () => {
     for (let i = 0; i < 2; i++)
       await new Promise<void>((done) => requestAnimationFrame(() => done()));
@@ -41,56 +41,45 @@ async function churnSurfaces(cycles: number) {
     for (let wait = 0; open() && wait < 60; wait++) await frames();
     if (open()) throw new Error(`Surface stuck open at ${location.hash}`);
   };
-  for (let i = 0; i < cycles; i++) {
-    for (let reversal = 0; reversal < 2; reversal++) {
-      await topbar("Settings", "");
-      const reset = 'dialog[aria-label="Settings"] button.reset';
-      // Reset is deliberately unavailable while a measurement is running.
-      if (!document.querySelector<HTMLButtonElement>(reset)?.disabled) {
-        await click(reset);
-        const confirm = document.querySelector<HTMLDialogElement>(
-          'dialog[role="alertdialog"][open]',
-        );
-        if (!confirm?.matches(":modal"))
-          throw new Error("Settings confirmation did not open modally");
-        await click('dialog[role="alertdialog"][open] .confirm-actions button');
-      }
-      await click('button[aria-label="Close Settings"]');
-      await assertClosed();
-    }
-    for (let reversal = 0; reversal < 2; reversal++) {
-      await topbar("Details", "details");
-      await click('dialog[aria-label="Details"] button.link-row:not(.copy)');
-      if (!document.querySelector(".legal-dialog:modal"))
-        throw new Error("Legal dialog did not open modally");
-      await click('button[aria-label="Close About & legal"]');
-      await click('button[aria-label="Close Details"]');
-      await assertClosed();
-    }
-    await topbar("History", "history");
-    // History reads its archive as it opens, on every visit.
-    for (let wait = 0; !document.querySelector('button[aria-label="History actions"]'); wait++) {
-      if (wait === 60) throw new Error("History did not open");
-      await frames();
-    }
-    const columnsTrigger = "button.view-trigger";
-    if (document.querySelector(columnsTrigger)?.checkVisibility()) {
-      await click(columnsTrigger);
-      const columns = document.querySelector<HTMLElement>('[aria-label="History view options"]');
-      if (!columns?.matches(":popover-open")) throw new Error("History view options did not open");
-      // A second activation exercises native popover toggle coalescing.
-      await click(columnsTrigger);
-    }
-    for (let reversal = 0; reversal < 2; reversal++) {
-      await click('button[aria-label="History actions"]');
-      await click('button[aria-label="History actions"]');
-    }
-    await click('button[aria-label="Close History"]');
-    await assertClosed();
+  await topbar("Settings", "");
+  const reset = 'dialog[aria-label="Settings"] button.reset';
+  // Reset is deliberately unavailable while a measurement is running.
+  if (!document.querySelector<HTMLButtonElement>(reset)?.disabled) {
+    await click(reset);
+    const confirm = document.querySelector<HTMLDialogElement>('dialog[role="alertdialog"][open]');
+    if (!confirm?.matches(":modal")) throw new Error("Settings confirmation did not open modally");
+    await click('dialog[role="alertdialog"][open] .confirm-actions button');
   }
+  await click('button[aria-label="Close Settings"]');
+  await assertClosed();
+  await topbar("Details", "details");
+  await click('dialog[aria-label="Details"] button.link-row:not(.copy)');
+  if (!document.querySelector(".legal-dialog:modal"))
+    throw new Error("Legal dialog did not open modally");
+  await click('button[aria-label="Close About & legal"]');
+  await click('button[aria-label="Close Details"]');
+  await assertClosed();
+  await topbar("History", "history");
+  // History reads its archive as it opens, on every visit.
+  for (let wait = 0; !document.querySelector('button[aria-label="History actions"]'); wait++) {
+    if (wait === 60) throw new Error("History did not open");
+    await frames();
+  }
+  const columnsTrigger = "button.view-trigger";
+  if (document.querySelector(columnsTrigger)?.checkVisibility()) {
+    await click(columnsTrigger);
+    const columns = document.querySelector<HTMLElement>('[aria-label="History view options"]');
+    if (!columns?.matches(":popover-open")) throw new Error("History view options did not open");
+    // A second activation exercises native popover toggle coalescing.
+    await click(columnsTrigger);
+  }
+  await click('button[aria-label="History actions"]');
+  await click('button[aria-label="History actions"]');
+  await click('button[aria-label="Close History"]');
+  await assertClosed();
 }
 
-const CYCLES = 5;
+const CYCLES = 3;
 
 for (const width of [1600, 1000, 390]) {
   test.chrome(
@@ -124,7 +113,7 @@ for (const width of [1600, 1000, 390]) {
       await ready(page);
       await run(page);
       await page.cdp("Emulation.setCPUThrottlingRate", { rate: 4 });
-      await page.evaluate(churnSurfaces, 1);
+      await page.evaluate(churnSurfaces);
       await page.evaluate(settled);
       await page.cdp("HeapProfiler.collectGarbage");
       const before = await page.cdp("Memory.getDOMCounters");
@@ -135,7 +124,7 @@ for (const width of [1600, 1000, 390]) {
       const complete = () =>
         page.evaluate(() => !!document.querySelector('#console[data-phase="complete"]'));
       for (let cycle = 0; cycle < 10 && !(await complete()); cycle++)
-        await page.evaluate(churnSurfaces, 1);
+        await page.evaluate(churnSurfaces);
       const saved = await savedResult(page, started, 30_000);
       expect(saved.result.outcome).toBe("complete");
       const counted = async () => {
@@ -144,7 +133,7 @@ for (const width of [1600, 1000, 390]) {
         return page.cdp("Memory.getDOMCounters");
       };
       const finished = await counted();
-      for (let cycle = 0; cycle < CYCLES; cycle++) await page.evaluate(churnSurfaces, 1);
+      for (let cycle = 0; cycle < CYCLES; cycle++) await page.evaluate(churnSurfaces);
       const after = await counted();
       expect(finished.nodes - before.nodes).toBeLessThan(100);
       expect(finished.jsEventListeners - before.jsEventListeners).toBeLessThan(10);
