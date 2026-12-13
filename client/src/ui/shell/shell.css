@@ -378,7 +378,9 @@
     inset: var(--topbar-h) var(--space-2) var(--space-2) auto;
     width: min(var(--sheet-w), 100vw - var(--space-6));
     transform: var(--closed);
-    transition: transform var(--dur-sheet) var(--ease-out);
+    &:not([data-rest]) {
+      transition: transform var(--dur-sheet) var(--ease-out);
+    }
     &.left {
       --closed: translateX(calc(-100% - var(--space-4)));
       inset: var(--topbar-h) auto var(--space-2) var(--space-2);

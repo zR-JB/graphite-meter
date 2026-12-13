@@ -11,13 +11,13 @@ use crate::{
 use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use graphite_meter_http3::{RequestStream, webtransport::Session};
+use graphite_meter_proto::lane::DOWNLOAD_DATAGRAM_BYTES;
 use http::HeaderMap;
 use std::time::Duration;
 use tokio::time::sleep;
 
 /// An establish-only download session closes after this long; its answer is the handshake.
 const VERIFY_LINGER: Duration = Duration::from_secs(5);
-const DATAGRAM_BYTES: usize = 1000;
 /// A datagram flood yields after this many sends, so sibling sessions run without a handoff per packet.
 const DATAGRAM_YIELD_BATCH: usize = 16;
 const LANE_WRITE_BYTES: usize = 16 << 10;
@@ -150,7 +150,7 @@ async fn download_stream(session: &Session, source: &DownloadSource, lane: &Lane
 /// Repeats `source`'s bytes in datagrams until the session ends or refuses one.
 async fn flood(session: &Session, source: &DownloadSource) {
     let count = source.remaining();
-    let Some(full) = source.peek(DATAGRAM_BYTES) else {
+    let Some(full) = source.peek(DOWNLOAD_DATAGRAM_BYTES) else {
         return;
     };
     let tail = (count % full.len() as u64) as usize;

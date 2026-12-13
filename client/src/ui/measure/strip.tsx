@@ -51,8 +51,7 @@ interface StripProps {
   buckets: () => readonly LatencyBucket[];
   start: () => number;
   span: () => number;
-  common: () => number | null;
-  /** Transfer plots share both scales. The full-height idle plot uses its own range. */
+  /** Transfer plots share a rate scale. The full-height idle plot uses its own range. */
   ceiling: () => number;
   latencyTop: () => number;
   /** The idle median is drawn across the track. */
@@ -152,7 +151,7 @@ export function StageGraph(props: StripProps): HTMLElement {
   const sizes = measure({ plot, track });
   const plotWidth = computed(() => sizes.plot().width);
   const width = () => (trackOnly ? sizes.track().width : plotWidth());
-  const scale = computed(() => stripScale(props.start(), props.span(), props.common(), width()));
+  const scale = computed(() => stripScale(props.start(), props.span(), width()));
   const axisMs = computed(() => scale().axisMs);
   const divisions = computed(() => (width() >= 240 && axisMs() % 400 === 0 ? 4 : 2));
 

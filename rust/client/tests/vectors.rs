@@ -320,8 +320,10 @@ fn the_wire_rate_matches_the_browser_s_model() {
             protocol,
         };
         let family = serde_json::from_value(case["ipVersion"].clone()).unwrap();
-        let expected = case["multiplier"].as_f64().unwrap();
-        let got = wire::multiplier(&path, family);
-        assert!((got - expected).abs() < 1e-6, "{case}: {got}");
+        for (direction, key) in [(Direction::Down, "down"), (Direction::Up, "up")] {
+            let expected = case[key].as_f64().unwrap();
+            let got = wire::multiplier(&path, family, direction);
+            assert!((got - expected).abs() < 5e-10, "{case} {key}: {got}");
+        }
     }
 }

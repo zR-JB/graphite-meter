@@ -12,9 +12,10 @@ import type {
 import { STAGES, type Stage } from "../../engine/run/schedule";
 import {
   fmtBytes,
+  fmtDuration,
   speedChange,
   fmtCount,
-  fmtDuration,
+  quietDuration,
   fmtLatencyRange,
   fmtMs,
   fmtPercent,
@@ -221,9 +222,6 @@ const idleFacts = (idle: LatencySummary | null): Known => ({
   timeouts: idle?.probeCount ? fmtPercent((100 * idle.timeoutCount) / idle.probeCount) : undefined,
 });
 
-/** Time without data shows from half a second. */
-const noData = (ms: number | undefined) => (ms !== undefined && ms >= 500 ? fmtDuration(ms) : null);
-
 const STACK = ["application-framing", "tls-records", "transport", "ip", "ethernet"];
 
 /** From half a percent of overhead the wire rate sits under the headline, its layers in its tip. */
@@ -319,7 +317,7 @@ export function settledCard(
       unit: shown.unit,
       pair: shown.pair,
       wire: showWire && complete && combined !== null ? wire(lanes?.wire, combined, units) : null,
-      noData: noData(Math.max(lanes?.down?.quietMs ?? 0, lanes?.up?.quietMs ?? 0)),
+      noData: quietDuration(Math.max(lanes?.down?.quietTotalMs ?? 0, lanes?.up?.quietTotalMs ?? 0)),
       facts: facts(stage, {
         stability:
           complete && lanes?.down && lanes.up
@@ -338,7 +336,7 @@ export function settledCard(
     figure: reading.figure,
     unit: reading.unit,
     wire: showWire && complete ? wire(result.wire, result.reportedBytesPerSec, units) : null,
-    noData: noData(result.quietMs),
+    noData: quietDuration(result.quietTotalMs),
     facts: facts(stage, {
       peak: fmtRate(result.peakBytesPerSec, units),
       stability: complete ? percent(result.stabilityPct) : undefined,
@@ -496,8 +494,8 @@ export function changeLine(
   stage: Stage,
   lens: string,
   units: RateUnits,
-): string {
-  if (stage === "latency" || !details) return "";
+): { label: string; tip: string } | null {
+  if (stage === "latency" || !details) return null;
   const named = !lens && details.servers.length > 1;
   const lines = details.servers.flatMap(({ server, ...own }) => {
     if (lens && server.id !== lens) return [];
@@ -512,11 +510,32 @@ export function changeLine(
       (result?.changes ?? []).map((change) => {
         const text = speedChange(change, units);
         const said = stage === "bidirectional" ? `${STAGE[lane].label} ${lower(text)}` : text;
-        return named ? `${server.name}: ${lower(said)}` : said;
+        return { change, text: named ? `${server.name}: ${lower(said)}` : said };
       }),
     );
   });
-  return lines.map((line, index) => (index && !named ? lower(line) : line)).join("; ");
+  const first = lines[0];
+  if (!first) return null;
+  const { atMs, fromBytesPerSec: from, toBytesPerSec: to } = first.change;
+  const delta = Math.round((to / from - 1) * 100);
+  const label =
+    lines.length > 1
+      ? `${lines.length} speed changes`
+      : `Speed ${Number.isFinite(delta) ? `${delta > 0 ? "+" : ""}${delta}%` : "changed"} at ${fmtDuration(atMs)}`;
+  const interval = Array.isArray(details.intervals)
+    ? details.intervals.findLast(
+        (entry) => entry?.stage === stage && entry.complete && entry.headline,
+      )
+    : null;
+  const steady =
+    !lens &&
+    interval?.headline &&
+    interval.full &&
+    interval.headline.startMs > interval.full.startMs;
+  const average = steady
+    ? "The result averages the steady part at the end."
+    : "The result averages the measured interval, including speed changes.";
+  return { label, tip: [label, ...lines.map(({ text }) => text), average].join("\n") };
 }
 
 /** Speaks a completed run once in card order, with each headline, its status if not complete and latency's jitter. */

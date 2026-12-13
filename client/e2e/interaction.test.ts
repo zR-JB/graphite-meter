@@ -262,9 +262,13 @@ test.chrome(
     const stage = page.locator(".measurement-stage");
     await expect
       .poll(() => stage.evaluate((el: Element) => el.scrollHeight - el.clientHeight))
-      .toBe(0);
+      .toBeGreaterThan(0);
+    const controls = page.locator(".station");
+    const bottom = () => controls.evaluate((el: HTMLElement) => el.getBoundingClientRect().bottom);
+    const dock = await bottom();
+    expect(dock).toBeLessThanOrEqual(await page.evaluate(() => innerHeight));
     await page.locator('.dial-choices [data-tone="latency"]').click();
-    await page.locator(".latency-comparison").click();
+    await expect(page.locator(".latency-panel .live-profile")).toBeVisible();
     const graph = page.locator('.results .card[data-tone="latency"] .graph');
     await stage.evaluate((el: Element) => el.scrollTo(0, 0));
     const before = await stage.evaluate((el: Element) => el.scrollTop);
@@ -281,6 +285,7 @@ test.chrome(
       .poll(() => page.evaluate(() => (window as any).restedAt ?? -1))
       .toBeGreaterThan(Math.max(before, scrolled));
     await expect(readout).toHaveCount(0);
+    expect(Math.abs((await bottom()) - dock)).toBeLessThan(2);
 
     const at = await center(graph);
     await page.touch("start", at.x - 40, at.y);
@@ -298,8 +303,7 @@ test.chrome(
     await page.getByRole("button", { name: /start over$/ }).click();
     await expect(page.locator(".connection")).toBeVisible();
     await page.getByRole("button", { name: "Start test", exact: true }).click();
-    await expect(page.locator(".latency-comparison")).toBeVisible();
-    await expect(page.locator(".latency-comparison")).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator(".latency-panel .live-profile")).toBeVisible();
   },
 );
 
@@ -486,7 +490,10 @@ test.chrome("a pinch on a phone's sheet zooms the page and leaves the sheet open
 test("a graph's reading stays inside a narrow card wherever it reads", async (page) => {
   await page.setViewportSize({ width: 960, height: 720 });
   await open(page, home.http, {
-    config: { ...baseConfig, stages: { ...baseConfig.stages, bidirectional: true } },
+    config: {
+      stages: { ...baseConfig.stages, bidirectional: true },
+      duration: { ...baseConfig.duration, bidirectionalMs: 2_000 },
+    },
   });
   await run(page);
   const graph = page.locator('.results .card[data-tone="bidirectional"] .graph');
@@ -507,17 +514,34 @@ test("a graph's reading stays inside a narrow card wherever it reads", async (pa
   await page.press("Home");
   const first = await position();
   await page.press("ArrowRight");
-  expect(await position()).toBeGreaterThan(first);
+  const at = await position();
+  expect(at).toBeGreaterThan(first);
   const guides = page.locator('.results .plot .cursor:not([visibility="hidden"])');
   await expect(guides).toHaveCount(3);
-  const [down, up] = await guides.all((nodes: Element[]) =>
-    nodes.map((line) => Number(line.getAttribute("x1"))),
+  const offsets = await guides.all((nodes: Element[]) =>
+    nodes.map((line) => {
+      const strip = line.closest(".graph")!;
+      const end =
+        Number.parseFloat(strip.querySelector(".time-axis :last-child")!.textContent!) * 1000;
+      const width = line.closest(".plot")!.getBoundingClientRect().width;
+      const elapsed = (Number(line.getAttribute("x1")) * end) / width;
+      return {
+        elapsed,
+        msPerPx: end / width,
+        span: Number(strip.getAttribute("aria-valuemax")),
+        end,
+      };
+    }),
   );
-  expect(Math.abs(down! - up!)).toBeLessThanOrEqual(1);
+  for (const { elapsed, msPerPx, span, end } of offsets) {
+    expect(Math.abs(elapsed - at)).toBeLessThanOrEqual(msPerPx + 1);
+    expect(Math.abs(span - end)).toBeLessThanOrEqual(100);
+  }
   await page.press("ArrowLeft");
   expect(await position()).toBe(first);
   await page.press("End");
   expect(await position()).toBeGreaterThan(first);
+  await expect(guides).toHaveCount(1);
   await page.press("Escape");
   await expect(guides).toHaveCount(0);
   for (const at of [0.05, 0.5, 0.95]) {
@@ -710,7 +734,7 @@ test("starting over from the logo clears the live dial and plots even after idle
   expect(await painted()).toEqual([]);
 });
 
-test("Start stays below the estimate and clear of hidden plots across layouts and latency changes", async (page) => {
+test("Start and the duration presets stay usable across layouts and latency changes", async (page) => {
   await open(page, home.http);
   await ready(page);
   const paths = page.locator(".connection dl > div");
@@ -733,10 +757,10 @@ test("Start stays below the estimate and clear of hidden plots across layouts an
             .getBoundingClientRect();
           const x = r.x + r.width / 2;
           return (
-            r.top >= estimate.bottom &&
+            (r.left > estimate.right ||
+              (r.top >= estimate.bottom && Math.abs(x - (estimate.x + estimate.width / 2)) <= 1)) &&
             r.bottom <= innerHeight &&
-            document.querySelector(".connection")!.getBoundingClientRect().bottom <= innerHeight &&
-            Math.abs(x - (estimate.x + estimate.width / 2)) <= 1 &&
+            r.top >= 0 &&
             key.contains(document.elementFromPoint(x, r.y + r.height / 2)) &&
             [...document.querySelectorAll(".record, .latency-panel")].every(
               (el) =>
@@ -747,6 +771,9 @@ test("Start stays below the estimate and clear of hidden plots across layouts an
       )
       .toBe(true);
   }
+  const quick = page.getByRole("group", { name: "Test duration" });
+  await quick.getByRole("button", { name: "Long" }).click();
+  await expect(page.locator('.chip[data-tone="download"] .chip-tag')).toContainText("20 s");
   await page.getByRole("switch", { name: /^Latency stage/ }).click();
   await expect(paths).toHaveCount(1);
   const settings = await openSettings(page);

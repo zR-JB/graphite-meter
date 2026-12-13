@@ -114,11 +114,6 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
       !run.preparing();
     untrack(() => servers.showMetadata(wanted));
   });
-  // A confirmation belongs to the visible sheet.
-  effect(() => {
-    if (!shell.shown("settings")) confirming.set(false);
-  });
-
   // The groups wait for the catalog's first answer, so the server list's length moves nothing; a retry keeps them.
   let seen = false;
   const answered = computed(() => (seen ||= !!servers.catalog() || !servers.loading()));
@@ -182,9 +177,51 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
     refused.set(null);
   };
 
+  const empty = signal(false);
+  const filter = (field: HTMLInputElement) => {
+    const terms = field.value.trim().toLowerCase().split(/\s+/);
+    const panel = field.closest(".settings")!;
+    let found = false;
+    for (const section of panel.querySelectorAll<HTMLElement>(":scope > .group, :scope > .reset")) {
+      const text = section.textContent.toLowerCase();
+      section.hidden = !terms.every((term) => text.includes(term));
+      found ||= !section.hidden;
+    }
+    empty.set(!found);
+    panel.closest(".sheet-body")!.scrollTop = 0;
+  };
+  const search = (
+    <input
+      type="search"
+      aria-label="Find settings"
+      placeholder="Find settings"
+      autocomplete="off"
+      disabled={() => !answered()}
+      oninput={(event) => filter(event.currentTarget)}
+      onkeydown={(event) => {
+        if (event.key !== "Escape" || !event.currentTarget.value || event.isComposing) return;
+        event.preventDefault();
+        event.currentTarget.value = "";
+        filter(event.currentTarget);
+      }}
+    />
+  ) as HTMLInputElement;
+  effect(() => {
+    if (shell.shown("settings")) return;
+    confirming.set(false);
+    if (search.value) {
+      search.value = "";
+      filter(search);
+    }
+  });
+
   return (
     <>
       <div class="settings">
+        <div class="settings-search">{search}</div>
+        <Show when={empty}>
+          {() => <p role="status">No matching settings. Try “units” or “streams”.</p>}
+        </Show>
         <section class="group">
           <div class="group-head">
             <h3>Connection</h3>
@@ -219,6 +256,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
 
               <section class="group">
                 <h3>Display</h3>
+                <p class="hint">Bits match internet plans. Bytes match file downloads.</p>
                 <div class="kv">
                   <div class="units">
                     <span ref={tip(() => TIP.units)}>Units</span>
@@ -342,6 +380,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
 
               <section class="group">
                 <h3>Latency probes</h3>
+                <p class="hint">Idle probes run before transfers. Loaded probes run during them.</p>
                 <div class="kv">
                   {CADENCE_ROWS.map(([key, label, explained]) => (
                     <div class="stacked">
@@ -379,6 +418,13 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
 
               <section class="group">
                 <h3>Transfers</h3>
+                <p class="hint">
+                  {() =>
+                    forced()
+                      ? "Set parallel streams per server and direction, within browser and server limits."
+                      : "The test picks the stream count. Only HTTP/1.1 uses the limit below."
+                  }
+                </p>
                 <div class="kv">
                   <Switch
                     label="Exact stream count"

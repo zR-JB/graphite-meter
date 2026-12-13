@@ -164,26 +164,20 @@ export function randomBlock(): Uint8Array<ArrayBuffer> {
   return block;
 }
 
-/** Bodies repeat one random part by reference, so memory stays at the part whatever their size. */
-export const MAX_POST_BYTES = 256 * MIB;
 const MAX_PARTS = 8;
 
 /** Keeps POSTs up to `largest` within MAX_PARTS parts: Firefox sends that many file-backed parts, such as one read back from a Response, by reference, but copies a body of more, or a page-made Blob, across processes. */
 export const partBytes = (largest: number) =>
   Math.max(1, Math.ceil(largest / (MAX_PARTS * BLOCK_BYTES))) * BLOCK_BYTES;
 
-/** A lane's share of a server's posting budget by device memory; Firefox reports none and stalls larger POSTs, so it pools all lanes. */
+/** Without a memory estimate, all servers share the same upload budget. */
 export function largestPost(
   streams: number,
   sharing: number,
   deviceMemory: number | undefined,
-  chromium = false,
 ): number {
-  const [pool, lanes] =
-    deviceMemory === undefined
-      ? chromium
-        ? [MAX_POST_BYTES, streams]
-        : [128 * MIB, sharing]
-      : [deviceMemory <= 2 ? 16 * MIB : deviceMemory <= 4 ? 24 * MIB : MAX_POST_BYTES, streams];
-  return Math.max(2 * MIB, Math.floor(pool / Math.max(1, lanes)));
+  const lanes = deviceMemory === undefined ? sharing : streams;
+  const poolMiB =
+    deviceMemory === undefined ? 192 : deviceMemory <= 2 ? 16 : deviceMemory <= 4 ? 24 : 256;
+  return Math.max(2 * MIB, Math.floor((poolMiB * MIB) / Math.max(1, lanes)));
 }

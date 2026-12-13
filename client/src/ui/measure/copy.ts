@@ -63,7 +63,7 @@ export type FactKey = keyof typeof FACT;
 export const CARDS = {
   wire: "Wire rate",
   jitter: "Jitter",
-  noData: "No data for",
+  noData: "Total quiet time",
   timeout: "timeout",
   probeTimeout: "Probe timeout",
   rate: "Rate",

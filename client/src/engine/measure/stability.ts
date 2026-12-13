@@ -155,7 +155,7 @@ export function stabilityPct(rates: readonly number[]): number {
 export const EARLY_FINISH = {
   /** An early finish ends a transfer once its steady window's mean has this standard error, as a share of the mean. */
   standardError: 0.0025,
-  /** This share of the latency stage must have run. */
+  /** This share of the stage must have run. */
   minCoverage: 0.52,
   stability: 0.86,
   latencySamples: 8,
@@ -200,5 +200,11 @@ export function latencyMayFinish(input: {
 
 /** A transfer stage may finish early once its steady window holds enough rates and its mean's standard error is within
  *  the promise; fewer rates would understate their own spread. */
-export const transferMayFinish = (steady: { count: number; relative: number }) =>
-  steady.count >= EARLY_FINISH.transferSamples && steady.relative < EARLY_FINISH.standardError;
+export const transferMayFinish = (
+  steady: { count: number; relative: number },
+  elapsedMs: number,
+  durationMs: number,
+) =>
+  elapsedMs >= durationMs * EARLY_FINISH.minCoverage &&
+  steady.count >= EARLY_FINISH.transferSamples &&
+  steady.relative < EARLY_FINISH.standardError;

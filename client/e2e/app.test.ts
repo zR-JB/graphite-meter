@@ -428,7 +428,15 @@ test("a completed run logs nothing, draws its arcs and fits every layout and the
   const choice = page.locator('.dial-choices [data-tone="upload"]');
   await choice.click();
   await expect(page.locator(".terminal-direction")).toHaveText("Upload");
-  await expect(page.locator(".result-arc")).toHaveCount(1);
+  await expect(page.locator(".result-arc")).toHaveCount(2);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator(".result-arc")).toHaveCount(2);
+  await expect(page.locator('.record .card[data-current][data-tone="upload"]')).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.locator(".result-arc")).toHaveCount(2);
+  await expect(page.locator(".terminal-direction")).toHaveText("Upload");
+  await choice.evaluate((button: HTMLElement) => button.focus());
+  await arcsDrawn(page);
   await page.press("ArrowLeft");
   await expect(page.locator(".terminal-direction")).toHaveText("Download");
   await expect(page.locator('.dial-choices [aria-pressed="true"]')).toHaveCount(1);

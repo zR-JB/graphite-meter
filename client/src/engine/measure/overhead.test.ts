@@ -2,23 +2,32 @@ import { expect, test } from "bun:test";
 import { json } from "../../protocol/pins.testutil";
 import { combinedModel, pathModel } from "./overhead";
 
-test("the wire multipliers the terminal client shares", async () => {
-  for (const { scheme, transport, protocol, ipVersion, multiplier } of (
-    await json("wirerate.testvectors.json")
-  ).cases)
-    expect(
-      pathModel({ protocol, secure: scheme === "https", ipVersion, transport }).totalMultiplier,
-    ).toBeCloseTo(multiplier, 9);
+test("the shared wire multipliers and Chromium packet sizes", async () => {
+  for (const row of (await json("wirerate.testvectors.json")).cases) {
+    const { scheme, transport, protocol, ipVersion } = row;
+    for (const direction of ["down", "up"] as const) {
+      const path = { protocol, secure: scheme === "https", ipVersion, transport, direction };
+      for (const chromium of [false, true]) {
+        const model = pathModel({ ...path, chromium });
+        const expected = chromium && row.chromium ? row.chromium : row;
+        expect(model.totalMultiplier).toBeCloseTo(expected[direction], 9);
+        const extra = model.factors.reduce((sum, factor) => sum + factor.contributionPct, 0);
+        expect(extra).toBeCloseTo((model.totalMultiplier - 1) * 100, 9);
+      }
+    }
+  }
 });
 
 test("servers on different paths weigh their overhead by their bytes", () => {
   const http1 = {
+    direction: "down",
     protocol: "http1",
     secure: false,
     ipVersion: 4,
     transport: "fetch-stream",
   } as const;
   const quic = {
+    direction: "up",
     protocol: "http3",
     secure: true,
     ipVersion: 6,
@@ -31,15 +40,8 @@ test("servers on different paths weigh their overhead by their bytes", () => {
   const expected = (3 * pathModel(http1).totalMultiplier + pathModel(quic).totalMultiplier) / 4;
   expect(model.totalMultiplier).toBeCloseTo(expected, 12);
   expect(model.componentCount).toBe(2);
-  const share = (label: string) =>
-    model.factors.find((factor) => factor.label === label)?.contributionPct ?? 0;
-  expect(
-    share("IPv4") +
-      share("IPv6") +
-      share("Ethernet") +
-      share("TCP + options") +
-      share("UDP + QUIC") +
-      share("HTTP/3 DATA frames") +
-      share("TLS 1.3 records"),
-  ).toBeCloseTo((model.totalMultiplier - 1) * 100, 9);
+  const ip = model.factors.filter((factor) => factor.key === "ip");
+  expect(ip).toHaveLength(2);
+  const extra = model.factors.reduce((sum, factor) => sum + factor.contributionPct, 0);
+  expect(extra).toBeCloseTo((model.totalMultiplier - 1) * 100, 9);
 });

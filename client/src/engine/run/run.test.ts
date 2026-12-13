@@ -1453,8 +1453,7 @@ test("a quiet link keeps its stage to the planned end, and its silence counts in
   expect(result.multiServer.failures).toEqual([]);
   // Two of the four seconds carried nothing: the headline averages them in and the result says how long.
   near(result.download?.reportedBytesPerSec, 500);
-  expect(result.download!.quietMs).toBeGreaterThan(1_800);
-  expect(result.download!.quietMs).toBeLessThanOrEqual(2_000);
+  expect(result.download!.quietTotalMs).toBe(2_000);
   expect(h.events.flatMap((event) => (event.type === "stall" ? [event.stall] : []))).toEqual([
     { reason: "timeout", detail: "" },
     null,
@@ -1478,6 +1477,7 @@ test("silence the servers share removes none; silence one has alone while anothe
   expect(kept.multiServer.failures).toEqual([]);
   expect(kept.multiServer.participants).toEqual(["a", "b"]);
   near(kept.download?.reportedBytesPerSec, 2_000);
+  expect(kept.download?.quietTotalMs).toBe(2_000);
 
   const own = setup(two({ silent: quiet }), { download: true }, { downloadMs: 4_000 });
   own.start();
@@ -1499,7 +1499,7 @@ test("a receiver feed that lags keeps its server, whose bytes arrive with its ne
   expect(result.multiServer.failures).toEqual([]);
   expect(result.multiServer.participants).toEqual(["a", "b"]);
   near(result.upload?.reportedBytesPerSec, 4_000);
-  expect(result.upload?.quietMs).toBe(0);
+  expect(result.upload?.quietTotalMs).toBe(0);
 });
 
 test("a delayed upload receiver is retained while another server moves, then catches up", async () => {
@@ -1722,9 +1722,9 @@ test("a steady upload and a steady latency stage each finish early", async () =>
   expect(result.latency?.reportedMs).toBe(10);
 });
 
-/** One server whose lanes report every 10 ms, as a server's lanes do together, at `rate(ms into the window)` bytes per ms; its
+/** One server whose lanes report in batches, at `rate(ms into the window)` bytes per ms; its
  *  upload receiver counts 1 byte per ms. */
-const paced = (rate: (ms: number) => number): Peer[] => {
+const paced = (rate: (ms: number) => number, reportMs = 10): Peer[] => {
   let started = 0;
   let reported = 0;
   const counted = (at: number) => {
@@ -1747,7 +1747,7 @@ const paced = (rate: (ms: number) => number): Peer[] => {
       measure: (events) => {
         started = clock.t;
         edge = 1;
-        clock.every(10, () => report(events));
+        clock.every(reportMs, () => report(events));
       },
       countAt: counted,
       flush: report,
@@ -1755,7 +1755,38 @@ const paced = (rate: (ms: number) => number): Peer[] => {
   ];
 };
 
-test("a steady download ends once its steady window holds 12 rates whose mean is within 0.25 %, before half its plan", async () => {
+test("continuous bytes reported in batches never count as quiet time", async () => {
+  const h = setup(
+    paced(() => 1, 90),
+    { download: true },
+    { downloadMs: 20_000 },
+  );
+  h.start();
+  const result = await h.result(25_000);
+  expect(result.download?.reportedBytesPerSec).toBe(1_000);
+  expect(result.download?.quietTotalMs).toBe(0);
+});
+
+test("a flat first four seconds do not hide a later speed increase", async () => {
+  for (const duration of [10_000, 20_000]) {
+    const run = setup(
+      paced((ms) => (ms < 4_000 ? 1 : 2)),
+      { download: true },
+      { downloadMs: duration },
+      { adaptive: true },
+    );
+    run.start();
+    const result = await run.result(25_000);
+    const interval = result.multiServer.intervals[0]!;
+    expect(result.download?.reportedBytesPerSec).toBeCloseTo(
+      duration === 10_000 ? 1_600 : 2_000,
+      0,
+    );
+    expect(interval.headline!.startMs >= 4_000).toBe(duration === 20_000);
+  }
+});
+
+test("a steady download waits for half its plan even when the mean settles earlier", async () => {
   const h = setup(
     paced(() => 1),
     { download: true },
@@ -1764,7 +1795,8 @@ test("a steady download ends once its steady window holds 12 rates whose mean is
   );
   h.start();
   const result = await h.result();
-  expect(result.durationMs).toBeLessThan(5_000);
+  expect(result.durationMs).toBeGreaterThanOrEqual(5_200);
+  expect(result.durationMs).toBeLessThan(6_000);
   expect(result.stages.download).toBe("complete");
   expect(result.outcome).toBe("complete");
   const [interval] = result.multiServer.intervals;
@@ -1780,7 +1812,8 @@ test("a steady download ends once its steady window holds 12 rates whose mean is
   );
   coarse.start();
   const steady = await coarse.result();
-  expect(steady.durationMs).toBeLessThan(5_000);
+  expect(steady.durationMs).toBeGreaterThanOrEqual(5_200);
+  expect(steady.durationMs).toBeLessThan(6_000);
   // Their Stability reads the link's, not the reports' 3 % spread.
   expect(steady.download?.stabilityPct).toBeGreaterThan(99.9);
   expect(steady.multiServer.servers[0]!.download?.stabilityPct).toBeGreaterThan(99.9);

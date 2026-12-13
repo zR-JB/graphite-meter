@@ -1,5 +1,7 @@
 // The wire rate at a 1,500 B MTU (docs/MEASUREMENTS.md); shares api/wirerate.testvectors.json with the terminal.
 
+import type { Direction } from "../types";
+
 type Framing = "http3-data" | "webtransport-stream" | "webtransport-datagram";
 type WireTransport = "http1-clear" | "https-tls" | "http2" | "http3-quic";
 type FactorKey = "application-framing" | "tls-records" | "ethernet" | "ip" | "transport";
@@ -20,6 +22,8 @@ export interface WireModel {
 
 /** Describes a measured path by the browser-observed protocol (or the WebTransport kind) and the probe's IP family. */
 export interface WirePath {
+  direction: Direction;
+  chromium?: boolean;
   protocol: "http1" | "http2" | "http3" | "negotiated" | undefined;
   secure: boolean;
   ipVersion: 4 | 6;
@@ -31,17 +35,16 @@ const ETHERNET = 38; // 14 MAC + 4 FCS + 8 preamble/SFD + 12 inter-frame gap
 const TCP = 20;
 const TCP_TIMESTAMPS = 12;
 const UDP = 8;
-const QUIC_SHORT_HEADER = 1 + 8 + 2 + 16; // flags, typical connection ID and packet number, AEAD tag
+const IPV6 = 40;
+const QUIC_PACKET = MTU - IPV6 - UDP;
+const CHROMIUM_PACKET = 1_250;
+const STREAM_FRAME = 1 + 1 + 4; // type, stream ID and offset when the frame fills the packet
+const DATAGRAM_FRAME = 1 + 2 + 1; // type, length and quarter stream ID
+const DOWNLOAD_DATAGRAM = 1_000;
 const RECORD = 16_384; // TLS records and HTTP/2 and HTTP/3 DATA frames at 16 KiB
 const TLS_RECORD = 22; // 5 record + 1 inner type + 16-byte AEAD tag
 const HTTP2_FRAME = 9;
 const HTTP3_FRAME = 5; // a one-byte type and a four-byte length at a 16 KiB frame
-
-const FRAMING_LABEL: Record<Framing, string> = {
-  "http3-data": "HTTP/3 DATA frames",
-  "webtransport-stream": "WebTransport QUIC stream frames",
-  "webtransport-datagram": "WebTransport QUIC datagrams",
-};
 
 /** Models one path. Its factors are unweighted. */
 export function pathModel(path: WirePath): WireModel {
@@ -68,17 +71,29 @@ export function pathModel(path: WirePath): WireModel {
   };
   if (transport === "http2")
     wrap("application-framing", "HTTP/2 DATA frames", HTTP2_FRAME / RECORD);
-  if (framing) wrap("application-framing", FRAMING_LABEL[framing], HTTP3_FRAME / RECORD);
+  if (framing === "http3-data")
+    wrap("application-framing", "HTTP/3 DATA frames", HTTP3_FRAME / RECORD);
   if (transport === "https-tls" || transport === "http2")
     wrap("tls-records", "TLS 1.3 records", TLS_RECORD / RECORD);
-  const ip = path.ipVersion === 6 ? 40 : 20;
-  const header = framing ? UDP + QUIC_SHORT_HEADER : TCP + TCP_TIMESTAMPS;
-  const payload = MTU - ip - header;
+  const ip = path.ipVersion === 6 ? IPV6 : 20;
+  let header = TCP + TCP_TIMESTAMPS;
+  let payload = MTU - ip - header;
+  let label = "TCP + options";
+  if (framing) {
+    const datagram = framing === "webtransport-datagram";
+    const upload = path.direction === "up";
+    const cid = upload ? 9 : path.chromium ? 0 : 8;
+    const packet = upload && path.chromium ? CHROMIUM_PACKET : QUIC_PACKET;
+    const quic = 1 + cid + 2 + 16 + (datagram ? DATAGRAM_FRAME : STREAM_FRAME);
+    header = UDP + quic;
+    payload = datagram && !upload ? DOWNLOAD_DATAGRAM : packet - quic;
+    label = datagram ? "UDP + QUIC DATAGRAM" : "UDP + QUIC STREAM";
+  }
   const layer = (key: FactorKey, label: string, bytes: number) =>
     factors.push({ key, label, contributionPct: application * (bytes / payload) * 100 });
   layer("ethernet", "Ethernet", ETHERNET);
   layer("ip", path.ipVersion === 6 ? "IPv6" : "IPv4", ip);
-  layer("transport", framing ? "UDP + QUIC" : "TCP + options", header);
+  layer("transport", label, header);
   return {
     factors,
     transport,
@@ -88,7 +103,7 @@ export function pathModel(path: WirePath): WireModel {
     mtuBytes: MTU,
     ipVersion: path.ipVersion,
     ipVersionSource: "detected",
-    totalMultiplier: (application * (MTU + ETHERNET)) / payload,
+    totalMultiplier: application * (1 + (ETHERNET + ip + header) / payload),
   };
 }
 

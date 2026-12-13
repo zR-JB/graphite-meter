@@ -68,7 +68,7 @@ export interface ThroughputResult {
   /** The fastest disjoint window of at least 500 ms on every clock, never below the headline. */
   peakBytesPerSec: number;
   stabilityPct: number;
-  quietMs?: number;
+  quietTotalMs?: number;
   totalBytes: number;
   reportedBytesPerSec: number;
 }
@@ -304,22 +304,15 @@ export class Aggregate {
       return this.observe(boundary);
     }
     if (sample) {
-      for (const dir of dirs) {
-        const rate = rateOf(sample, dir)!;
-        const components = sample[dir]!;
-        // A step no server moved is quiet on its evidence's clock: the client's, or the shortest receiver's.
-        if (!rate) open.quiet[dir] += Math.min(...components.map((c) => c.durationMs));
-        // Download rates come from the exact edges instead: counts reported between ticks alias into a spread.
-        if (dir === "down") continue;
-        // Weight the combined upload series on the receiver clock, not client tick arrival time.
-        if (components.length === 1)
-          open.total[dir].observe(components[0]!.bytes, components[0]!.durationMs);
-        else {
-          const rxMs = Math.min(...components.map((c) => c.durationMs));
-          open.total[dir].observe((rate * rxMs) / 1000, rxMs);
-        }
-        for (const component of components)
-          open.servers.get(component.serverId)![dir].observe(component.bytes, component.durationMs);
+      if (sample.up) {
+        const rate = sample.upBytesPerSec!;
+        const first = sample.up[0]!;
+        const single = sample.up.length === 1;
+        const ms = single ? first.durationMs : Math.min(...sample.up.map((c) => c.durationMs));
+        if (!rate) open.quiet.up += ms;
+        open.total.up.observe(single ? first.bytes : (rate * ms) / 1000, ms);
+        for (const component of sample.up)
+          open.servers.get(component.serverId)!.up.observe(component.bytes, component.durationMs);
       }
       open.last = boundary;
       const span = window(open.peakFrom!, boundary, record);
@@ -387,6 +380,11 @@ export class Aggregate {
       sum += own;
       open.servers.get(id)?.down.observe(own, toMs - fromMs);
     }
+    // A tick can fall between download reports even on a busy link. Only complete lane edges count.
+    if (sum === 0) {
+      open.quiet.down += toMs - fromMs;
+      if (!open.downOpen) open.stableQuiet.down = open.quiet.down;
+    }
     open.total.down.observe(sum, toMs - fromMs);
   }
 
@@ -445,7 +443,7 @@ export class Aggregate {
             peakBytesPerSec: Math.max(open.peaks.get(COMBINED)?.[dir] ?? 0, rate),
             // The steady window's moments opened where it began.
             stabilityPct: open.total[dir].stability(window !== record.full),
-            quietMs: window.quietMs?.[dir] ?? 0,
+            quietTotalMs: window.quietMs?.[dir] ?? 0,
           },
         };
       }
@@ -458,7 +456,7 @@ export class Aggregate {
               totalBytes: this.#stageTotal(stage, dir),
               peakBytesPerSec: kept.peakBytesPerSec,
               stabilityPct: kept.stabilityPct,
-              quietMs: kept.window.quietMs?.[dir] ?? 0,
+              quietTotalMs: kept.window.quietMs?.[dir] ?? 0,
             },
           }
         : null;

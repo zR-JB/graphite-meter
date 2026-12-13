@@ -23,6 +23,7 @@ import type { Shell } from "../shell/api";
 import { media } from "../shell/layout";
 import { ResultCards, ServerResults } from "./cards";
 import { causeAt } from "./cards-model";
+import { DurationPresets } from "../settings/duration";
 import { RunButton, StageTrack } from "./chips";
 import { LENS } from "./copy";
 import { Dial } from "./dial";
@@ -55,7 +56,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
     const list = section.classList;
     list.toggle("wide", wide());
     list.toggle("short", wide() && short());
-    list.toggle("tablet", wide() && !short() && width() < 924);
+    list.toggle("tablet", wide() && !short() && width() < 728);
     list.toggle("compact", !wide());
   });
 
@@ -94,7 +95,17 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
         {key}
         <StageTrack wide={wide} app={app} live={live} away={away} />
       </div>
-      <Show when={ready}>{() => <Connection app={app} live={live} />}</Show>
+      <Show when={ready}>
+        {() => (
+          <>
+            <Connection app={app} live={live} />
+            <div class="quick-duration">
+              <span>Duration</span>
+              <DurationPresets app={app} />
+            </div>
+          </>
+        )}
+      </Show>
       <Show when={() => !ready() || prepared() > 0}>
         {() => (
           <div class="record results" inert={ready} data-flip="record">
@@ -105,7 +116,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
       <Show when={() => live.latencyEnabled() && (!ready() || prepared() === Infinity)}>
         {() => (
           <div class="latency-panel" inert={ready} data-flip="lanes">
-            <LatencyProfile wide={wide} app={app} live={live} away={resting} />
+            <LatencyProfile app={app} live={live} away={resting} />
           </div>
         )}
       </Show>

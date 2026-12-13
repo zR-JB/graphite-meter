@@ -85,7 +85,7 @@ test("a lane takes its total at each 250 ms edge from the window's opening and r
   expect(reported.at(-1)).toEqual([0, { first: 4, totals: [3_200, 3_200] }]);
 });
 
-test("a lane's largest POST is its device-memory share of its server's lanes, Firefox's of the run's", () => {
+test("upload lanes share one budget across servers when device memory is unknown", () => {
   for (const [lanes, sharing, deviceMemory, expected] of [
     [1, 3, 8, 256 * MiB],
     [4, 4, 8, 64 * MiB],
@@ -93,18 +93,15 @@ test("a lane's largest POST is its device-memory share of its server's lanes, Fi
     [4, 4, 4, 6 * MiB],
     [16, 16, 2, 2 * MiB],
     [0, 0, 8, 256 * MiB],
-    [1, 1, undefined, 128 * MiB],
-    [4, 4, undefined, 32 * MiB],
-    // Three servers of one lane each share Firefox's budget.
-    [1, 3, undefined, 42 * MiB + Math.floor((2 * MiB) / 3)],
+    [1, 1, undefined, 192 * MiB],
+    [6, 6, undefined, 32 * MiB],
+    [1, 3, undefined, 64 * MiB],
     [128, 128, undefined, 2 * MiB],
   ] as const)
     expect(
       largestPost(lanes, sharing, deviceMemory),
       `${lanes} of ${sharing} lanes, ${deviceMemory} GB`,
     ).toBe(expected);
-  // Plain-HTTP Chromium (deviceMemory omitted) uses the full 256 MiB pool per server rather than Firefox's 128 MiB cap.
-  expect(largestPost(6, 6, undefined, true)).toBe(Math.floor((256 * MiB) / 6));
 });
 
 test("no POST spans more than eight parts, which Firefox would copy through a pipe", () => {
