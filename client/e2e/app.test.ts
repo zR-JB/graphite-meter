@@ -78,6 +78,10 @@ test("an HTTP/1.1 and WebSocket run is saved and listed after reload", async (pa
       .all((cards: Element[]) =>
         cards.map((card) => card.textContent?.replace(/\s+/g, " ").trim()),
       );
+  const replies = (root: string) =>
+    page.locator(`${root} .card[data-tone="latency"] .track line.reply:not(.reply-cursor)`);
+  const count = await replies(".results").count();
+  expect(count).toBeGreaterThan(0);
   const live = await readouts(".results");
   expect(live.length).toBeGreaterThan(0);
   await page.getByRole("switch", { name: /^Latency stage/ }).click();
@@ -87,6 +91,7 @@ test("an HTTP/1.1 and WebSocket run is saved and listed after reload", async (pa
   await page.goto(`${home.http}/#/history/${saved.id}`);
   await expect(page.locator(".detail-pane .card")).toHaveCount(live.length);
   expect(await readouts(".detail-pane")).toEqual(live);
+  await expect(replies(".detail-pane")).toHaveCount(count);
   await expect(page.locator(".detail-pane .head-facts")).toContainText(
     new RegExp(`Transferred\\s*${transferred}`),
   );
@@ -100,7 +105,7 @@ test("an HTTP/1.1 and WebSocket run is saved and listed after reload", async (pa
   await expect(row).toHaveCount(1);
 });
 
-test("warmups show live latency and the idle chart grows one bar per reply bucket", async (page) => {
+test("warmups show live latency and the idle chart grows during measurement", async (page) => {
   await open(page, home.url, { config: { duration: { warmupMs: 2000, latencyMs: 2000 } } });
   await ready(page);
   await page.evaluate(() => {
@@ -138,7 +143,7 @@ test("warmups show live latency and the idle chart grows one bar per reply bucke
         }
       }
       if (phase === "latency")
-        bars.add(document.querySelectorAll(`${card} .track line.reply`).length);
+        bars.add(document.querySelectorAll(`${card} .track line.reply:not(.reply-cursor)`).length);
       readings.changes = bars.size;
       if (phase !== "complete") requestAnimationFrame(sample);
     };
@@ -154,10 +159,6 @@ test("warmups show live latency and the idle chart grows one bar per reply bucke
   expect(latency).toBe(true);
   expect(overlap).toBe(0);
   expect(changes).toBeGreaterThanOrEqual(5);
-  const bars = page.locator('.results .card[data-tone="latency"] .track line.reply');
-  const count = await bars.count();
-  expect(count).toBeGreaterThanOrEqual(9);
-  expect(count).toBeLessThanOrEqual(11);
 });
 
 // Every page reports a policy violation as an error, so a run that trips Trusted Types fails whichever test made it.

@@ -19,7 +19,7 @@ mise run pipeline-test     # ty type check, control-plane, API schema and legal 
   helpers, Details and History skip shaped links.
 - Browser-only changes skip native target, Windows and delayed-link checks.
 - Ordinary Rust source, tests and browser changes skip image and archive packaging, the Windows
-  arm64 archive smoke test and staging. Build, dependency and workflow changes run all four.
+  arm64 archive smoke test and staging. Build, dependency and workflow changes outside `client/` run all four.
 
 | Job | Runs |
 |---|---|
