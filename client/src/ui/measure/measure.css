@@ -1262,7 +1262,7 @@
     z-index: -1;
     opacity: 0;
     transition: opacity var(--dur-graph) var(--ease-out);
-    &::before {
+    :is(.chip--warmup, .chip--active, .chip--recovering, .stopped) &::before {
       content: "";
       position: absolute;
       inset: auto 0 0;
@@ -1290,13 +1290,8 @@
   }
   .chip-fill {
     transform: translateX(-100%);
-    background: radial-gradient(
-      ellipse 28px 20px at calc(100% - 8px) 100%,
-      var(--tone-wash),
-      transparent
-    );
     &::before,
-    &::after {
+    &.is-live::after {
       content: "";
       position: absolute;
       bottom: 1px;
@@ -1309,16 +1304,14 @@
       left: 0;
       opacity: 0.72;
     }
-    &::after {
+    &.is-live::after {
       right: 0;
       width: 6px;
       height: 4px;
       bottom: 0;
-      box-shadow: 0 0 9px var(--tone);
-      transition: opacity var(--dur-graph) var(--ease-out);
-    }
-    &:not(.is-live)::after {
-      opacity: 0;
+      box-shadow:
+        0 0 9px var(--tone),
+        -5px 0 14px 6px var(--tone-wash);
     }
     &.is-partial::before {
       background: repeating-linear-gradient(90deg, var(--tone) 0 6px, transparent 6px 9px);
@@ -1444,21 +1437,22 @@
   }
   .run-button {
     grid-area: key;
-    --btn-line: var(--brand-line);
+    --action: var(--phase-latency);
+    --action-line: var(--brand-line);
+    --btn-line: light-dark(var(--action-line), color-mix(in oklab, var(--action) 23%, transparent));
+    background-color: light-dark(var(--control-surface), oklch(from var(--action) 0.34 0.048 h));
     gap: var(--space-3);
     width: min(100%, 288px);
     height: 52px;
     padding-inline: var(--space-4);
     font: var(--role-panel-title);
     &.running {
-      --btn-line: var(--err-line);
+      --action: var(--err);
+      --action-line: var(--err-line);
     }
     @media (hover: hover) {
       &:hover:not([aria-disabled="true"]) {
-        --btn-line: var(--phase-latency);
-        &.running {
-          --btn-line: var(--err);
-        }
+        --btn-line: light-dark(var(--action), color-mix(in oklab, var(--action) 48%, transparent));
       }
     }
   }
@@ -1488,7 +1482,7 @@
     align-items: center;
     gap: var(--space-2);
     & svg {
-      color: var(--phase-latency);
+      color: var(--action);
       width: 1.15em;
       height: 1.15em;
     }
