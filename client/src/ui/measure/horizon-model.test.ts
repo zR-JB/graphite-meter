@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { ThroughputSeries } from "../../app/series";
 import { LatencyBuckets, type LatencyBucket } from "../../engine/measure/buckets";
-import { Contour, RETREAT } from "./horizon-model";
+import { Contour } from "./horizon-model";
 
-test("the bidirectional contour sums only matching lanes and keeps gaps and reconnects open", () => {
+test("the bidirectional contour keeps directions, gaps and reconnects separate", () => {
   const series = new ThroughputSeries();
   const tick = (t: number, down: number, up: number | null, continuityId = 0) => {
     for (const dir of ["down", "up"] as const) {
@@ -31,10 +31,22 @@ test("the bidirectional contour sums only matching lanes and keeps gaps and reco
   tick(1500, 8, 8, 1);
   const contour = new Contour();
   expect(contour.rate(series.samples, "bidirectional", "download", 500)?.hi).toBe(12);
-  const combined = contour.rate(series.samples, "bidirectional", "bidirectional", 1750)!;
-  expect(combined).toMatchObject({ lo: 10, hi: 16 });
-  expect(combined.path.match(/M/g)).toHaveLength(3);
-  expect(contour.rate(series.samples, "bidirectional", "download", 1750)?.hi).toBe(300);
+  const up = contour.rate(series.samples, "bidirectional", "upload", 1750)!;
+  const down = contour.rate(series.samples, "bidirectional", "download", 1750)!;
+  expect(up).toMatchObject({ lo: 4, hi: 10 });
+  expect(up.path.match(/M/g)).toHaveLength(3);
+  expect(down.path.match(/M/g)).toHaveLength(2);
+  expect(down.hi).toBe(300);
+  const lastSegment = (path: string) => {
+    const points = path
+      .split("M")
+      .at(-1)!
+      .match(/-?[\d.]+/g)!
+      .map(Number);
+    return points.at(-2)! - points[0]!;
+  };
+  expect(lastSegment(up.path)).toBeLessThan(0);
+  expect(lastSegment(down.path)).toBeGreaterThan(0);
   expect(contour.rate(series.samples, "upload", "upload", 1750)).toBeNull();
 });
 
@@ -68,12 +80,13 @@ test("a latency spike enters at the edge without moving the preceding curve at h
       .path.match(/-?\d+(?:\.\d+)?/g)!
       .map(Number);
   const before = path();
+  const { step } = contour.latency(probes)!;
   buckets.observe(2400, 700, false);
   buckets.closeThrough(2600);
   const after = path();
   expect(after.length).toBeGreaterThan(before.length);
   for (let i = 0; i < before.length - 2; i += 2) {
-    expect(Math.abs(after[i]! / RETREAT - before[i]!)).toBeLessThan(0.11);
+    expect(Math.abs(after[i]! / step - before[i]!)).toBeLessThan(0.11);
     expect(after[i + 1]).toBe(before[i + 1]);
   }
 });

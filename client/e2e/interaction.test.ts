@@ -256,7 +256,11 @@ test.chrome(
     await stage.evaluate((el: HTMLElement) => el.focus());
     await tap(page, page.locator('.result-head[data-tone="download"] .dial-pin'));
     await expect(page.locator('[role="tooltip"]:popover-open')).toHaveText(
-      await download.evaluate((el: HTMLElement) => el.ariaLabel!),
+      await download.evaluate((el: HTMLElement) => {
+        const rate = el.querySelector(".result-value")!;
+        const unit = rate.lastElementChild!.textContent!;
+        return `${el.ariaDescription}, ${rate.textContent!.slice(0, -unit.length)} ${unit}`;
+      }),
     );
     await page.press("Escape");
     const term = page.locator('.results .card[data-tone="download"] [data-tip][tabindex="0"]');
@@ -784,8 +788,12 @@ test("Start and the duration presets stay usable across layouts and latency chan
   const time = page.locator('.chip[data-tone="download"] .chip-tag');
   await expect(time).toContainText("20 s");
   const custom = quick.getByRole("button", { name: "Custom" });
-  await custom.click();
-  await page.evaluate(settled);
+  const panel = await openSettings(page);
+  const edit = panel.getByRole("button", { name: "Custom", exact: true });
+  await edit.click();
+  await closeSettings(page);
+  await expect(custom).toHaveAttribute("aria-expanded", "true");
+  await expect(time).toContainText("20 s");
   const field = page.locator('.quick-times [aria-label="Download stage time"]');
   await field.fill("12");
   await expect(time).toContainText("12 s");
@@ -796,6 +804,9 @@ test("Start and the duration presets stay usable across layouts and latency chan
   await expect(paths).toHaveCount(1);
   const settings = await openSettings(page);
   await page.evaluate(settled);
+  await expect(edit).toHaveAttribute("aria-expanded", "false");
+  await expect(edit).toHaveAttribute("aria-pressed", "true");
+  await edit.click();
   await expect(settings.getByRole("spinbutton", { name: "Download stage time" })).toHaveValue(
     "12 s",
   );

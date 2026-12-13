@@ -229,7 +229,9 @@ export function Dial(props: {
       const refused = refusal();
       const ended = ending();
       if (run.preparing())
-        return { status: statusLabel(live.preparation(), phase(), null), tone: "preparation" };
+        return live.ready()
+          ? {}
+          : { status: statusLabel(live.preparation(), phase(), null), tone: "preparation" };
       if (live.preparation() === "waiting")
         return { status: PHASE.waiting, tone: "preparation", hint: DIAL.otherTab };
       if (refused) return { status: refused.status, tone: "error", hint: refused.detail };
@@ -602,7 +604,13 @@ export function Dial(props: {
                 {() => (
                   <>
                     <span class="terminal-direction">
-                      {() => (layout().radius < 72 ? "Estimate" : "Estimated time")}
+                      {() =>
+                        run.preparing()
+                          ? statusLabel(live.preparation(), phase(), null)
+                          : layout().radius < 72
+                            ? "Estimate"
+                            : "Estimated time"
+                      }
                     </span>
                     <span
                       class={() => (estimate().unit ? "terminal-number" : "terminal-number long")}

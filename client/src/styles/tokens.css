@@ -199,7 +199,7 @@
     --surface-2: light-dark(oklch(0.984 0 0), oklch(0.19 0 0));
     --surface-inset: light-dark(oklch(0.967 0 0), oklch(0.105 0 0));
     /* Neutral keys are distinct from plates; wells remain the deepest surface. */
-    --control-surface: light-dark(oklch(1 0 0), oklch(0.26 0 0));
+    --control-surface: light-dark(oklch(1 0 0), oklch(0.205 0.003 245));
     /* The surface for what floats over the instrument, opaque because a blur costs every frame on a slow GPU. */
     --sheet: light-dark(oklch(1 0 0), oklch(0.145 0 0));
 
@@ -241,14 +241,14 @@
     --hover-wash: color-mix(in oklab, var(--text) 6%, transparent);
     --selected-wash: color-mix(in oklab, var(--text) 10%, transparent);
 
-    --edge-light: light-dark(oklch(1 0 0 / 0.8), oklch(1 0 0 / 0.075));
+    --edge-light: light-dark(oklch(1 0 0 / 0.8), oklch(1 0 0 / 0.05));
     --shade: light-dark(oklch(0.25 0 0), oklch(0.08 0 0));
     --workspace: light-dark(#f9f9f8, var(--canvas));
     --surface-data: linear-gradient(180deg, light-dark(#fff, #161616), light-dark(#fff, #101010));
     --edge-data: inset 0 0 0 var(--hairline) var(--border);
     --elev-tile: inset 0 var(--hairline) 0 var(--edge-light);
     --control-light: linear-gradient(
-      light-dark(rgb(255 255 255 / 0.38), rgb(255 255 255 / 0.035)),
+      light-dark(rgb(255 255 255 / 0.38), rgb(255 255 255 / 0.018)),
       transparent
     );
     --elev-key: var(--elev-tile), inset 0 -2px 3px color-mix(in srgb, var(--shade) 3%, transparent);

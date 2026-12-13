@@ -428,6 +428,7 @@ export function createShell(app: App, layout: Layout) {
     legal: (invoker) => untrack(() => legal(invoker)),
     startOver: () => untrack(startOver),
     toggleRun: () => untrack(toggleRun),
+    customDuration: signal(false),
     runWord: computed(() =>
       runAction(
         lingering() || app.run.queued(),

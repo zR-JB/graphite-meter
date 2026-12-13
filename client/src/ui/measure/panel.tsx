@@ -1,6 +1,7 @@
 // The console body; width classes come from its measured box, as a size container would restyle every frame.
 import type { App } from "../../app/app";
 import { For, Show } from "../../lib/dom";
+import { reducedMotion, STAGE_MS } from "../../lib/motion";
 import { animate } from "../../lib/frame";
 import { computed, effect, onCleanup, signal } from "../../lib/signal";
 import { fmtCounted, fmtLatency, MISSING } from "../../view/format";
@@ -51,20 +52,37 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
   // A phone on its side sets the dial beside the lanes and controls too; stacked, the ring alone would fill its height.
   const short = media("(max-height: 520px) and (orientation: landscape)");
   const wide = computed(() => width() >= 560);
+  const desktop = computed(() => width() >= 728 && !short());
   const { ready } = live;
   effect(() => {
     const list = section.classList;
     list.toggle("wide", wide());
     list.toggle("short", wide() && short());
-    list.toggle("tablet", wide() && !short() && width() < 728);
+    list.toggle("tablet", wide() && !short() && !desktop());
     list.toggle("compact", !wide());
   });
 
   effect(() => {
     ready();
     if (!section.isConnected || away.peek()) return;
-    const play = prepareFlip(["dial", "run", "plan", "connection", "lanes", "record"]);
-    if (play) queueMicrotask(play);
+    if (desktop.peek()) {
+      const play = prepareFlip([
+        "dial",
+        "station",
+        "connection",
+        "duration",
+        "times",
+        "lanes",
+        "record",
+      ]);
+      if (play) queueMicrotask(play);
+    } else if (!reducedMotion.peek() && !document.hidden) {
+      const entry = section.animate(
+        { opacity: [0, 1] },
+        { duration: STAGE_MS / 2, easing: "ease-out" },
+      );
+      onCleanup(() => entry.cancel());
+    }
   });
 
   // Prepare one plot per frame after first paint. An immediate Start bypasses the queue.
@@ -80,7 +98,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
   const stages = () => (ready() ? live.stages().slice(0, prepared()) : live.stages());
   const resting = computed(() => ready() || away());
 
-  const key = RunButton({ app, shell: props.shell, ready });
+  const key = RunButton({ app, shell: props.shell });
   section.append(
     <div class={() => (ready() ? "instrument ready" : "instrument")}>
       <Dial
@@ -91,7 +109,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
         away={away}
         lens={<Lens app={app} live={live} />}
       />
-      <div class="station">
+      <div class="station" data-flip="station">
         {key}
         <StageTrack wide={wide} app={app} live={live} away={away} />
       </div>
@@ -99,7 +117,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
         {() => (
           <>
             <Connection app={app} live={live} />
-            <DurationGroup app={app} />
+            <DurationGroup app={app} custom={props.shell.customDuration} />
           </>
         )}
       </Show>

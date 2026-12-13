@@ -344,7 +344,7 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
 }
 
 /** Start, Stop or Cancel; a blocked start stays focusable and says why in its description, its tip and the dial's note. */
-export function RunButton(props: { app: App; shell: Shell; ready: Read<boolean> }): HTMLElement {
+export function RunButton(props: { app: App; shell: Shell }): HTMLElement {
   const { app } = props;
   const { run, servers } = app;
   const busy = computed(() => run.running() || run.preparing());
@@ -356,7 +356,7 @@ export function RunButton(props: { app: App; shell: Shell; ready: Read<boolean> 
   return (
     <button
       type="button"
-      data-flip={() => (props.ready() ? "start" : "run")}
+      data-flip="run"
       class={() => `btn run-button${busy() ? " running" : ""}${run.preparing() ? " pending" : ""}`}
       aria-disabled={() => (blocker() ? "true" : "false")}
       aria-describedby={() => (idle() ? "run-duration" : undefined)}

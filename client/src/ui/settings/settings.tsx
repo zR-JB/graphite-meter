@@ -60,7 +60,6 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
   const config = app.run.upcoming;
   const { servers, run } = app;
   const locked = computed(() => run.running() || run.preparing());
-  const custom = signal(false);
   const confirming = signal(false);
   const refused = signal<{ group: Group; text: string } | null>(null);
 
@@ -173,7 +172,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
       explanations,
       resultHistoryPreference: "default",
     });
-    custom.set(false);
+    shell.customDuration.set(false);
     refused.set(null);
   };
 
@@ -252,7 +251,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
         <Show when={answered}>
           {() => (
             <>
-              <DurationGroup app={app} settings={{ edits, custom }} />
+              <DurationGroup app={app} edits={edits} custom={shell.customDuration} />
 
               <section class="group">
                 <h3>Display</h3>

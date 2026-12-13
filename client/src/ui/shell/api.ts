@@ -1,5 +1,5 @@
 // What the shell offers the views inside it: the route, the layout, and the moves that change what shows.
-import type { Read } from "../../lib/signal";
+import type { Read, Signal } from "../../lib/signal";
 import type { Layout } from "./layout";
 import type { Panel, Route } from "./navigation";
 
@@ -21,5 +21,6 @@ export interface Shell {
   startOver(): void;
   /** Start or stop a test, asking first before a new one replaces a result whose save failed. */
   toggleRun(): void;
+  readonly customDuration: Signal<boolean>;
   readonly runWord: Read<string>;
 }

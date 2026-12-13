@@ -4,7 +4,7 @@ import type { App } from "../../app/app";
 import type { Stage } from "../../engine/run/schedule";
 import type { TestConfig } from "../../engine/types";
 import { For, Show } from "../../lib/dom";
-import { computed, effect, signal, type Signal } from "../../lib/signal";
+import { computed, effect, type Signal } from "../../lib/signal";
 import { compactTime, fmtDuration, fmtStageTime, parseDuration } from "../../view/format";
 import { PHASE, STAGE, stageControls, TIP } from "../../view/words";
 import { flip } from "../flip";
@@ -24,16 +24,11 @@ const WARMUP_STEP_MS = 100;
 const CUSTOM_STAGES = ["latency", "download", "upload"] as const;
 const NAME = { short: "Short", medium: "Medium", long: "Long", custom: "Custom" } as const;
 
-export function DurationGroup(props: {
-  app: App;
-  settings?: { custom: Signal<boolean>; edits: Edits };
-}) {
-  const { app, settings } = props;
+export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?: Edits }) {
+  const { app, custom, edits } = props;
   const config = app.run.upcoming;
-  const custom = settings?.custom ?? signal(false);
   const mode = computed(() => (custom() ? "custom" : (presetOf(config().duration) ?? "custom")));
-  const edit = (change: () => boolean) =>
-    settings ? settings.edits.edit("duration", change) : change();
+  const edit = (change: () => boolean) => (edits ? edits.edit("duration", change) : change());
   const presetTip = (preset: Preset | "custom") => {
     if (preset === "custom") return `${NAME.custom}\nSet each stage's time`;
     const times = DURATION_PRESETS[preset];
@@ -47,22 +42,22 @@ export function DurationGroup(props: {
   const choices = [...PRESETS, "custom" as const];
   const presets = (
     <Segments
-      label={settings ? "Duration preset" : "Test duration"}
+      label={edits ? "Duration preset" : "Test duration"}
       options={choices.map((preset) => ({
         value: preset,
         label: NAME[preset],
         tip: () => presetTip(preset),
-        expanded: !settings && preset === "custom" ? custom : undefined,
+        expanded: preset === "custom" ? custom : undefined,
       }))}
       value={mode}
       choose={(preset) => {
         const choose = () => {
-          custom.set(preset === "custom" && (!!settings || !custom.peek()));
-          if (preset !== "custom")
-            edit(() => app.run.configure({ duration: { ...DURATION_PRESETS[preset] } }));
+          if (preset === "custom") custom.set(!custom.peek());
+          else if (edit(() => app.run.configure({ duration: { ...DURATION_PRESETS[preset] } })))
+            custom.set(false);
         };
-        if (settings) choose();
-        else flip(choose, ["dial", "connection", "duration", "times", "start", "plan"]);
+        if (edits && preset !== "custom") choose();
+        else flip(choose, ["dial", "connection", "duration", "times", "station", "run", "plan"]);
       }}
     />
   );
@@ -112,7 +107,7 @@ export function DurationGroup(props: {
         {PHASE.warmup}
       </span>
       <Show
-        when={() => mode() === "custom"}
+        when={custom}
         fallback={() => <Roll text={() => fmtStageTime(warmup())} rank={warmup} />}
       >
         {() => stepper("warmupMs", `${PHASE.warmup} time`)}
@@ -120,7 +115,7 @@ export function DurationGroup(props: {
     </div>
   );
 
-  if (!settings)
+  if (!edits)
     return (
       <div class="quick-duration">
         <div class="duration-choice" data-flip="duration">
@@ -137,7 +132,6 @@ export function DurationGroup(props: {
         </Show>
       </div>
     );
-  const { edits } = settings;
   announceChanges(app.limitError);
   return (
     <section class="group">
@@ -177,7 +171,7 @@ export function DurationGroup(props: {
             </For>
           </div>
         </div>
-        <Unfold when={() => mode() === "custom"}>{times}</Unfold>
+        <Unfold when={custom}>{times}</Unfold>
         {warmupRow()}
         <Switch
           label="Bidirectional stage"

@@ -257,7 +257,7 @@
   }
 
   @media (max-width: 520px), (max-height: 520px) and (pointer: coarse) {
-    #console:not(:has(.run-button.running)) {
+    #console:not(:has(.instrument:not(.ready) .run-button.running)) {
       grid-template-rows: var(--topbar-h) minmax(0, 1fr) env(safe-area-inset-bottom, 0px);
       & footer.status {
         display: none;

@@ -15,6 +15,7 @@ import {
   fmtDuration,
   speedChange,
   fmtCount,
+  fmtCounted,
   quietDuration,
   fmtLatencyRange,
   fmtMs,
@@ -503,7 +504,7 @@ export function changeLine(
       (result?.changes ?? []).map((change) => {
         const text = speedChange(change, units);
         const said = stage === "bidirectional" ? `${STAGE[lane].label} ${lower(text)}` : text;
-        return { change, text: named ? `${server.name}: ${lower(said)}` : said };
+        return { change, lane, text: named ? `${server.name}: ${lower(said)}` : said };
       }),
     );
   });
@@ -511,10 +512,12 @@ export function changeLine(
   if (!first) return null;
   const { atMs, fromBytesPerSec: from, toBytesPerSec: to } = first.change;
   const delta = Math.round((to / from - 1) * 100);
+  const split = stage === "bidirectional";
+  const subject = split ? STAGE[first.lane].label : "Speed";
   const label =
-    lines.length > 1
-      ? `${lines.length} speed changes`
-      : `Speed ${Number.isFinite(delta) ? `${delta > 0 ? "+" : ""}${delta}%` : "changed"} at ${fmtDuration(atMs)}`;
+    lines.length > 1 || named
+      ? fmtCounted(lines.length, "speed change")
+      : `${subject} ${Number.isFinite(delta) ? `${delta > 0 ? "+" : ""}${delta}%` : "changed"} at ${fmtDuration(atMs)}`;
   const interval = Array.isArray(details.intervals)
     ? details.intervals.findLast(
         (entry) => entry?.stage === stage && entry.complete && entry.headline,
@@ -528,7 +531,13 @@ export function changeLine(
   const average = steady
     ? "The result averages the steady part at the end."
     : "The result averages the measured interval, including speed changes.";
-  return { label, tip: [label, ...lines.map(({ text }) => text), average].join("\n") };
+  const context = named
+    ? "Individual servers can change while their sum stays steady."
+    : split
+      ? "Upload is above zero, download below. Both use the same scale."
+      : average;
+  const title = split ? "Bidirectional · steady rates" : "Steady rates during the stage";
+  return { label, tip: [title, ...lines.map(({ text }) => text), context].join("\n") };
 }
 
 /** Speaks a completed run once in card order, with each headline, its status if not complete and latency's jitter. */

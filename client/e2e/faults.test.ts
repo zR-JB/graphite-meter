@@ -181,8 +181,10 @@ for (const fault of faults.filter(
       await ready(page);
       const startedAt = Date.now();
       await runButton(page, "Start test").click();
-      if (fault.editDownloadMs)
+      if (fault.editDownloadMs) {
         await page.getByRole("button", { name: "Settings", exact: true }).click();
+        await page.getByRole("button", { name: "Custom", exact: true }).click();
+      }
       await expect(phase(page, fault.during)).toHaveCount(1, {
         timeout: 15_000,
       });

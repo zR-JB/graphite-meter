@@ -465,9 +465,10 @@ test("a card says each confirmed speed change, naming its server when several ra
   const combined = changeLine(details, "download", "", units)!;
   expect(combined.tip).toContain("Frankfurt: rose from 100.0 to 200.0 Mbit/s at 2.3 s");
   expect(combined.tip).toContain("Oslo: dropped from 900.0 to 500.0 Mbit/s");
-  expect(changeLine(details, "bidirectional", "f", units)?.tip).toContain(
-    "Upload rose from 100.0 to 200.0 Mbit/s at 2.3 s",
-  );
+  const upload = changeLine(details, "bidirectional", "f", units)!;
+  expect(upload.label).toContain("Upload +100%");
+  expect(upload.tip).toContain("Upload rose from 100.0 to 200.0 Mbit/s at 2.3 s");
+  expect(changeLine(details, "bidirectional", "", units)?.label).not.toContain("+100%");
   expect(changeLine(details, "upload", "", units)).toBeNull();
 });
 

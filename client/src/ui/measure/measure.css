@@ -85,8 +85,8 @@
     & .instrument.ready {
       max-width: 1080px;
       grid-template-columns: minmax(272px, 42%) minmax(0, 1fr);
-      grid-template-areas: "dial latency" "dial duration" "dial key" "dial plan" "note .";
-      grid-template-rows: auto auto auto auto auto;
+      grid-template-areas: "dial latency" "dial duration" "dial station" "note .";
+      grid-template-rows: auto auto auto auto;
       gap: var(--space-3) clamp(var(--space-4), 4vw, 64px);
       align-content: center;
       & .connection {
@@ -96,9 +96,9 @@
       &:has(.connection dl > :nth-child(4)) .connection {
         min-height: calc(5 * var(--hit));
       }
-      & .run-button {
+      & .station {
+        display: grid;
         margin-top: var(--space-1);
-        width: 100%;
       }
     }
   }
@@ -117,6 +117,9 @@
       flex: 0 1 320px;
       min-height: max(36px, var(--control-h));
     }
+  }
+  :where(.duration-choice, .presets) .segmented {
+    container: presets / inline-size;
     & button {
       padding-inline: var(--space-1);
     }
@@ -171,10 +174,12 @@
       column-gap: var(--space-2);
     }
   }
-  @container duration (width < 308px) {
-    .duration-choice [aria-expanded]::after {
+  @container presets (width < 304px) {
+    .segmented [aria-expanded]::after {
       display: none;
     }
+  }
+  @container duration (width < 308px) {
     .quick-times {
       grid-template-columns: minmax(0, 1fr);
       gap: var(--space-2);
@@ -393,14 +398,24 @@
     & span:first-of-type {
       inset-inline: 3% auto;
     }
-    & canvas[hidden] ~ span {
+    & canvas[hidden] + span {
       display: none;
     }
     & canvas {
       position: absolute;
-      inset: 34% 0 auto;
-      width: 100%;
+      top: 34%;
+      left: 0;
+      width: 50%;
       height: 44%;
+      color: var(--tone);
+      transform-origin: right;
+      &:last-of-type {
+        left: 50%;
+      }
+      &:first-of-type[data-tone="upload"],
+      &:last-of-type:not([data-tone="upload"]) {
+        transform-origin: left;
+      }
     }
     @media (forced-colors: active) {
       display: none;
