@@ -61,10 +61,12 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
 
   effect(() => {
     ready();
+    live.latencyEnabled();
     if (!section.isConnected || away.peek()) return;
-    if (desktop.peek()) {
+    if (desktop.peek() || (!ready.peek() && wide.peek())) {
       const play = prepareFlip([
         "dial",
+        "choices",
         "plan",
         "run",
         "connection",

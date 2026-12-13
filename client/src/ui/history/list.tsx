@@ -288,7 +288,7 @@ export function ResultsList(props: {
             </span>,
           ]
         )}
-        <i aria-hidden="true" />
+        <Icon name="chevron" />
       </button>
     );
   }

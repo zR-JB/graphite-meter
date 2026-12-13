@@ -1,5 +1,6 @@
 import {
   amsterdam,
+  catalog,
   choosePath,
   frankfurt,
   home,
@@ -14,30 +15,34 @@ import {
   run,
   runButton,
   savedResult,
+  type Seed,
   countWorkers,
   spawnPeer,
 } from "./fleet";
 import { type Locator, Page, expect, seriousViolations, test } from "./webview";
 
 async function login(page: Page) {
-  const { url } = locked;
-  await open(page, `${url}/login`, { servers: [{ id: "self", url }] });
+  await vault(page, {});
   await signIn(page);
 }
 
 // Keep independent sign-ins out of the shared peer's per-minute password budget.
-async function vault(page: Page) {
-  const { server } = page.resources.use(
-    await spawnPeer("Vault", ({ url }) => ({
-      GM_ADVERTISED_NATIVE_ENDPOINTS: "http1-tls",
+async function privatePeer(page: Page) {
+  return page.resources.use(
+    await spawnPeer("Private", ({ url }) => ({
+      GM_ADVERTISED_NATIVE_ENDPOINTS: "http1-tls,http2,http3",
       GM_AUTH_MODE: "password",
       GM_AUTH_PUBLIC_URL: url,
       GM_AUTH_PASSWORD_HASH: passwordHash,
     })),
-  );
+  ).server;
+}
+
+async function vault(page: Page, config: Seed["config"] = latencyOnly) {
+  const server = await privatePeer(page);
   await open(page, `${server.url}/login`, {
     servers: [{ id: "self", url: server.url }],
-    config: latencyOnly,
+    config,
   });
   return server;
 }
@@ -354,26 +359,31 @@ test.chrome("peer sign-in opens an isolated popup from the user click", async (p
   }
 });
 
-/* The approving browser keeps the sign-in session that owns the grant. */
-async function approve(row: Locator, approval: Page) {
+async function grantPage(page: Page, config?: Seed["config"]) {
+  const peer = await privatePeer(page);
+  const { url } = page.resources.use(await spawnPeer("Home", catalog(peer))).server;
+  await page.addInitScript(() => (window.open = () => null));
+  await open(page, url, { servers: [{ id: "self", url }, peer], config });
+  return { peer, url };
+}
+
+async function approve(row: Locator, approval: Page, origin: string) {
   const link = row.getByRole("link", { name: "Open sign-in page" });
   await expect(link).toBeVisible();
   const code = await row.locator(".approval-code strong").textContent();
   expect(code).toMatch(/^[A-Z2-7]{8}$/);
   await approval.goto((await link.getAttribute("href"))!);
   await signIn(approval);
-  await expect(approval.locator("main")).toContainText(home.url);
+  await expect(approval.locator("main")).toContainText(origin);
   await expect(approval.locator("main")).toContainText(code!);
   await approval.getByRole("button", { name: "Approve this client" }).click();
+  await expect(approval.locator("main.completion")).toBeVisible();
 }
 
 test.chrome(
   "a protected WebSocket peer approved through the sign-in link joins a run",
   async (page) => {
-    await page.addInitScript(() => (window.open = () => null));
-    await open(page, home.url, {
-      servers: [home, locked],
-    });
+    const { peer, url } = await grantPage(page);
     await page.cdp("Network.setCookieControls", {
       enableThirdPartyCookieRestriction: true,
       disableThirdPartyCookieMetadata: true,
@@ -396,10 +406,10 @@ test.chrome(
         outage = false;
         return Promise.resolve(new Response(null, { status: 503 }));
       }) as typeof fetch;
-    }, locked.url);
+    }, peer.url);
     {
       await using approval = new Page();
-      await approve(row, approval);
+      await approve(row, approval, url);
     }
     const retry = row.getByRole("button", { name: "Retry Private" });
     await expect(retry).toBeVisible({ timeout: 10_000 });
@@ -409,25 +419,21 @@ test.chrome(
     await ready(page);
     await page.cdp("Network.clearBrowserCookies");
     const saved = await run(page);
-    expect(saved.result.multiServer.participants).toEqual(["self", "server-4"]);
+    expect(saved.result.multiServer.participants).toEqual(["self", peer.id]);
     expect(saved.result.multiServer.failures).toEqual([]);
     expect(JSON.stringify(saved)).not.toContain("Bearer");
   },
 );
 
 test("a peer grant revoked mid-run ends in the sign-in state", async (page) => {
-  await page.addInitScript(() => (window.open = () => null));
-  await open(page, home.url, {
-    servers: [home, locked],
-    config: {
-      // Wherever the revocation lands, an interval before or after it spans the 800 ms evidence floor; 1.5 s left neither.
-      duration: { downloadMs: 3000 },
-    },
+  const { peer, url } = await grantPage(page, {
+    // Wherever the revocation lands, an interval before or after it spans the 800 ms evidence floor; 1.5 s left neither.
+    duration: { downloadMs: 3000 },
   });
   const { row, signInButton } = await startApproval(page);
   {
     await using approval = new Page();
-    await approve(row, approval);
+    await approve(row, approval, url);
     await page.activate();
     await ready(page);
     await runButton(page, "Start test").click();
@@ -444,7 +450,7 @@ test("a peer grant revoked mid-run ends in the sign-in state", async (page) => {
     (failure) => failure.scope === "throughput",
   );
   expect(revoked).toMatchObject({
-    serverId: "server-4",
+    serverId: peer.id,
     reason: "sign-in-required",
   });
   await expect(phase(page, "complete")).toHaveCount(1);

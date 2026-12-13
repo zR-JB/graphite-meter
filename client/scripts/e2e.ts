@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describe, host, launch, logs, NETWORK_FLEET } from "../e2e/servers";
+import { artifacts, describe, host, launch, NETWORK_FLEET } from "../e2e/servers";
 
 // Paths resolve from the client folder, which the suite runs in.
 const bin = process.env.GM_E2E_SERVER_BIN ?? resolve("../rust/target/ci/graphite-meter-server");
@@ -29,7 +29,8 @@ for (const [path, expected, name] of [
 
 // The network group's servers have fixed addresses, which it owns in its network namespace or on a CI runner.
 const network = process.env.GM_E2E_NETWORK === "1";
-const dir = await mkdtemp(join(tmpdir(), "gm-e2e-"));
+const firefox = process.env.GM_E2E_BROWSER === "firefox";
+const dir = await mkdtemp(join(tmpdir(), firefox ? "gm-firefox-" : "gm-chrome-"));
 // Everything the suite starts inherits it: servers, workers, browsers and their profiles, and port reservations.
 process.env.TMPDIR = dir;
 
@@ -70,6 +71,7 @@ for (const [signal, code] of [
   ["SIGTERM", 143],
 ] as const)
   process.on(signal, () => {
+    console.error(`e2e suite received ${signal}, stopping ${dir}`);
     signaled ??= code;
     void stop().then(() => process.exit(signaled));
   });
@@ -124,7 +126,6 @@ try {
   const passwordHash = hash.stdout.toString().trim();
 
   const launched = { bin, cert, key };
-  await rm(logs, { recursive: true, force: true });
   const fleet = network
     ? []
     : [
@@ -158,7 +159,7 @@ try {
   const started = performance.now();
   const command = process.argv.slice(2);
   // A Firefox worker weighs more than Chrome's; three of them starve a CI runner's measurements.
-  const workers = process.env.GM_E2E_BROWSER === "firefox" ? 2 : 3;
+  const workers = firefox ? 2 : 3;
   const suite = Bun.spawn(
     command.length ? command : [process.execPath, "run", "test:e2e", `--parallel=${workers}`],
     {
@@ -178,8 +179,11 @@ try {
     },
   );
   status = await suite.exited;
+  if (suite.signalCode) console.error(`e2e command exited on ${suite.signalCode}`);
   console.log(`e2e suite: ${((performance.now() - started) / 1000).toFixed(1)} s`);
 } finally {
   await stop();
+  if (status === 0 && !signaled) await rm(artifacts("servers"), { recursive: true, force: true });
+  else console.error(`e2e logs: ${artifacts("servers")}`);
 }
 process.exit(signaled ?? status);

@@ -816,6 +816,6 @@ test("Up and Down open the results beside the open one on its history entry, pas
     await page.button(close).click();
     const row = page.locator(`a[data-history-id="${id(60)}"]`);
     await expect(row).toBeFocused();
-    expect(await row.evaluate(insideList)).toBe(true);
+    await expect.poll(() => row.evaluate(insideList)).toBe(true);
   }
 });

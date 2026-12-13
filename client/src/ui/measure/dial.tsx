@@ -686,12 +686,15 @@ export function Dial(props: {
         <div
           class="result-choices dial-choices"
           data-flip="choices"
-          role="group"
+          data-tone={plotStage}
+          style={() => `--n: ${choices().length}; --i: ${choices().indexOf(plotStage()!)}`}
+          role="radiogroup"
           aria-label="Gauge result"
         >
           <For each={choices} by={(stage) => stage}>
             {(item) => {
               const stage = item();
+              const chosen = () => plotStage() === stage;
               const arc = computed(() => arcs().find((a) => a.stage === stage));
               const value = computed(() => {
                 if (stage === "latency") return fmtMs(live.evidence().latency?.reportedMs);
@@ -708,7 +711,9 @@ export function Dial(props: {
               return (
                 <button
                   type="button"
-                  aria-pressed={() => String(plotStage() === stage)}
+                  role="radio"
+                  aria-checked={() => String(chosen())}
+                  tabindex={() => (chosen() ? 0 : -1)}
                   aria-label={() =>
                     props.wide() && stage !== "bidirectional" ? label() : undefined
                   }

@@ -27,7 +27,7 @@
         display: flex;
         gap: var(--space-2);
         min-height: var(--target-h);
-        margin-block: calc(-1 * var(--space-2));
+        margin-block: calc((20px - var(--target-h)) / 2);
         & svg {
           margin-inline-start: auto;
           rotate: 90deg;
@@ -37,9 +37,6 @@
         order: 1;
         margin-top: var(--space-1);
       }
-    }
-    & .card:not([data-current]) {
-      display: none;
     }
     & .card:is(.active, .complete):not([data-tone="bidirectional"]) .face {
       display: none;
@@ -75,7 +72,6 @@
     &:not(.ready) .run-button.running {
       bottom: var(--space-2);
       box-shadow:
-        inset 0 0 0 var(--hairline) var(--btn-line),
         var(--elev-key),
         0 0 0 var(--space-2) var(--workspace);
     }
@@ -83,9 +79,9 @@
       display: grid;
       bottom: 0;
       grid-area: key;
-      padding-block: var(--action-pad);
+      padding-block: calc(var(--action-pad) - var(--hairline)) var(--action-pad);
       background: var(--sheet);
-      box-shadow: inset 0 var(--hairline) var(--border);
+      border-top: var(--hairline) solid var(--border);
       grid-template-areas: "options key";
       grid-template-columns: max-content minmax(0, 1fr);
       gap: var(--space-2);
@@ -102,6 +98,15 @@
       & svg {
         rotate: -90deg;
       }
+    }
+  }
+  .compact:not([data-phase="complete"]) .record .card:not([data-current]) {
+    display: none;
+  }
+  .compact[data-phase="complete"] .record .card {
+    grid-area: 1 / 1;
+    &:not([data-current]) {
+      visibility: hidden;
     }
   }
   .compact:not(.short) {
@@ -214,15 +219,11 @@
     }
   }
   :is(.compact .dial-choices, .result-index) {
+    --icon: var(--icon-sm);
     & > button {
-      display: grid;
-      justify-items: center;
-      gap: 2px;
-      padding: var(--space-1) 0 var(--space-2);
+      row-gap: 2px;
+      padding-block: var(--space-3) var(--space-1);
       line-height: 1.2;
-    }
-    & svg {
-      display: none;
     }
     & .result-value {
       display: block;
@@ -339,6 +340,11 @@
     }
     &:not(.ready, :has(.latency-panel)) {
       grid-template-areas: "dial dial" "station station" "record record";
+      grid-template-rows: minmax(236px, max(236px, 36svh - 90px)) auto auto;
+      & .dial {
+        width: min(100%, 420px);
+        justify-self: center;
+      }
     }
   }
   @media (max-height: 900px) {

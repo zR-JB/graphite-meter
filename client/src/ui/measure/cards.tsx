@@ -253,8 +253,10 @@ export function ResultReading(props: {
   const { stage, value, unit } = props;
   return (
     <>
-      <Icon tone name={STAGE[stage].icon} />
-      <span>{() => (props.wide?.() ? STAGE[stage].short : compactStage(stage))}</span>{" "}
+      <span class="result-name">
+        {props.wide && <Icon tone name={STAGE[stage].icon} />}
+        {() => (props.wide?.() ? STAGE[stage].short : compactStage(stage))}
+      </span>{" "}
       <span class="result-value">
         {value} <span>{() => (value() === MISSING ? "" : unit())}</span>
       </span>

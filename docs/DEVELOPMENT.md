@@ -42,7 +42,8 @@ Install the pinned Chrome for Testing (`BUN_CHROME_PATH`), or Firefox (`GM_E2E_B
 - `network` shapes loopback serially in a private namespace. It repeats Automatic across four RTTs,
   checks forced HTTP/1.1, HTTP/2, HTTP/3 and WebTransport, and tests signed-in runs after idle gaps.
   Install `unshare`, `ip`, `ethtool` and `tc`.
-- Inspect failures under `client/test-results/webview` and `client/test-results/servers`.
+- Each run has its own folder under `client/test-results/webview` and `client/test-results/servers`.
+  The runner keeps server logs on failure or cancellation.
   `GM_WEBVIEW_DEBUG=1` forwards Chrome stderr.
 
 To rerun a subset from the repository root, use a test name filter.

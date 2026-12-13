@@ -8,13 +8,13 @@
   .data-surface {
     border-radius: var(--r-chrome);
     background: var(--surface-1);
-    box-shadow: var(--edge-data);
+    outline: var(--hairline) solid var(--border);
+    outline-offset: calc(-1 * var(--hairline));
   }
   .panel {
     border: var(--hairline) solid var(--border);
     border-radius: var(--r-surface);
     background: var(--surface-1);
-    box-shadow: var(--elev-tile);
   }
   /* A hand-off's fades run on the compositor; the frame clock only flips the class. */
   .handoff {
@@ -35,9 +35,10 @@
     color: var(--tone-ink, var(--text-soft));
   }
 
-  /* The edge is an inset ring so a coarse pointer's transparent border grows the hit area in place. */
+  /* The visible edge snaps to device pixels inside the transparent touch target. */
   .btn {
     --btn-line: var(--border);
+    --key-radius: var(--r-chrome);
     --hit-pad: calc((var(--target-h) - var(--control-h)) / 2);
     position: relative;
     display: inline-flex;
@@ -48,23 +49,27 @@
     min-height: calc(var(--control-h) + 2 * var(--hit-pad));
     padding: 0 var(--space-3);
     border: var(--hit-pad) solid transparent;
-    border-radius: calc(var(--r-chrome) + var(--hit-pad));
+    border-radius: calc(var(--key-radius) + var(--hit-pad));
     background: var(--control-light) var(--control-surface) padding-box;
-    box-shadow:
-      inset 0 0 0 var(--hairline) var(--btn-line),
-      var(--elev-key);
+    box-shadow: var(--elev-key);
     color: var(--text-muted);
     font: var(--role-control);
     text-decoration: none;
     white-space: nowrap;
     transition: var(--transition-control);
   }
-  /* A key's hit box never moves, so a press near its edge lands: the press deepens the fill and the glyph springs back. */
+  .btn::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: var(--hairline) solid var(--btn-line);
+    border-radius: var(--key-radius);
+    pointer-events: none;
+    transition: border-color var(--dur-hover) var(--ease-out);
+  }
   .btn:active:not(:disabled, [aria-disabled="true"]) {
     background-image: linear-gradient(var(--selected-wash) 0 0);
-    box-shadow:
-      inset 0 0 0 var(--hairline) var(--btn-line),
-      var(--elev-recess);
+    box-shadow: var(--elev-recess);
   }
   .btn :where(svg) {
     width: var(--icon);
@@ -83,9 +88,7 @@
   .btn[aria-expanded="true"],
   .btn[aria-pressed="true"] {
     background: var(--selected-wash) padding-box;
-    box-shadow:
-      inset 0 0 0 var(--hairline) var(--btn-line),
-      var(--elev-recess);
+    box-shadow: var(--elev-recess);
     --btn-line: var(--border-strong);
     color: var(--text);
   }
@@ -136,7 +139,7 @@
   .btn-outline,
   .btn-danger {
     background: transparent padding-box;
-    box-shadow: inset 0 0 0 var(--hairline) var(--btn-line);
+    box-shadow: none;
   }
   .btn-outline {
     --btn-line: var(--border-strong);
@@ -416,7 +419,7 @@
     flex-wrap: nowrap;
   }
   .kv:not(.choices) > * + * {
-    box-shadow: inset 0 var(--hairline) var(--border-subtle);
+    border-top: var(--hairline) solid var(--border-subtle);
   }
   /* A locked row dims as one, like a disabled button; a select's own fade would compound it. */
   .kv:not(.choices) > label:has(:disabled) {
@@ -450,12 +453,12 @@
     gap: 0;
   }
   .choices > label,
-  .kv > .link-row {
+  :is(.kv, .picker) > .link-row {
     min-height: max(var(--row-h), var(--target-h));
     margin-inline: calc(2px - var(--row-inset));
     padding-inline: calc(var(--row-inset) - 2px);
   }
-  .kv > .link-row::before {
+  :is(.kv, .picker) > .link-row::before {
     inset-inline: 0;
   }
   .choices > label {
@@ -528,7 +531,7 @@
     place-content: center;
     width: var(--check);
     height: var(--check);
-    border: var(--check-edge);
+    border: var(--field-border);
     border-radius: var(--r-well);
     background: var(--surface-1);
     color: var(--brand-strong);
@@ -625,11 +628,10 @@
     z-index: -1;
     inset: 2px auto 2px 2px;
     width: calc((100% - 4px - (var(--n) - 1) * 2px) / var(--n));
+    border: var(--field-border);
     border-radius: var(--r-row);
     background: var(--control-light) var(--control-surface);
-    box-shadow:
-      inset 0 0 0 1px var(--field-edge),
-      var(--elev-key);
+    box-shadow: var(--elev-key);
     content: "";
     opacity: 0;
     translate: calc(var(--i) * (100% + 2px)) 0;

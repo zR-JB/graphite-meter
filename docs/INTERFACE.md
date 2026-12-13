@@ -22,7 +22,10 @@ Ready                            Measured
 - The wide layout gives the dial one of three equal columns. The stage controls and Run share a
   48 px height. Run takes 22% of the row, bounded at 136 and 176 px, independent of stage count.
   At narrow widths wrap four stages into two pairs before a label collides with its switch.
-- A rate selector changes the reading. Independent stage switches change the plan. Only the run
+- The gauge has one tab stop. Arrows move its marker along the shared divider. Each reading is
+  one tap target. Size the phone's plot area to its tallest result so changing the reading keeps
+  every target in place.
+- Independent stage switches change the plan. Only the run
   decides which stages can change. Keep future switches visible during a test. Show elapsed time
   and progress in the active slot and the reading in a completed one. Add the total time when the
   slot has room for both numbers. Preserve the text baseline.
@@ -79,6 +82,9 @@ Align related controls by their outer edges. Let a row grow for explanatory or t
 | Mark | 2 px for a small square mark. Keep dots circular and give thin tracks round ends |
 | Floating layer | 12 px corners and one elevation. Flush dock edges stay square |
 | Primary | Graphite and inverse ink. Use danger color only for a stop or destructive action |
+
+Draw each edge once. Use a native border or outline for a single hairline and reserve shadows for
+elevation and light. Check adjoining edges at 100%, 125%, 150% and 200% zoom in both themes.
 
 Use the same stage vocabulary for the dial, schedule, charts and History. Latency uses teal,
 Download uses indigo (blue in dark mode), Upload uses amber and Bidirectional uses rose.

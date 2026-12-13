@@ -68,10 +68,20 @@
       padding: var(--space-3) var(--space-4) 0;
     }
     &:not(.ready, :has(.latency-panel)) {
-      grid-template-areas: "dial station station" "record record record";
-      grid-template-rows: minmax(256px, 1fr) auto;
+      grid-template-areas: "dial dial dial" "station station station" "record record record";
+      grid-template-rows: minmax(256px, 1fr) auto auto;
+      & .dial {
+        width: min(100%, 520px);
+        justify-self: center;
+      }
+      & .gauge-face {
+        min-height: 204px;
+      }
       & .station {
-        align-self: center;
+        padding-top: var(--space-2);
+      }
+      & .record .card .strip {
+        height: clamp(80px, 22svh - 76px, 168px);
       }
     }
   }
@@ -84,8 +94,6 @@
       }
       & .dial-choices {
         align-self: stretch;
-        border-top: var(--hairline) solid var(--border);
-        border-bottom: 0;
       }
     }
     & .instrument.ready {
@@ -129,20 +137,17 @@
     & button {
       padding-inline: var(--space-1);
     }
-    & [aria-expanded]::after {
-      content: "";
-      display: inline-block;
-      width: 5px;
-      height: 5px;
-      border-right: 1.5px solid;
-      border-bottom: 1.5px solid;
-      margin: 0 1px 3px 7px;
-      rotate: 45deg;
+    & [aria-expanded] svg {
+      display: inline;
+      width: var(--icon-sm);
+      height: var(--icon-sm);
+      margin-inline-start: 2px;
+      vertical-align: text-bottom;
+      rotate: 90deg;
       transition: rotate var(--dur-graph) var(--ease-settle);
     }
-    & [aria-expanded="true"]::after {
-      rotate: 225deg;
-      translate: 0 3px;
+    & [aria-expanded="true"] svg {
+      rotate: -90deg;
     }
   }
   .quick-times {
@@ -181,7 +186,7 @@
     }
   }
   @container presets (width < 304px) {
-    .segmented [aria-expanded]::after {
+    .segmented [aria-expanded] svg {
       display: none;
     }
   }
@@ -512,34 +517,20 @@
     grid-auto-columns: minmax(0, 1fr);
     justify-self: center;
     width: 100%;
-    border-bottom: var(--hairline) solid var(--border-subtle);
-    & button {
+    & > button {
       position: relative;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      display: grid;
+      place-content: center;
+      place-items: center;
       gap: var(--space-1);
-      padding: var(--space-1);
+      padding-block: var(--space-2);
       min-height: var(--hit);
       border-radius: var(--r-chrome);
       color: var(--text-muted);
       font: var(--role-control);
       transition: var(--transition-control);
-      &::after {
-        content: "";
-        position: absolute;
-        inset: auto var(--space-1) 0;
-        height: 3px;
-        border-radius: var(--r-full);
-        background: var(--tone-ink);
-        scale: 0 1;
-        transition: scale var(--dur-graph) var(--ease-settle);
-      }
-      &[aria-pressed="true"] {
+      &[aria-checked="true"] {
         color: var(--tone-ink);
-        &::after {
-          scale: 1;
-        }
       }
       @media (hover: hover) {
         &:hover:not(:active) {
@@ -550,6 +541,11 @@
         background: var(--selected-wash);
       }
     }
+  }
+  .result-name {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
   }
   .result-choices .result-value {
     display: flex;
@@ -562,29 +558,58 @@
       color: var(--text-soft);
     }
   }
-  .wide .dial-choices > button {
-    display: grid;
-    grid-template-columns: auto auto;
-    justify-content: center;
-    align-content: center;
-    padding: var(--space-2) 0 var(--space-3);
+  .dial-choices {
+    position: relative;
+    border-top: var(--hairline) solid var(--border);
+    &::before {
+      content: "";
+      position: absolute;
+      z-index: 1;
+      pointer-events: none;
+      top: -3px;
+      left: calc(50cqi / var(--n));
+      width: min(40cqi / var(--n), 48px);
+      height: 5px;
+      translate: calc(-50% + var(--i) * 100cqi / var(--n));
+      background: var(--tone);
+      border-radius: var(--r-mark);
+      box-shadow:
+        0 0 0 2px var(--workspace),
+        0 0 8px var(--tone-line);
+      transition:
+        translate var(--dur-graph) var(--ease-settle),
+        var(--transition-control);
+    }
+    & > button::after {
+      content: "";
+      position: absolute;
+      inset: -2px 0 auto;
+      margin-inline: auto;
+      width: min(20%, var(--space-5));
+      height: 3px;
+      border-radius: var(--r-mark);
+      background: linear-gradient(var(--border-strong) 0 0) var(--workspace);
+      transition: background-color var(--dur-hover) var(--ease-out);
+    }
+    @media (hover: hover) {
+      & > button:hover::after {
+        background-color: var(--tone-band);
+      }
+    }
     & .result-value {
       font: var(--role-figure);
-      grid-column: 1 / -1;
-      justify-self: center;
     }
   }
   @container dial (max-width: 338px) {
-    .dial-choices svg {
-      display: none;
-    }
-    .wide .dial-choices > button {
-      grid-template-columns: minmax(0, 1fr);
-    }
     .wide .dial-choices:has(> :nth-child(3)) .result-value {
       display: grid;
       gap: 0;
       text-align: center;
+    }
+  }
+  @container dial (width < 288px) {
+    .dial-choices:has(> :nth-child(4)) .tone-icon {
+      display: none;
     }
   }
   .stage-track > h3 {
@@ -818,12 +843,32 @@
 
   /* The latency lanes: one ruled row per population in the lanes' area, a box plot per row on one shared axis. */
   .reading {
-    padding-inline: var(--space-4);
+    --reading-line: light-dark(
+      color-mix(in oklab, var(--tone) 26%, var(--border)),
+      var(--tone-line)
+    );
+    position: relative;
+    padding: var(--space-3) var(--space-4);
     border-radius: var(--r-chrome);
     background:
       linear-gradient(var(--bloom, var(--tone-wash)), transparent 128px),
       linear-gradient(var(--surface-1), transparent);
-    box-shadow: inset 0 var(--hairline) var(--tone-line);
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border: var(--hairline) solid var(--reading-line);
+      border-bottom: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      mask-image: linear-gradient(
+        to bottom,
+        #000 var(--r-chrome),
+        rgb(0 0 0 / 0.35) 45%,
+        transparent 100%
+      );
+      transition: border-color var(--dur-stage) var(--ease-out);
+    }
   }
   .latency-card {
     display: grid;
@@ -831,7 +876,6 @@
     gap: var(--space-2);
     min-width: 0;
     height: 100%;
-    padding-block: var(--space-3);
     container: latency / inline-size;
     & .card-head {
       display: grid;
@@ -1105,9 +1149,9 @@
     & .band {
       top: calc(50% - 7px);
       height: 14px;
+      border: var(--hairline) solid color-mix(in oklab, var(--tone) 65%, transparent);
       border-radius: var(--r-mark);
       background: var(--tone-band);
-      box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tone) 60%, transparent);
     }
     /* What the load added: a bracket under the box from the idle median to the median tick, clear of the whisker's line. */
     & .added-span {
@@ -1547,6 +1591,7 @@
   @container results (width < 528px) {
     .result-index {
       display: grid;
+      border-bottom: var(--hairline) solid var(--border-subtle);
       & button {
         color: var(--tone-ink);
       }
@@ -1572,7 +1617,6 @@
     display: grid;
     gap: var(--space-1);
     min-width: 0;
-    padding-block: var(--space-3);
     overflow: hidden;
   }
   .card .face {
@@ -1905,7 +1949,6 @@
     .result-detail .card {
       grid-template-columns: minmax(200px, 34%) minmax(0, 1fr);
       grid-template-rows: auto auto;
-      padding-block: var(--space-3);
       gap: 3px var(--space-4);
       & .face {
         display: grid;
@@ -2005,11 +2048,13 @@
   .record .card {
     &:is(.active, .recovering) {
       --bloom: color-mix(in oklab, var(--tone) 21%, transparent);
+      --reading-line: var(--tone);
       box-shadow: 0 12px 30px -20px var(--tone-line);
     }
     &::before {
       content: "";
       position: absolute;
+      z-index: 1;
       inset: 0 0 auto;
       height: 3px;
       background: var(--tone);
@@ -2087,7 +2132,6 @@
         grid-template-rows: auto auto;
         column-gap: var(--space-4);
         align-content: center;
-        padding-block: var(--space-3);
         & .facts {
           grid-column: 2;
           grid-row: 1 / -1;
@@ -2175,11 +2219,14 @@
     gap: var(--space-3);
     height: 100%;
     min-height: 0;
-    --vertical-grid: repeating-linear-gradient(
-      90deg,
-      var(--border-subtle) 0 var(--hairline),
-      transparent var(--hairline) 25%
-    );
+    --vertical-grid:
+      linear-gradient(var(--border-subtle), var(--border-subtle)) right / var(--hairline) 100%
+      no-repeat,
+      repeating-linear-gradient(
+        90deg,
+        var(--border-subtle) 0 var(--hairline),
+        transparent var(--hairline) 25%
+      );
     cursor: crosshair;
     outline-offset: 4px;
     touch-action: pan-y pinch-zoom;
@@ -2225,7 +2272,6 @@
       position: relative;
       min-height: 0;
       background: var(--vertical-grid);
-      box-shadow: inset calc(-1 * var(--hairline)) 0 var(--border-subtle);
     }
     & .track:not(.full) {
       height: clamp(24px, 3.4svh, 36px);
@@ -2240,9 +2286,10 @@
         var(--vertical-grid);
     }
     & .plot {
-      background-position:
-        center calc(50% + 1.5px),
-        left;
+      background:
+        linear-gradient(var(--border-subtle), var(--border-subtle)) center calc(50% + 1.5px) / 100%
+        var(--hairline) no-repeat,
+        var(--vertical-grid);
     }
     &.comparing .cursor {
       stroke-dasharray: 3 3;
@@ -2254,7 +2301,7 @@
     }
     & .axis {
       stroke: var(--border);
-      stroke-width: 1;
+      stroke-width: var(--hairline);
       shape-rendering: crispEdges;
     }
     &[data-tone="bidirectional"] {

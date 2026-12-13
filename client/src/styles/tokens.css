@@ -234,21 +234,18 @@
     --scrim: color-mix(in oklab, var(--canvas) 55%, transparent);
     /* The edge that identifies a field or check holds 3:1 on every surface, no brighter. */
     --field-edge: light-dark(oklch(0.45 0 0 / 0.75), oklch(0.74 0 0 / 0.65));
-    --check-edge: 1.5px solid var(--field-edge);
+    --field-border: 1px solid var(--field-edge);
     --track: color-mix(in oklab, var(--text) 8%, transparent);
     --hover-wash: color-mix(in oklab, var(--text) 6%, transparent);
     --selected-wash: color-mix(in oklab, var(--text) 10%, transparent);
 
-    --edge-light: light-dark(oklch(1 0 0 / 0.8), oklch(1 0 0 / 0.05));
     --shade: light-dark(oklch(0.25 0 0), oklch(0.08 0 0));
     --workspace: light-dark(#f9f9f8, var(--canvas));
-    --edge-data: inset 0 0 0 var(--hairline) var(--border);
-    --elev-tile: inset 0 var(--hairline) 0 var(--edge-light);
     --control-light: linear-gradient(
       light-dark(rgb(255 255 255 / 0.38), rgb(255 255 255 / 0.018)),
       transparent
     );
-    --elev-key: var(--elev-tile), inset 0 -2px 3px color-mix(in srgb, var(--shade) 3%, transparent);
+    --elev-key: inset 0 -2px 3px color-mix(in srgb, var(--shade) 3%, transparent);
     --elev-recess: inset 0 1px 2px color-mix(in oklab, var(--shade) 6%, transparent);
     --elev-thumb: 0 1px 2px light-dark(oklch(0.25 0 0 / 0.1), oklch(0.08 0 0 / 0.35));
     --elev-tooltip:

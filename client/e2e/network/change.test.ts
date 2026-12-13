@@ -5,7 +5,8 @@ import { expect, test } from "../webview";
 
 const FAST = link(20, 80);
 const SLOW = link(20, 30);
-const SLOWS_AT_MS = 3_500;
+const SLOWS_AT_MS = 4_500;
+const STAGE_MS = 10_000;
 /** Payload bytes per second of a link's rate, less what TCP and TLS add. */
 const payload = (mbit: number) => (mbit * 1e6 * 0.93) / 8;
 
@@ -19,8 +20,9 @@ test(
       runConfig("auto", {
         stages: { latency: false },
         duration: {
-          downloadMs: 8000,
-          uploadMs: 8000,
+          warmupMs: 1000,
+          downloadMs: STAGE_MS,
+          uploadMs: STAGE_MS,
         },
       }),
     );
@@ -39,15 +41,15 @@ test(
     const [server] = run.record!.result.multiServer.servers;
     for (const stage of ["download", "upload"] as const) {
       const own = server![stage]!;
-      const [change, ...more] = own.changes ?? [];
-      expect(more).toEqual([]);
+      expect(own.changes ?? [], `${stage} speed changes`).toHaveLength(1);
+      const change = own.changes![0]!;
       // The live rate reads a drop within its 750 ms fast window, after the page saw the stage begin.
-      expect(change!.atMs).toBeGreaterThan(SLOWS_AT_MS - 500);
-      expect(change!.atMs).toBeLessThan(SLOWS_AT_MS + 3_000);
-      expect(change!.fromBytesPerSec / payload(80)).toBeWithin(0.8, 1.15);
-      expect(change!.toBytesPerSec / payload(30)).toBeWithin(0.8, 1.15);
+      expect(change.atMs).toBeGreaterThan(SLOWS_AT_MS - 500);
+      expect(change.atMs).toBeLessThan(SLOWS_AT_MS + 3_000);
+      expect(change.fromBytesPerSec / payload(80)).toBeWithin(0.8, 1.15);
+      expect(change.toBytesPerSec / payload(30)).toBeWithin(0.8, 1.15);
       // The headline rule is unchanged: one interval, both regimes in its mean.
-      expect(own.reportedBytesPerSec).toBeWithin(change!.toBytesPerSec, change!.fromBytesPerSec);
+      expect(own.reportedBytesPerSec).toBeWithin(change.toBytesPerSec, change.fromBytesPerSec);
     }
     for (const stage of ["download", "upload"])
       await expect(page.locator(`.card[data-tone="${stage}"] .line .change`)).toHaveText(

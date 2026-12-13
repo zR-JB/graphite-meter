@@ -1,5 +1,6 @@
 // Chooses one among a few equal segments. The pressed one carries the thumb.
 import { computed } from "../../lib/signal";
+import { Icon } from "./icon";
 import { tip } from "./tip";
 
 interface Segment<T> {
@@ -37,6 +38,7 @@ export function Segments<T extends string | boolean>(props: {
           onclick={() => props.choose(option.value)}
         >
           {option.label}
+          {option.expanded && <Icon name="chevron" />}
         </button>
       ))}
     </div>

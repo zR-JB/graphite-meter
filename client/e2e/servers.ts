@@ -2,10 +2,11 @@ import { closeSync, openSync } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 export const host = "127.0.0.1";
-export const logs = resolve("test-results/servers");
+export const artifacts = (kind: "servers" | "webview") =>
+  resolve("test-results", kind, basename(tmpdir()));
 
 export interface Server {
   id: string;
@@ -95,6 +96,7 @@ export async function launch(
   env: Record<string, string> = {},
   shared = true,
 ) {
+  const logs = artifacts("servers");
   await mkdir(logs, { recursive: true });
   const tls = new URL(server.url);
   const listener = shared ? await freePort() : +tls.port;

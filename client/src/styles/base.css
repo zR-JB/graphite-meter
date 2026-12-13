@@ -139,7 +139,7 @@
     min-width: 0;
     height: var(--target-h);
     padding: 0 calc(var(--row-inset) - 1px);
-    border: 1px solid var(--field-edge);
+    border: var(--field-border);
     border-radius: var(--r-chrome);
     background: var(--surface-1);
     color: var(--text);

@@ -234,7 +234,7 @@ form {
   min-width: 0;
   height: 40px;
   padding: 0 calc(var(--control-h) + var(--space-2)) 0 10px;
-  border: 1px solid var(--field-edge);
+  border: var(--field-border);
   border-radius: var(--r-chrome);
   background: var(--surface-1);
   color: var(--text);
@@ -347,12 +347,10 @@ button[type="submit"] {
   width: 100%;
   min-height: 40px;
   padding: var(--space-2) 20px;
-  border: 0;
+  border: var(--hairline) solid var(--brand-line);
   border-radius: var(--r-chrome);
   background: var(--control-light) var(--control-surface);
-  box-shadow:
-    inset 0 0 0 var(--hairline) var(--brand-line),
-    var(--elev-key);
+  box-shadow: var(--elev-key);
   color: var(--label);
   font: var(--w-strong) var(--type-md) / 1.2 var(--font-sans);
   cursor: pointer;
@@ -368,22 +366,20 @@ button[type="submit"] {
 button[type="submit"]:disabled,
 form:has(button:enabled) ~ .separator ~ form button[type="submit"] {
   --label: var(--text-muted);
-  --line: var(--border);
+  border: var(--hairline) solid var(--border);
   background: var(--surface-2);
-  box-shadow: inset 0 0 0 var(--hairline) var(--line);
+  box-shadow: none;
 }
 @media (hover: hover) {
   .completion a:hover,
   form:has(button:enabled) ~ .separator ~ form button[type="submit"]:hover:enabled {
     --label: var(--text);
-    --line: var(--border-strong);
+    border-color: var(--border-strong);
   }
 }
 button[type="submit"]:active:enabled {
   background-image: linear-gradient(var(--selected-wash) 0 0);
-  box-shadow:
-    inset 0 0 0 var(--hairline) var(--brand-line),
-    var(--elev-recess);
+  box-shadow: var(--elev-recess);
 }
 button:disabled {
   opacity: 0.5;

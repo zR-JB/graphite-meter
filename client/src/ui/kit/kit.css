@@ -83,7 +83,7 @@
   }
   .switch-track {
     position: relative;
-    border: var(--check-edge);
+    border: var(--field-border);
     border-radius: var(--r-chrome);
     background: var(--surface-inset);
     transition: var(--transition-control);
