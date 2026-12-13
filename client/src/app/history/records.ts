@@ -480,6 +480,7 @@ export interface HistoryEntry {
   outcome: Outcome;
   servers: number;
   server: string;
+  latencyServer: string;
   /** Each stage as the result grid judges it. */
   stages: Record<Stage, CellStatus>;
   /** Each partial stage: of the servers planned for it, how many measured it, and each that fell short. */
@@ -519,6 +520,7 @@ export function historyEntry(record: HistoryRecord): HistoryEntry {
     outcome: worseOutcome(result.outcome, table.outcome),
     servers: selection.length,
     server: selection[0]?.name ?? "",
+    latencyServer: selection.find(({ id }) => id === result.multiServer.latencyFocus)?.name ?? "",
     stages: table.columns,
     partial: Object.fromEntries(
       STAGES.filter((stage) => table.columns[stage] === "partial").map((stage) => {
@@ -558,10 +560,4 @@ export function sortHistory(
     if (x === null || y === null) return x === null ? 1 : -1;
     return descending ? y - x : x - y;
   });
-}
-
-/** "now" within a minute, "<n> min ago" within the hour, then nothing. */
-export function recentCompletion(completedAt: number, now: number): string | null {
-  const minutes = Math.floor(Math.max(0, now - completedAt) / 60_000);
-  return minutes >= 60 ? null : minutes ? `${minutes} min ago` : "now";
 }

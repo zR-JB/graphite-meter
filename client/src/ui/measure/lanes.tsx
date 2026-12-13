@@ -136,7 +136,7 @@ export function LatencyProfileView(props: {
     >
       <header class="card-head">
         <Icon tone name={STAGE.latency.icon} />
-        <h3 ref={tip(TIP.latencyProfile)}>{STAGE.latency.label}</h3>
+        <h3 ref={tip(TIP.latencyProfile)}>Latency by stage</h3>
         {() => {
           const shown = head();
           if (shown.kind === "picker") return <span class="source">{shown.node}</span>;
@@ -148,6 +148,11 @@ export function LatencyProfileView(props: {
             </span>
           );
         }}
+        <span class="plot-key" aria-hidden="true">
+          <span>Range</span>
+          <span>P10–P90</span>
+          <span>Median</span>
+        </span>
       </header>
       <div class="body">{lanes}</div>
     </section>
@@ -319,8 +324,15 @@ function Lane(props: {
   const ratio = computed(() => timeoutShare(summary()));
   const timeouts = computed(() => fmtTimeouts(ratio()));
   const timeoutsHelp = computed(() => timeoutsTip(label, summary()));
+  const baseline = stage === "latency";
   const addedText = computed(() =>
-    stage === "latency" ? "" : plus() === null ? MISSING : `${fmtAddedMs(plus())} ms`,
+    baseline
+      ? shown().center === null
+        ? MISSING
+        : "Baseline"
+      : plus() === null
+        ? MISSING
+        : `${fmtAddedMs(plus())} ms`,
   );
   return (
     <div
@@ -348,8 +360,14 @@ function Lane(props: {
         {median}
       </strong>
       <span
-        class={() => (plus() === null ? "lane-added quiet" : "lane-added")}
-        ref={tip(stage === "latency" ? "" : TIP.addedLatency)}
+        class={() =>
+          baseline
+            ? "lane-added quiet baseline"
+            : plus() === null
+              ? "lane-added quiet"
+              : "lane-added"
+        }
+        ref={tip(TIP.addedLatency)}
       >
         {addedText}
       </span>

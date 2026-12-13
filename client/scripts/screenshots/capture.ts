@@ -25,9 +25,8 @@ const cellsPath = process.env.GM_SCREENSHOT_TERMINAL;
 if (!version || !cellsPath)
   throw new Error("GM_SCREENSHOT_VERSION and GM_SCREENSHOT_TERMINAL are required");
 const assets = resolve("../docs/assets");
-// History reads its relative times against this moment; every page starts its clock there.
 const NOW = Date.UTC(2026, 9, 17, 9, 13, 30);
-const DESKTOP = { width: 1440, height: 900 };
+const DESKTOP = { width: 1680, height: 945 };
 const PHONE = { width: 393, height: 812 };
 const PHONE_AGENT =
   "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36";
@@ -93,21 +92,16 @@ const rtt = Object.fromEntries(
 /** Holds the page's wall clock at NOW, or wherever __gmSetNow moves it, and gives the fakes the round trips. */
 function pin({ now, rtt }: { now: number; rtt: Record<string, number> }) {
   const Real = Date;
-  let [base, anchor] = [now, Real.now()];
-  const at = () => base + Real.now() - anchor;
+  let time = now;
   globalThis.Date = class extends Real {
     constructor(...args: unknown[]) {
-      super(...((args.length ? args : [at()]) as [number]));
+      super(...((args.length ? args : [time]) as [number]));
     }
     static override now() {
-      return at();
+      return time;
     }
   } as DateConstructor;
-  Reflect.set(
-    globalThis,
-    "__gmSetNow",
-    (moment: number) => ([base, anchor] = [moment, Real.now()]),
-  );
+  Reflect.set(globalThis, "__gmSetNow", (moment: number) => (time = moment));
   Reflect.set(globalThis, "__gmScenario", { epoch: now, rtt });
 }
 
@@ -320,14 +314,14 @@ if (errors.length) throw new Error(`the app reported errors:\n${errors.join("\n"
 
 const PALETTE = {
   light: {
-    app: "#f1f2f5",
+    app: "#fff",
     edge: "#cdd3dc",
     line: "#d3d8df",
     backdrop: ["#e2e6ed", "#cdd5e0"],
     shadow: 0.22,
   },
   dark: {
-    app: "#0d1013",
+    app: "#0d0d0d",
     edge: "#2c323b",
     line: "#2a2f37",
     backdrop: ["#1e242e", "#11151c"],
@@ -336,28 +330,26 @@ const PALETTE = {
 };
 const png = (data: string) => `data:image/png;base64,${data}`;
 
-/** The desktop with the phone overlapping its lower-right corner, over a soft backdrop. */
 function heroHtml(theme: Theme) {
   const c = PALETTE[theme];
   return `<style>
     body { margin: 0; }
-    .canvas { position: relative; width: 3480px; height: 2300px; border-radius: 52px; overflow: hidden;
+    .canvas { display: grid; padding: 120px; box-sizing: border-box;
+      height: 100vh; border-radius: 52px; overflow: hidden;
       background: linear-gradient(${c.backdrop[0]}, ${c.backdrop[1]}); }
-    .desk { position: absolute; left: 150px; top: 150px; width: 2880px; height: 1800px; border-radius: 30px;
+    .desk { grid-area: 1 / 1; place-self: start; position: relative; border-radius: 30px;
       overflow: hidden; box-shadow: 0 24px 100px rgb(0 0 0 / ${c.shadow}); }
-    .desk::after { content: ""; position: absolute; inset: 0; border-radius: 30px; box-shadow: inset 0 0 0 3px ${c.edge}; }
-    .phone { position: absolute; left: 2641px; top: 727px; width: 689px; height: 1423px; border-radius: 125px;
+    .desk::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 3px ${c.edge}; }
+    .phone { grid-area: 1 / 1; place-self: end; z-index: 1; padding: 28px; border-radius: 124px;
       background: #16181c; box-shadow: inset 0 0 0 1px #16181c, inset 0 0 0 5px #464b54,
       0 28px 90px rgb(0 0 0 / ${Math.min(1, c.shadow * 1.6)}); }
-    .screen { position: absolute; left: 30px; top: 30px; width: 629px; height: 1363px; border-radius: 95px;
-      overflow: hidden; background: ${c.app}; }
-    .crop { position: absolute; top: 32px; width: 629px; height: 1299px; overflow: hidden; }
+    .screen { padding-block: 32px; border-radius: 96px; overflow: hidden; background: ${c.app}; }
     img { display: block; }
   </style>
   <div class="canvas">
-    <div class="desk"><img src="${png(hero[theme])}" width="2880" height="1800"></div>
-    <div class="phone"><div class="screen"><div class="crop">
-      <img src="${png(phoneResult[theme])}" width="629"></div></div></div>
+    <div class="desk"><img src="${png(hero[theme])}"></div>
+    <div class="phone"><div class="screen">
+      <img src="${png(phoneResult[theme])}" width="720"></div></div>
   </div>`;
 }
 
@@ -475,7 +467,6 @@ async function paintTerminal({
     });
 }
 
-/** Renders `html` at `width` px wide from its `size` in CSS px, and writes it as a 256-color PNG. */
 async function render(
   page: Page,
   html: string,
@@ -500,13 +491,17 @@ async function render(
   await page.evaluate(() => Promise.all([...document.images].map((image) => image.decode())));
   await after?.();
   const { data } = await page.cdp<{ data: string }>("Page.captureScreenshot", { format: "png" });
-  const image = decode(Buffer.from(data, "base64"));
+  const original = Buffer.from(data, "base64");
+  const image = decode(original);
   const height = Math.round(size.height * scale);
   if (image.width !== width || image.height < height)
     throw new Error(`${name} came out ${image.width}x${image.height}`);
   await Bun.write(
     join(assets, name),
-    encode({ width, height, data: image.data.subarray(0, width * height * 4) }),
+    // The indexed palette leaves visible rings in the dial glow.
+    name.startsWith("hero-")
+      ? original
+      : encode({ width, height, data: image.data.subarray(0, width * height * 4) }),
   );
 }
 
@@ -522,7 +517,7 @@ const terminal: Record<Theme, { canvas: string; rows: Cell[][] }> =
 const studio = new Page({ monitorDisplay: false });
 await studio.goto("about:blank");
 for (const theme of THEMES) {
-  await render(studio, heroHtml(theme), { width: 3480, height: 2300 }, 2400, `hero-${theme}.png`);
+  await render(studio, heroHtml(theme), { width: 4200, height: 2400 }, 2400, `hero-${theme}.png`);
   await render(
     studio,
     phonesHtml(theme),

@@ -1,8 +1,7 @@
-// A path picker: the chosen path on the selected servers, the others behind one fold, and the role's check.
 import type { App } from "../../app/app";
 import { ROLES, type Role } from "../../engine/types";
 import { For, Show } from "../../lib/dom";
-import { computed, signal, type Read } from "../../lib/signal";
+import { computed, type Read } from "../../lib/signal";
 import { PATH, PATH_NOTE, PATH_TIP, READINESS } from "../../view/words";
 import { Icon } from "../kit/icon";
 import { selectedServers } from "../kit/scope";
@@ -10,7 +9,7 @@ import { tip } from "../kit/tip";
 import { TRANSPORT_KEY } from "../../engine/net/servers";
 import { choices, roleLine, type Choice } from "./paths";
 import type { Edits } from "./settings";
-import { Unfold } from "./unfold";
+import { disclosure, Unfold } from "./unfold";
 
 export function ConnectionPickers(props: { app: App; locked: Read<boolean>; edits: Edits }): Node {
   const { app, locked } = props;
@@ -37,13 +36,13 @@ export function ConnectionPickers(props: { app: App; locked: Read<boolean>; edit
     const options = computed(() =>
       choices(role, identities(), servers.views(), selected(), app.page, datagrams()),
     );
-    // The chosen path shows alone, so the picker keeps its height however many paths the checks find. Opened, the
-    // others follow in their order, unavailable ones with their reason; the one chosen at opening stays first.
-    const first = signal<string | null>(null);
-    const opened = () => first() !== null;
-    const lead = computed(() => first() ?? selected());
-    const chosen = () => options().filter((option) => option.value === lead());
-    const others = () => options().filter((option) => option.value !== lead());
+    const labels = computed(() =>
+      options()
+        .map((option) => option.label)
+        .join(" "),
+    );
+    const { expanded, expand } = disclosure(props.edits.search, labels);
+    const chosen = computed(() => options().find((option) => option.value === selected())!);
     let group: HTMLDivElement;
 
     const choose = (value: string) =>
@@ -102,45 +101,34 @@ export function ConnectionPickers(props: { app: App; locked: Read<boolean>; edit
       <div
         class="picker"
         role="group"
+        data-search={labels}
         aria-labelledby={labelId}
         ref={(element) => (group = element)}
       >
-        <div class="list-label">
+        <button
+          class="link-row fold"
+          type="button"
+          aria-describedby={`${labelId}-status`}
+          aria-controls={choicesId}
+          aria-expanded={() => String(expanded())}
+          disabled={() => !expanded() && options().length < 2}
+          onclick={() => expand(!expanded.peek())}
+        >
           <span id={labelId} ref={tip(PATH_TIP[role])}>
             {PATH[role]}
           </span>
-          <button
-            class="btn btn-quiet fold"
-            type="button"
-            aria-controls={choicesId}
-            aria-expanded={() => String(opened())}
-            disabled={() => !opened() && options().length < 2}
-            onclick={() => first.set(opened() ? null : selected.peek())}
-          >
-            Other paths
-            <Icon name="chevron" />
-          </button>
-        </div>
-        <div class="kv choices" id={choicesId}>
-          <For each={chosen} by={(option) => option.value}>
-            {row}
-          </For>
-          <Unfold when={opened}>
-            {() => (
-              <For each={others} by={(option) => option.value}>
-                {row}
-              </For>
-            )}
-          </Unfold>
-        </div>
-        {/* The line keeps its slot from the start, though until the server list loads there is nothing to check or retry. */}
-        <div class="validation">
+          <span class="path-choice">{() => chosen().label}</span>
+          <Icon name="chevron" />
+        </button>
+        <div class="validation" id={`${labelId}-status`}>
           <Show when={() => (servers.catalog() ? line() : null)}>
             {(shown) => (
               <p>
                 <span class="status-dot inline" data-tone={() => shown().status.tone} />
                 <span>
-                  <strong>{() => shown().status.label}</strong>
+                  <Show when={() => shown().status !== READINESS.verified || !shown().summary}>
+                    {() => <strong>{() => shown().status.label}</strong>}
+                  </Show>
                   {() => (shown().summary ? ` ${shown().summary}` : "")}
                 </span>
               </p>
@@ -166,6 +154,15 @@ export function ConnectionPickers(props: { app: App; locked: Read<boolean>; edit
               </button>
             )}
           </Show>
+        </div>
+        <div class="kv choices" id={choicesId}>
+          <Unfold when={expanded}>
+            {() => (
+              <For each={options} by={(option) => option.value}>
+                {row}
+              </For>
+            )}
+          </Unfold>
         </div>
       </div>
     );

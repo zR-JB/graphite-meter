@@ -2,21 +2,12 @@
 @layer primitives {
   .hint {
     color: var(--text-soft);
-    font-size: var(--type-xs);
-    line-height: 1.5;
+    font: var(--role-label);
   }
 
-  /* Instrument chrome: axis names, unit captions and the stages legend. */
-  .caps {
-    color: var(--text-soft);
-    font: var(--w-heavy) var(--type-2xs) / 1.2 var(--font-mono);
-    letter-spacing: var(--track-caps);
-    text-transform: uppercase;
-  }
-  /* A panel: one fill step above the canvas in a hairline with a light top edge, for a kept result. */
   .data-surface {
     border-radius: var(--r-chrome);
-    background: var(--surface-data);
+    background: var(--surface-1);
     box-shadow: var(--edge-data);
   }
   .panel {
@@ -91,6 +82,10 @@
   }
   .btn[aria-expanded="true"],
   .btn[aria-pressed="true"] {
+    background: var(--selected-wash) padding-box;
+    box-shadow:
+      inset 0 0 0 var(--hairline) var(--btn-line),
+      var(--elev-recess);
     --btn-line: var(--border-strong);
     color: var(--text);
   }
@@ -102,6 +97,26 @@
   }
   .btn:is(:disabled, [aria-disabled="true"]) {
     opacity: 0.5;
+  }
+  .btn-primary {
+    --btn-line: transparent;
+    background: var(--brand) padding-box;
+    color: var(--text-inverse);
+    font: var(--role-heading);
+  }
+  .btn-primary.stop {
+    background-color: var(--err);
+    color: var(--surface-1);
+  }
+  @media (hover: hover) {
+    .btn-primary:hover:not(:disabled, [aria-disabled="true"]) {
+      --btn-line: transparent;
+      color: var(--text-inverse);
+      background-color: var(--brand-strong);
+    }
+    .btn-primary.stop:hover:not(:disabled, [aria-disabled="true"]) {
+      background-color: color-mix(in oklab, var(--err) 88%, var(--text));
+    }
   }
   .btn-icon {
     width: calc(var(--control-h) + 2 * var(--hit-pad));
@@ -162,6 +177,21 @@
     [aria-pressed="true"]
   ):not(:disabled, [aria-disabled="true"]) {
     background: var(--selected-wash) padding-box;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--text);
+    font: var(--role-heading);
+    letter-spacing: var(--track-tight);
+  }
+  .brand-glyph {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    fill: var(--phase-upload);
   }
 
   .badge {
@@ -251,9 +281,10 @@
     align-items: center;
     gap: var(--space-1) var(--space-4);
     min-width: 0;
-    min-height: 48px;
-    padding: var(--space-2) calc(var(--panel-pad) - 12px) var(--space-2)
-      calc(var(--panel-pad) + var(--row-inset));
+    min-height: var(--topbar-h);
+    padding-block: var(--space-2);
+    padding-inline: calc(var(--panel-pad) + var(--row-inset))
+      calc(var(--panel-pad) + var(--row-inset) - (var(--target-h) - var(--icon)) / 2);
     overflow: hidden;
     scrollbar-gutter: stable;
     border-bottom: var(--hairline) solid transparent;
@@ -287,7 +318,7 @@
   .sheet-body {
     min-width: 0;
     min-height: 0;
-    padding: var(--space-1) var(--panel-pad) var(--space-6);
+    padding: var(--space-3) var(--panel-pad) var(--space-6);
     overflow: hidden auto;
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
@@ -349,7 +380,7 @@
   .kv {
     display: grid;
     padding-inline: var(--row-inset);
-    border-block: var(--hairline) solid var(--border);
+    border-top: var(--hairline) solid var(--border);
     font: var(--role-row);
     text-wrap: pretty;
   }
@@ -362,12 +393,11 @@
     gap: 2px var(--space-3);
     min-width: 0;
     min-height: var(--row-h);
-    padding-block: 7px;
+    padding-block: var(--space-2);
   }
-  /* A control row is 42 px on one line, and a label that wraps keeps the row's air above and below it. */
   .kv:where(:not(.choices)) > :has(input, select, button, .segmented) {
     align-items: center;
-    padding-block: 5px;
+    padding-block: var(--space-1);
   }
   @media (pointer: coarse) {
     .kv:where(:not(.choices)) > :has(input, select, button, .segmented) {
@@ -386,7 +416,7 @@
     flex-wrap: nowrap;
   }
   .kv:not(.choices) > * + * {
-    border-top: var(--hairline) solid var(--border-subtle);
+    box-shadow: inset 0 var(--hairline) var(--border-subtle);
   }
   /* A locked row dims as one, like a disabled button; a select's own fade would compound it. */
   .kv:not(.choices) > label:has(:disabled) {
@@ -417,8 +447,7 @@
 
   .kv.choices {
     grid-template-columns: minmax(0, 1fr);
-    gap: 2px;
-    padding-block: 2px;
+    gap: 0;
   }
   .choices > label,
   .kv > .link-row {
@@ -434,7 +463,7 @@
     grid-template-columns: var(--check) minmax(0, 1fr);
     align-items: center;
     gap: var(--space-2) var(--space-3);
-    padding-block: 2px;
+    padding-block: var(--space-1);
     border-radius: var(--r-row);
     text-align: start;
     transition: var(--transition-control);
@@ -451,7 +480,7 @@
     margin-top: 1px;
     overflow: hidden;
     color: var(--text-soft);
-    font: var(--w-normal) var(--type-sm) / 1.35 var(--font-sans);
+    font: var(--role-label);
     text-overflow: ellipsis;
   }
   /* An ordinary plate row whose wash and focus ring are an inset layer, like a choice's. */
@@ -549,7 +578,7 @@
   }
   .group {
     display: grid;
-    gap: 6px;
+    gap: var(--space-2);
     min-width: 0;
   }
   .group > :is(h3, .group-head, .hint),
@@ -570,11 +599,7 @@
   .group-head > h3,
   .float > h3 {
     color: var(--text);
-    font: var(--role-title);
-  }
-  /* A head's line is 20 px with or without an action, so every plate sits as far below its head. */
-  :is(.group, .group-head) > h3 {
-    line-height: 20px;
+    font: var(--role-heading);
   }
   .list-label {
     color: var(--text-muted);
@@ -674,8 +699,7 @@
   }
   .empty-state > :where(h1, h2) {
     color: var(--text);
-    font-size: var(--type-lg);
-    font-weight: var(--w-strong);
+    font: var(--role-panel-title);
   }
   .empty-state > :where(p) {
     max-width: 420px;
@@ -686,8 +710,8 @@
   .empty-icon {
     display: grid;
     place-items: center;
-    width: 44px;
-    height: 44px;
+    width: var(--hit);
+    height: var(--hit);
     margin-bottom: var(--space-1);
     border: var(--hairline) solid var(--border-strong);
     border-radius: var(--r-surface);
@@ -726,7 +750,7 @@
     border-radius: var(--r-chrome);
     color: var(--text);
     box-shadow: var(--elev-tooltip);
-    font: var(--w-normal) var(--type-sm) / 1.35 var(--font-sans);
+    font: var(--role-label);
     letter-spacing: 0;
     text-transform: none;
     pointer-events: none;
@@ -745,7 +769,7 @@
   }
   .inspect-card small {
     color: var(--text-soft);
-    font: var(--w-normal) var(--type-xs) / 1.3 var(--font-sans);
+    font: var(--role-caption);
   }
   .inspect-row {
     display: flex;

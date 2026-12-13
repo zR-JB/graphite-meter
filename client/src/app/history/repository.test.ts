@@ -187,6 +187,7 @@ test("a saved chart bounds each lane and keeps its elapsed times, rate breaks an
       });
     }
   }
+  samples[55]!.bytesPerSec = 200;
   const plots = savePlots({ bidirectional: start }, samples, buckets);
   const bytes = Object.values(plots.bidirectional!).reduce<number>(
     (n, value) => n + (value instanceof ArrayBuffer ? value.byteLength : 0),
@@ -201,8 +202,12 @@ test("a saved chart bounds each lane and keeps its elapsed times, rate breaks an
   expect(plot.span).toBe(100_000);
   expect(plot.samples[0]?.t0).toBe(200);
   expect(plot.samples.reduce((sum, s) => sum + s.ticks, 0)).toBe(1000);
-  for (const s of plot.samples)
-    expect(s.bytesPerSec).toBe(s.dir === "up" ? 9 : s.continuityId === 0 ? 5 : 20);
+  expect(plot.peakBytesPerSec).toBe(200);
+  expect(Math.max(...plot.samples.map((s) => s.bytesPerSec))).toBeLessThan(200);
+  for (const s of plot.samples) {
+    if (s.dir === "up" && s.t0 <= 5600 && s.t1 >= 5600) expect(s.bytesPerSec).toBeGreaterThan(9);
+    else expect(s.bytesPerSec).toBe(s.dir === "up" ? 9 : s.continuityId === 0 ? 5 : 20);
+  }
   expect(Math.max(...plot.buckets.map((b) => b.maxRttMs!))).toBe(115);
 });
 

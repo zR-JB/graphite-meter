@@ -164,7 +164,10 @@ export function StageGraph(props: StripProps): HTMLElement {
   const width = computed(() => plotSize().width);
   const scale = computed(() => stripScale(props.start(), props.span(), width()));
   const axisMs = computed(() => scale().axisMs);
-  const divisions = computed(() => (width() >= 240 && axisMs() % 400 === 0 ? 4 : 2));
+  const divisions = computed(() => {
+    if (width() < 120) return 1;
+    return width() >= 240 && axisMs() % 400 === 0 ? 4 : 2;
+  });
 
   const latest = computed(() => props.samples().findLast((sample) => sample.stage === stage));
   const bars = computed<ReplyBar[]>(() =>
@@ -194,7 +197,7 @@ export function StageGraph(props: StripProps): HTMLElement {
   if (!trackOnly)
     track.append(
       <span class="track-unit" data-axis-unit="" aria-hidden="true">
-        {() => (bars().length ? `0–${fmtTick(latencyTop())}\nms` : "")}
+        {() => (bars().length ? `Latency\n0–${fmtTick(latencyTop())} ms` : "")}
       </span>,
     );
 

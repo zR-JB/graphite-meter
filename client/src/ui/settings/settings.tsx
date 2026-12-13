@@ -4,12 +4,12 @@ import type { App } from "../../app/app";
 import { readPreferences } from "../../app/preferences";
 import { planError, streamNotes } from "../../engine/net/streams";
 import { parseSelection } from "../../engine/net/paths";
-import type { PingCadence, TestConfig } from "../../engine/types";
+import { CADENCE_MS, type PingCadence, type TestConfig } from "../../engine/types";
 import { For, Show } from "../../lib/dom";
 import { animate } from "../../lib/frame";
-import { computed, effect, onCleanup, signal, untrack } from "../../lib/signal";
+import { computed, effect, onCleanup, signal, untrack, type Read } from "../../lib/signal";
 import { fromRateUnit, rateUnit, toRateUnit } from "../../view/format";
-import { CADENCE, NEXT_TEST, READINESS, READINESS_TIP, TIP } from "../../view/words";
+import { NEXT_TEST, READINESS, READINESS_TIP, TIP } from "../../view/words";
 import { announce, announceChanges } from "../kit/announce";
 import { ConfirmDialog } from "../kit/dialog";
 import { Icon } from "../kit/icon";
@@ -26,6 +26,7 @@ import { Unfold } from "./unfold";
 
 type Group = "connection" | "duration" | "display" | "probes" | "transfers";
 export interface Edits {
+  search: Read<readonly string[]>;
   /** Runs a test-setting change; a refusal shows under `group` and is announced, until a change applies. */
   edit(group: Group, change: () => boolean): boolean;
   notice(group: Group, warning?: () => string): Node;
@@ -39,15 +40,17 @@ const GROUP_KEYS: Partial<Record<Group, readonly (keyof TestConfig)[]>> = {
 
 const REFUSED = "This change cannot apply to the running test.";
 /** The maximum keeps one prefix, so a typed number never changes meaning. */
+const MAXIMUM = "Maximum";
+const STREAMS = { forced: "Streams per direction", auto: "HTTP/1.1 stream limit" } as const;
 const MAXIMUM_TIER = 2;
-const CADENCES = (Object.keys(CADENCE) as PingCadence[]).map((value) => ({
+const CADENCES = (Object.keys(CADENCE_MS) as PingCadence[]).map((value) => ({
   value,
-  label: CADENCE[value].short,
-  name: CADENCE[value].label,
+  label: CADENCE_MS[value] === null ? "On reply" : `${CADENCE_MS[value]} ms`,
+  tip: CADENCE_MS[value] === null ? () => "Send after each reply, at least 1 ms apart" : undefined,
 }));
 const CADENCE_ROWS = [
-  ["pingCadence", "Idle probe interval", TIP.idleCadence],
-  ["loadedPingCadence", "Loaded probe interval", TIP.loadedCadence],
+  ["pingCadence", "Idle interval", TIP.idleCadence],
+  ["loadedPingCadence", "Loaded interval", TIP.loadedCadence],
 ] as const;
 const DATAGRAM_NOTE = "Datagram delivery, not packet loss.";
 const DATAGRAM_DETAIL =
@@ -69,7 +72,9 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
       )}
     </Show>
   );
+  const terms = signal<readonly string[]>([]);
   const edits: Edits = {
+    search: terms,
     edit(group, change) {
       if (flip(change)) {
         refused.set(null);
@@ -129,9 +134,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
     configure("display", { visualization: { throughputMaxBytesPerSec } });
 
   const forced = computed(() => config().transferStreams.mode === "forced");
-  const streamLabel = computed(() =>
-    forced() ? "Streams per direction" : "HTTP/1.1 stream limit",
-  );
+  const streamLabel = computed(() => STREAMS[config().transferStreams.mode]);
   const streams = (patch: Partial<TestConfig["transferStreams"]>) =>
     configure("transfers", { transferStreams: { ...config.peek().transferStreams, ...patch } });
   const planned = computed(() => {
@@ -159,6 +162,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
       unitBase,
       unitKind,
       showWireEstimates,
+      showBidirectional,
       keyShortcuts,
       explanations,
       resultHistoryPreference,
@@ -168,6 +172,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
       unitBase,
       unitKind,
       showWireEstimates,
+      showBidirectional,
       keyShortcuts,
       explanations,
       resultHistoryPreference,
@@ -188,15 +193,35 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
     );
   });
   const empty = signal(false);
+  const maximumMatch = computed(() => terms().some((term) => MAXIMUM.toLowerCase().includes(term)));
   let panel: HTMLDivElement;
   const filter = (): void => {
     groups.set(3);
-    const terms = search.value.trim().toLowerCase().split(/\s+/);
+    const words = search.value.toLowerCase().match(/\S+/g) ?? [];
+    terms.set(words);
+    const matches = (text: string) => {
+      const lower = text.toLowerCase();
+      return words.every((word) => lower.includes(word));
+    };
     let found = false;
     for (const section of panel.querySelectorAll<HTMLElement>(":scope > .group, :scope > .reset")) {
-      const text = section.textContent.toLowerCase();
-      section.hidden = !terms.every((term) => text.includes(term));
+      const aliases = Array.from(
+        section.querySelectorAll<HTMLElement>("[data-search]"),
+        (child) => child.dataset.search,
+      );
+      section.hidden = !matches(
+        [section.textContent, section.dataset.search, ...aliases].join(" "),
+      );
       found ||= !section.hidden;
+      const parts = Array.from(
+        section.querySelectorAll<HTMLElement>(":scope > :is(.servers, .picker)"),
+      );
+      if (!parts.length) continue;
+      const heading = section.querySelector("h3")!.textContent;
+      const hits = parts.filter((part) =>
+        matches([heading, part.textContent, part.dataset.search].join(" ")),
+      );
+      for (const part of parts) part.hidden = hits.length > 0 && !hits.includes(part);
     }
     empty.set(!found);
     panel.scrollTop = 0;
@@ -214,21 +239,39 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
       }}
     />
   ) as HTMLInputElement;
+  const clearSearch = () => {
+    search.value = "";
+    filter();
+  };
   effect(() => {
     if (shell.shown("settings")) return;
     confirming.set(false);
-    if (search.value) {
-      search.value = "";
-      filter();
-    }
+    if (search.value) clearSearch();
   });
 
   return (
     <>
-      <div class="settings-search">{search}</div>
+      <div class="settings-search">
+        {search}
+        <button
+          type="button"
+          class="btn btn-icon btn-quiet"
+          aria-label="Clear search"
+          onclick={() => {
+            clearSearch();
+            search.focus();
+          }}
+        >
+          <Icon name="close" />
+        </button>
+      </div>
       <div class="panel-body sheet-body settings" ref={(node) => (panel = node)}>
         <Show when={empty}>
-          {() => <p role="status">No matching settings. Try “units” or “streams”.</p>}
+          {() => (
+            <p class="hint" role="status">
+              No matching settings.
+            </p>
+          )}
         </Show>
         <section class="group">
           <div class="group-head">
@@ -263,10 +306,19 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
           {() => (
             <section class="group">
               <h3>Latency probes</h3>
-              <p class="hint">
-                Select Latency in Test stages to measure idle latency. Enable both to see added
-                latency.
-              </p>
+              <Show
+                when={() =>
+                  !config().stages.latency
+                    ? "Enable Latency for idle probes."
+                    : run.onlyStage("latency")
+                      ? "Select a transfer stage for loaded probes."
+                      : !config().loadedLatency
+                        ? "Enable transfer probes to set the loaded interval."
+                        : ""
+                }
+              >
+                {(text) => <p class="hint">{text}</p>}
+              </Show>
               <div class="kv">
                 <Switch
                   label="Latency during transfers"
@@ -298,15 +350,64 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
         </Show>
         <Show when={() => groups() >= 2}>
           {() => (
+            <section class="group" data-search={Object.values(STREAMS).join(" ")}>
+              <h3>Transfers</h3>
+              <div class="kv">
+                <Switch
+                  label="Exact stream count"
+                  tip={TIP.forcedStreams}
+                  checked={forced}
+                  onToggle={(on) => streams({ mode: on ? "forced" : "auto" })}
+                />
+                <div class="units">
+                  <span ref={tip(() => (forced() ? TIP.forcedStreamCount : TIP.autoStreamCount))}>
+                    {streamLabel}
+                  </span>
+                  <Stepper
+                    label={streamLabel}
+                    value={() => config().transferStreams.count}
+                    field="streams"
+                    onChange={(count) => streams({ count })}
+                  />
+                </div>
+                <Switch
+                  label="Datagram throughput (experimental)"
+                  tip={TIP.datagramThroughput}
+                  checked={() => config().experimentalDatagramThroughput}
+                  onToggle={(experimentalDatagramThroughput) =>
+                    configure("transfers", { experimentalDatagramThroughput })
+                  }
+                />
+              </div>
+              <For each={() => planned().notes} by={(note) => note}>
+                {(note) => <p class="hint">{note}</p>}
+              </For>
+              {edits.notice("transfers", () => planned().error)}
+              <Show when={datagrams}>
+                {() => (
+                  <p class="notice" data-tone="warn">
+                    <span>
+                      <strong>{DATAGRAM_NOTE}</strong> {DATAGRAM_DETAIL}
+                    </span>
+                  </p>
+                )}
+              </Show>
+            </section>
+          )}
+        </Show>
+        <Show when={() => groups() >= 3}>
+          {() => (
             <>
-              <section class="group">
-                <h3>Display</h3>
-                <p class="hint">Bits match internet plans. Bytes match file downloads.</p>
+              <section class="group" data-search={MAXIMUM}>
+                <div class="group-head">
+                  <h3>Display</h3>
+                  <span class="aside">{() => rateUnit(units(), MAXIMUM_TIER)}</span>
+                </div>
                 <div class="kv">
                   <div class="units">
-                    <span ref={tip(TIP.units)}>Units</span>
+                    <span ref={tip(TIP.rateUnits)}>Rate units</span>
                     <Segments
-                      label="Rate unit"
+                      label="Rate units"
                       options={[
                         { value: "bits", label: "Bits" },
                         { value: "bytes", label: "Bytes" },
@@ -314,6 +415,9 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
                       value={preferences.unitKind}
                       choose={(unitKind) => preferences.set({ unitKind })}
                     />
+                  </div>
+                  <div class="units">
+                    <span ref={tip(TIP.prefixScale)}>Prefix scale</span>
                     <Segments
                       label="Prefix scale"
                       options={[
@@ -324,32 +428,14 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
                       choose={(unitBase) => preferences.set({ unitBase })}
                     />
                   </div>
-                  <div class="units">
-                    <span ref={tip(TIP.explanations)}>Explanations</span>
-                    <Segments
-                      label="Explanations"
-                      options={[
-                        { value: "hover", label: "On hover" },
-                        { value: "click", label: "On click" },
-                      ]}
-                      value={preferences.explanations}
-                      choose={(explanations) => preferences.set({ explanations })}
-                    />
-                  </div>
                   <Switch
-                    label="Show estimated wire rate"
+                    label="Estimated wire rate"
                     tip={TIP.wireRate}
                     checked={preferences.showWireEstimates}
                     onToggle={(showWireEstimates) => preferences.set({ showWireEstimates })}
                   />
                   <Switch
-                    label="Keyboard shortcuts"
-                    tip={TIP.keyShortcuts}
-                    checked={preferences.keyShortcuts}
-                    onToggle={(keyShortcuts) => preferences.set({ keyShortcuts })}
-                  />
-                  <Switch
-                    label="Scale throughput automatically"
+                    label="Automatic scale"
                     tip={TIP.gaugeAuto}
                     checked={() => maximum() === "auto"}
                     // Fixing the scale keeps the chart's ceiling as it stands.
@@ -357,10 +443,13 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
                       scale(auto ? "auto" : Math.max(1, Math.round(scales.peek().chartBytesPerSec)))
                     }
                   />
+                  <Show when={() => maximum() === "auto" && maximumMatch()}>
+                    {() => <p class="hint">Turn off Automatic scale to set the maximum.</p>}
+                  </Show>
                   <Unfold when={() => maximum() !== "auto"}>
                     {() => (
                       <label>
-                        <span ref={tip(TIP.gaugeMax)}>Maximum</span>
+                        <span ref={tip(TIP.gaugeMax)}>{MAXIMUM}</span>
                         <span class="field-unit">
                           <input
                             type="number"
@@ -392,6 +481,29 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
                 {edits.notice("display")}
               </section>
               <section class="group">
+                <h3>Interaction</h3>
+                <div class="kv">
+                  <div class="units">
+                    <span ref={tip(TIP.explanations)}>Explanations</span>
+                    <Segments
+                      label="Explanations"
+                      options={[
+                        { value: "hover", label: "On hover" },
+                        { value: "click", label: "On click" },
+                      ]}
+                      value={preferences.explanations}
+                      choose={(explanations) => preferences.set({ explanations })}
+                    />
+                  </div>
+                  <Switch
+                    label="Keyboard shortcuts"
+                    tip={TIP.keyShortcuts}
+                    checked={preferences.keyShortcuts}
+                    onToggle={(keyShortcuts) => preferences.set({ keyShortcuts })}
+                  />
+                </div>
+              </section>
+              <section class="group">
                 <h3>History</h3>
                 <div class="kv">
                   <Switch
@@ -415,63 +527,6 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
                   </a>
                 </div>
               </section>
-            </>
-          )}
-        </Show>
-        <Show when={() => groups() >= 3}>
-          {() => (
-            <>
-              <section class="group">
-                <h3>Transfers</h3>
-                <p class="hint">
-                  {() =>
-                    forced()
-                      ? "Set parallel streams per server and direction, within browser and server limits."
-                      : "The test picks the stream count. Only HTTP/1.1 uses the limit below."
-                  }
-                </p>
-                <div class="kv">
-                  <Switch
-                    label="Exact stream count"
-                    tip={TIP.forcedStreams}
-                    checked={forced}
-                    onToggle={(on) => streams({ mode: on ? "forced" : "auto" })}
-                  />
-                  <div class="units">
-                    <span ref={tip(() => (forced() ? TIP.forcedStreamCount : TIP.autoStreamCount))}>
-                      {streamLabel}
-                    </span>
-                    <Stepper
-                      label={streamLabel}
-                      value={() => config().transferStreams.count}
-                      field="streams"
-                      onChange={(count) => streams({ count })}
-                    />
-                  </div>
-                  <Switch
-                    label="Datagram throughput (experimental)"
-                    tip={TIP.datagramThroughput}
-                    checked={() => config().experimentalDatagramThroughput}
-                    onToggle={(experimentalDatagramThroughput) =>
-                      configure("transfers", { experimentalDatagramThroughput })
-                    }
-                  />
-                </div>
-                <For each={() => planned().notes} by={(note) => note}>
-                  {(note) => <p class="hint">{note}</p>}
-                </For>
-                {edits.notice("transfers", () => planned().error)}
-                <Show when={datagrams}>
-                  {() => (
-                    <p class="notice" data-tone="warn">
-                      <span>
-                        <strong>{DATAGRAM_NOTE}</strong> {DATAGRAM_DETAIL}
-                      </span>
-                    </p>
-                  )}
-                </Show>
-              </section>
-
               <button
                 class="btn btn-danger reset"
                 type="button"
@@ -489,7 +544,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
         open={confirming}
         id="settings-reset-confirm"
         title="Reset settings?"
-        description="Test, display and history-saving settings return to their defaults. Your theme, panel layout and saved results are kept."
+        description="Your theme, layout and saved results stay unchanged."
         cancel="Keep settings"
         confirm="Reset settings"
         invoker={() => resetKey}

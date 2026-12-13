@@ -25,7 +25,7 @@
     gap: var(--space-2);
     padding-inline: var(--gutter);
     border-bottom: var(--hairline) solid var(--border);
-    background: var(--frame);
+    background: var(--sheet);
     container: topbar / inline-size;
     & > * {
       flex-shrink: 0;
@@ -37,8 +37,6 @@
       padding-inline: var(--space-3);
       &::after {
         content: attr(aria-label);
-        position: relative;
-        top: 0.06em;
       }
     }
   }
@@ -55,18 +53,9 @@
     display: flex;
     width: var(--hit);
   }
-  .brand-btn {
-    gap: var(--space-2);
+  .brand {
     margin-inline-start: -2px;
     padding: 0;
-    & .brand-glyph {
-      flex: none;
-      width: 20px;
-      height: 20px;
-    }
-    color: var(--text);
-    font: var(--w-strong) var(--type-md) / 1.4 var(--font-sans);
-    letter-spacing: var(--track-tight);
   }
   /* A new theme's glyph turns into place on the spring. */
   .theme-glyph {
@@ -224,9 +213,9 @@
     overflow: hidden;
     padding: 0 var(--gutter) env(safe-area-inset-bottom, 0px);
     border-top: var(--hairline) solid var(--border);
-    background: var(--frame);
+    background: var(--sheet);
     color: var(--text-soft);
-    font: var(--w-normal) var(--type-sm) var(--font-sans);
+    font: var(--role-label);
     font-variant-numeric: tabular-nums;
     container: status / inline-size;
   }
@@ -240,7 +229,7 @@
     align-items: center;
     gap: var(--space-4);
     color: var(--text-soft);
-    font: var(--w-normal) var(--type-xs) var(--font-sans);
+    font: var(--role-caption);
     & span {
       display: inline-flex;
       align-items: center;
@@ -299,12 +288,9 @@
         display: none;
       }
     }
-    .brand-btn {
-      justify-content: center;
+    .brand {
       min-width: var(--hit);
       min-height: var(--hit);
-      margin: 0 0 0 -2px;
-      padding: 0;
     }
     .return-live {
       padding: 0;

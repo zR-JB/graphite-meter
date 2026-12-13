@@ -175,12 +175,12 @@ function wire(
         STACK.indexOf(a.key) - STACK.indexOf(b.key) || b.contributionPct - a.contributionPct,
     );
   const split = new Set(shown.map((factor) => factor.key)).size < shown.length;
-  const overhead = `+${fmtPercent((model.totalMultiplier - 1) * 100)}`;
+  const overhead = fmtPercent((model.totalMultiplier - 1) * 100);
   return {
     value: fmtRate(bytesPerSec * model.totalMultiplier, units),
     overhead,
     tip: [
-      `${CARDS.wire} ${overhead} over payload`,
+      `${CARDS.wire} · ${overhead} overhead`,
       ...shown.map((factor) => `${factor.label}\t+${fmtPercent(factor.contributionPct)}`),
       ...(split ? ["Each server's headers, weighted by its bytes"] : []),
       `Estimated at a ${fmtCount(model.mtuBytes)} B MTU`,

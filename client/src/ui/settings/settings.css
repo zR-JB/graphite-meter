@@ -1,13 +1,34 @@
 /* The Settings sheet's body: its groups, the server checklist, path pickers, steppers and the duration strip. */
 @layer components {
   .settings-search {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
     flex: none;
-    padding: var(--space-1) var(--panel-pad) var(--space-2);
+    padding: var(--space-1) var(--panel-pad);
     overflow: hidden;
     scrollbar-gutter: stable;
+    & > * {
+      grid-area: 1 / 1;
+    }
+    & input {
+      padding-inline-end: var(--target-h);
+    }
+    & .btn {
+      justify-self: end;
+      outline-offset: -3px;
+    }
+    & input:placeholder-shown + .btn {
+      display: none;
+    }
+    & input::-webkit-search-cancel-button {
+      display: none;
+    }
   }
   .settings {
     container: settings / inline-size;
+    & > .hint {
+      padding-inline: var(--row-inset);
+    }
     & .group-head > .aside {
       color: var(--text-soft);
       font: var(--role-label);
@@ -20,7 +41,8 @@
       }
     }
     & .kv > .presets + .strip-row {
-      border-top: 0;
+      box-shadow: none;
+      min-height: 0;
     }
     & .strip-row {
       display: block;
@@ -29,16 +51,18 @@
     & .stage-row {
       align-items: center;
     }
-    /* A label then its controls: they stand at its end while the row holds both, against the right edge when they wrap. */
+    & .stage-name small {
+      color: var(--text-soft);
+      font: var(--role-label);
+    }
+    & .kv > .hint {
+      color: var(--text-muted);
+      font: var(--role-label);
+    }
     & .units {
-      column-gap: var(--space-2);
-      & > :first-child {
-        flex: 1 0 auto;
-        margin-inline-end: auto;
-      }
-      /* A stepper wraps under its label at the start. */
-      & > :not(:first-child, .stepper) {
-        margin-inline-start: auto;
+      gap: var(--space-2);
+      & > .segmented {
+        flex: 0 0 148px;
       }
     }
     & .field-unit {
@@ -69,9 +93,10 @@
     }
     & .reset {
       justify-self: start;
+      margin-inline: var(--row-inset);
     }
 
-    & :is(.servers, .picker) {
+    & .servers {
       display: grid;
       gap: var(--space-1);
       min-width: 0;
@@ -81,13 +106,16 @@
       align-items: center;
       justify-content: space-between;
       gap: var(--space-3);
-      min-height: var(--control-h);
-      font: var(--role-control);
+      min-height: 20px;
+      font: var(--role-title);
     }
     & :is(.list-label, .server-feedback) small,
     & .server-status {
       color: var(--text-soft);
       font: var(--role-caption);
+    }
+    & .check-time {
+      margin-inline-start: auto;
     }
     & .servers .choices > label {
       grid-template-columns: var(--check) minmax(0, 1fr) auto minmax(7ch, max-content);
@@ -98,14 +126,13 @@
     /* Name over its place, like every two-line choice. */
     & .server-name {
       min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      overflow-wrap: anywhere;
+      white-space: normal;
     }
     & .server-status {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: var(--space-1);
       white-space: nowrap;
     }
     & .server-preflight {
@@ -165,11 +192,34 @@
       letter-spacing: var(--track-wide);
     }
 
-    & .picker .choices {
-      border-bottom: 0;
+    & .picker {
+      min-width: 0;
+      border-top: var(--hairline) solid var(--border);
+      padding-inline: var(--row-inset);
+      & .choices {
+        border: 0;
+        &:has(label) {
+          padding-block-start: var(--space-2);
+        }
+        margin-inline: calc(-1 * var(--row-inset));
+      }
     }
     & .fold {
-      margin-inline-end: calc(-1 * (var(--space-3) + var(--hit-pad)));
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, auto) var(--icon);
+      align-items: center;
+      gap: var(--space-2);
+      width: 100%;
+      min-height: var(--target-h);
+      text-align: start;
+      font: var(--role-row);
+      & .path-choice {
+        max-width: 16ch;
+        overflow-wrap: anywhere;
+        color: var(--text-muted);
+        font: var(--role-control);
+        text-align: end;
+      }
       & svg {
         rotate: 90deg;
       }
@@ -189,19 +239,20 @@
         opacity: 0.5;
       }
     }
-    /* The line keeps a control's height with or without a key, so a re-check never moves the rows below. */
     & .validation {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
       gap: var(--space-2);
-      min-height: var(--control-h);
-      padding-inline: var(--row-inset);
-      font: var(--role-caption);
+      min-height: var(--space-4);
+      font: var(--role-label);
+      &:empty {
+        display: none;
+      }
       & p {
         display: grid;
-        grid-template-columns: var(--check) minmax(0, 1fr);
-        gap: var(--space-3);
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: var(--space-2);
         flex: 1 1 10rem;
         color: var(--text-soft);
         overflow-wrap: anywhere;
@@ -216,32 +267,33 @@
       }
       & .status-dot {
         justify-self: center;
-        margin-top: 0.5em;
+        margin-top: 5px;
       }
     }
   }
   :is(.settings, .quick-duration) {
     /* Stepper: the value rolls in a recessed track; while the field has focus it is plain text to edit. */
     & .stepper {
-      --control-h: 28px;
+      --key: calc(var(--control-h) - 4px);
       --field-min: 5.5rem;
       display: inline-grid;
-      grid-template-columns: var(--control-h) minmax(var(--field-min), 1fr) var(--control-h);
+      grid-template-columns: var(--key) minmax(var(--field-min), 1fr) var(--key);
       align-items: center;
       padding: 2px;
       border-radius: var(--r-chrome);
-      background: var(--surface-1);
+      background: var(--surface-inset);
       box-shadow:
         inset 0 0 0 var(--hairline) var(--border-strong),
         var(--elev-recess);
       @media (pointer: coarse) {
-        --control-h: var(--hit);
+        --key: var(--hit);
       }
       &.count {
-        --field-min: max(var(--control-h), 3ch + var(--space-3));
+        --field-min: max(var(--key), 3ch + var(--space-3));
       }
       /* The stepper grows as a whole for touch, so its keys add no hit border. */
       & .btn {
+        --control-h: var(--key);
         --hit-pad: 0px;
         border-radius: var(--r-row);
         color: var(--text);
@@ -266,7 +318,7 @@
         z-index: 1;
         width: 0;
         min-width: 100%;
-        height: var(--control-h);
+        height: var(--key);
         padding: 0 var(--space-1);
         border-radius: var(--r-row);
         caret-color: var(--text);
@@ -296,46 +348,49 @@
     }
   }
   .settings {
-    /* Duration strip: widths follow the times, but never below a segment's own words. */
     & .duration-strip {
       display: flex;
       gap: 2px;
-      padding-block: var(--space-4) var(--space-3);
-    }
-    & .strip-segment {
-      --ms: calc(var(--stage-ms) + var(--warmup-ms));
-      --lead: calc(100% * var(--warmup-ms) / var(--ms));
-      display: grid;
-      flex: var(--ms) 1 0;
-      gap: 2px;
-      transition: flex-grow var(--dur-graph) var(--ease-out);
-    }
-    /* The hues are data, so forced colors keep them. */
-    & .strip-bar {
       height: var(--space-1);
-      margin-bottom: 6px;
-      border-radius: 1px;
-      background: linear-gradient(
-        90deg,
-        var(--phase-warmup) var(--lead),
-        transparent var(--lead) calc(var(--lead) + var(--gap)),
-        var(--tone) calc(var(--lead) + var(--gap))
-      );
+      margin-block: var(--space-3);
+      overflow: hidden;
+      border-radius: var(--r-well);
       forced-color-adjust: none;
-    }
-    & .strip-time {
-      padding-inline-end: var(--space-2);
-      font: 500 var(--type-md) / 16px var(--font-mono);
-      font-variant-numeric: tabular-nums;
-      & .roll-unit {
-        font-family: var(--font-sans);
+      & > span {
+        background: var(--tone);
+        transition: flex-grow var(--dur-graph) var(--ease-out);
       }
     }
-    & .strip-name {
-      padding-inline-end: var(--space-2);
-      color: var(--text-soft);
-      font: var(--role-label);
-      white-space: nowrap;
+    & .stage-times {
+      display: grid;
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(0, 1fr);
+      gap: var(--space-2);
+      padding-bottom: var(--space-3);
+      & li {
+        display: grid;
+        gap: var(--space-1);
+        font: var(--role-figure-sm);
+      }
+      & .stage-name {
+        gap: var(--space-1);
+        color: var(--tone-ink);
+        font: var(--role-control);
+      }
+    }
+    @container settings (max-width: 368px) {
+      & .stage-times:has(:nth-child(4)) .tone-icon {
+        display: none;
+      }
+    }
+    @container settings (max-width: 306px) {
+      & .stage-times .tone-icon {
+        display: none;
+      }
+      & .stage-times:has(:nth-child(4)) {
+        grid-auto-flow: row;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
     }
 
     @container settings (max-width: 320px) {
@@ -347,6 +402,33 @@
       }
     }
     @container settings (max-width: 336px) {
+      & .servers .choices > label {
+        grid-template-columns: var(--check) minmax(0, 1fr) auto;
+        gap: 0 var(--space-3);
+        & > :is(.check, .server-name) {
+          grid-row: 1 / 3;
+        }
+        & > :is(.server-status, .server-preflight) {
+          grid-column: 3;
+          justify-self: end;
+        }
+        & > .server-preflight {
+          grid-row: 1;
+        }
+        & > .server-status {
+          grid-row: 2;
+        }
+        &:not(:has(.server-status)) .server-preflight,
+        &:not(:has(.server-preflight)) .server-status {
+          grid-row: 1 / 3;
+        }
+      }
+      & .list-label {
+        gap: var(--space-2);
+      }
+      & .selection-limit {
+        display: none;
+      }
       & .segmented > button {
         padding-inline: 2px;
       }
@@ -359,9 +441,6 @@
         & > :is(.stepper, .segmented) {
           flex: 1 1 max-content;
         }
-      }
-      & .strip-time {
-        font: var(--role-figure-sm);
       }
       & .server-feedback {
         display: flex;

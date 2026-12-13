@@ -141,9 +141,7 @@ and compressed variants. `bun run build:auth` regenerates the embedded sign-in p
 | `app` | Preferences, run state, History and application wiring. |
 | `view`, `ui`, `styles` | Formatting, views, shared controls and tokens. |
 
-Use `styles/tokens.css` and `ui/kit`. Inspect the dial, cards and chart at each stage across desktop and
-phone widths, both themes, reduced motion and keyboard focus. Check contrast against adjacent surfaces
-including stage colors (4.5:1 text, 3:1 control edges).
+Follow the [browser interface guide](INTERFACE.md) for composition, shared controls and visual checks.
 
 Preserve existing data and links when changing the shell.
 

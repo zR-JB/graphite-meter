@@ -1,16 +1,21 @@
-export const FACET =
-  "M12 .48 22 6.25l-3.4 1.96L12 4.4 5.4 8.21v7.58L12 19.6l6.6-3.81V13.6h-5.67l1.85-3.2H22v7.35l-10 5.77-10-5.77V6.25Z";
-export const NEEDLE = "M6.87 15.83 11.76 7.36h3.47l-4.9 8.47Z";
-const glyph = `<path class="facet" d="${FACET}"/><path fill="currentColor" d="${NEEDLE}"/>`;
+export const HEX_G =
+  "M12.35.66 21.4 5.88a.4.4 0 0 1 0 .69l-2.75 1.59q-.2.12-.4 0l-6-3.47q-.25-.14-.5 0" +
+  "L5.8 8.13q-.25.14-.25.43v6.88q0 .29.25.43l5.95 3.44q.25.14.5 0l5.95-3.44q.25-.14.25-.43" +
+  "v-1.07a.49.49 0 0 0-.49-.49h-3.72a.4.4 0 0 1-.34-.6l1.53-2.65q.11-.2.34-.2h5.53" +
+  "a.7.7 0 0 1 .7.7v6.24q0 .41-.35.61l-9.3 5.36q-.35.2-.7 0l-9.3-5.36Q2 17.78 2 17.37" +
+  "V6.63q0-.41.35-.61l9.3-5.36q.35-.2.7 0Z";
+export const SLASH =
+  "M7.54 15.03a.45.45 0 0 1-.16-.62l4.02-6.96q.13-.23.39-.23h1.51q.12 0 .23.06l1.09.63" +
+  "a.45.45 0 0 1 .16.62l-4.02 6.96q-.13.23-.39.23H8.86q-.12 0-.23-.06Z";
+const glyph = `<path fill="currentColor" d="${HEX_G}"/><path d="${SLASH}"/>`;
 
-export const BRAND_LINE = `<p class="brand"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true">${glyph}</svg>Graphite Meter</p>`;
+export const BRAND_LINE = `<p class="brand"><svg class="brand-glyph" viewBox="0 0 24 24" aria-hidden="true">${glyph}</svg>Graphite Meter</p>`;
 
-export function favicon(latency: string, text: string): string {
-  const [facet, ink] = [schemes(latency), schemes(text)];
-  const paint = (scheme: 0 | 1) => `svg{color:${ink[scheme]}}.facet{fill:${facet[scheme]}}`;
+export function favicon(text: string, upload: string): string {
+  const [ink, accent] = [schemes(text), schemes(upload)];
   return (
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>${paint(0)}` +
-    `@media (prefers-color-scheme:dark){${paint(1)}}</style>${glyph}</svg>`
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" color="${ink[0]}" fill="${accent[0]}">` +
+    `<style>@media (prefers-color-scheme:dark){svg{color:${ink[1]};fill:${accent[1]}}}</style>${glyph}</svg>`
   );
 }
 

@@ -25,7 +25,7 @@ import { Figure, painter, setText } from "./paint";
 export function StatusBar(props: { app: App; shell: Shell }): Node {
   const { app } = props;
   const { run } = app;
-  const { live } = props.shell;
+  const { live, away } = props.shell;
   const label = handoff(
     () => statusLabel(live.preparation(), run.phase(), run.result()),
     (word) => word,
@@ -67,14 +67,25 @@ export function StatusBar(props: { app: App; shell: Shell }): Node {
 
   return (
     <>
+      <Show when={() => away() && (run.running() || run.preparing())}>
+        {() => <span>Current test</span>}
+      </Show>
       <span
+        hidden={() => away() && !run.running() && !run.preparing()}
         class={() => (label.out() ? "label handoff handoff-out" : "label handoff")}
         ref={tip(() => (refused() ? run.startError() || app.blocker() : ""))}
       >
         {label.shown}
       </span>
-      <span class={() => (left.shown().show ? "elapsed secondary" : "elapsed")}>{elapsed.box}</span>
-      <span class="transferred">{moved.box}</span>
+      <span
+        hidden={() => away() && !run.running()}
+        class={() => (left.shown().show ? "elapsed secondary" : "elapsed")}
+      >
+        {elapsed.box}
+      </span>
+      <span hidden={() => away() && !run.running()} class="transferred">
+        {moved.box}
+      </span>
       <Show when={() => left.shown().show}>
         {() => (
           <span

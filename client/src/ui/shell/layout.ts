@@ -1,8 +1,9 @@
 // Whether panels dock beside the stage or fly over it at this viewport, stamped on <html> for the stylesheet.
+import { DEFAULT_DOCK_WIDTH } from "../../app/preferences";
 import { nextFrame } from "../../lib/frame";
 import { computed, effect, onCleanup, signal, type Read } from "../../lib/signal";
 
-export const DOCK = { min: 360, max: 720, preferred: 420 } as const;
+export const DOCK = { min: 360, max: 720, preferred: DEFAULT_DOCK_WIDTH } as const;
 export const clampDock = (px: number) => Math.min(DOCK.max, Math.max(DOCK.min, px));
 /** The stage keeps this much beside docked panels, its padding included. */
 const STAGE_MIN = 800;

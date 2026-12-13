@@ -2,7 +2,6 @@
 import type { App } from "../../app/app";
 import {
   naturalDescending,
-  recentCompletion,
   sortHistory,
   type HistorySort,
   type HistoryEntry,
@@ -20,7 +19,7 @@ import {
   type Read,
   type Signal,
 } from "../../lib/signal";
-import { OUTCOME } from "../../view/words";
+import { compactStage, OUTCOME, STAGE } from "../../view/words";
 import { activeModal, canFocus } from "../kit/focus";
 import { Icon } from "../kit/icon";
 import { lazyClip, tip } from "../kit/tip";
@@ -28,7 +27,6 @@ import type { Shell } from "../shell/api";
 import {
   COLUMN,
   columnScales,
-  daysAt,
   groupRows,
   orderHeading,
   PAGE_ROWS,
@@ -44,10 +42,6 @@ export interface Sort {
   descending: boolean;
 }
 
-const HOUR_MS = 3_600_000;
-/** From this list width the bars show (`data-bars`), and the content needs a different width. */
-const BARS_PX = 901;
-/** One side of BARS_PX: the narrowest width the unfolded content fit, and the width it needs, exact until rows are added. */
 const unknown = () => ({ fits: Infinity, needs: 0, exact: false });
 
 /** Rows built in one frame: more than a tall screen shows. */
@@ -56,11 +50,12 @@ export function ResultsList(props: {
   app: App;
   shell: Shell;
   records: Read<readonly HistoryEntry[]>;
+  singleDay: () => boolean;
   sort: Read<Sort>;
   setSort(by: HistorySort, descending: boolean): void;
   pages: Signal<number>;
   selectedId: Read<string | null>;
-  now: Read<number>;
+  days: Read<Days>;
 }): {
   element: HTMLElement;
   fitTo(width: number): void;
@@ -69,12 +64,6 @@ export function ResultsList(props: {
   const { units, preferences } = props.app;
   const columns = preferences.historyColumns;
   const scales = computed(() => columnScales(props.records(), units()));
-  // The same object all day, so rows are dated again only when it turns.
-  let day: Days | undefined;
-  const days = computed(() => {
-    const next = daysAt(props.now());
-    return day?.today === next.today && day.yesterday === next.yesterday ? day : (day = next);
-  });
   const byDay = computed(() => props.sort().by === "date");
   // Rows are worded again only when something they show changes; a peak only rescales the bars.
   const wording = computed(() =>
@@ -83,13 +72,20 @@ export function ResultsList(props: {
       units().base,
       units().kind,
       byDay(),
+      props.singleDay(),
       ...columns().map((column) => scales()[column].tier),
     ].join(),
   );
   const present = computed(() => {
     wording();
     return untrack(() =>
-      rowPresenter({ columns: columns(), scales: scales(), units: units(), byDay: byDay() }),
+      rowPresenter({
+        columns: columns(),
+        scales: scales(),
+        units: units(),
+        byDay: byDay(),
+        singleDay: props.singleDay(),
+      }),
     );
   });
   const ordered = computed(() =>
@@ -115,12 +111,22 @@ export function ResultsList(props: {
     );
   });
   const visible = computed(() => {
-    const [row, today] = [present(), days()];
+    const [row, today] = [present(), props.days()];
     return ordered()
       .slice(0, limit())
       .map((entry) => row(entry, today));
   });
   const groups = computed(() => groupRows(visible()));
+  const hasAdded = computed(() =>
+    columns().some(
+      (column) =>
+        column !== "idle" &&
+        column !== "loaded" &&
+        props
+          .records()
+          .some((entry) => entry.keys[column] !== null && entry.addedLatency?.[column] != null),
+    ),
+  );
   const ordering = computed(() => orderHeading(props.sort().by, props.sort().descending));
 
   // The open result's row, marked by one write per change of selection rather than a binding per row.
@@ -138,9 +144,9 @@ export function ResultsList(props: {
     if (!current) return;
     const view = list.getBoundingClientRect();
     const row = current.getBoundingClientRect();
-    const top = view.top + (table.querySelector<HTMLElement>(".column-head")?.offsetHeight ?? 0);
+    const top = view.top + table.querySelector(".column-head")!.getBoundingClientRect().height;
     const by =
-      row.top < top ? row.top - top : row.bottom > view.bottom ? row.bottom - view.bottom : 0;
+      row.top < top ? Math.floor(row.top - top) : Math.max(0, Math.ceil(row.bottom - view.bottom));
     if (by) list.scrollBy({ top: by, behavior: reducedMotion.peek() ? "instant" : "smooth" });
   };
   const include = (at: number) =>
@@ -174,6 +180,7 @@ export function ResultsList(props: {
   const Metric = (cell: Cell) => (
     <span
       class={cell.value === null ? "metric missing" : "metric"}
+      aria-hidden="true"
       data-tone={cell.column}
       ref={cell.partial ? tip(cell.partial) : undefined}
     >
@@ -184,73 +191,53 @@ export function ResultsList(props: {
         {cell.partial && <span class="status-dot inline" data-tone="warn" />}
         {cell.text}
       </span>
-      {cell.note && <small class="note">{cell.note}</small>}
+      {cell.note && (
+        <small class="note">
+          {cell.load ? (
+            <span data-tone={cell.load}>
+              <Icon tone name={STAGE[cell.load].icon} />
+              <span>{cell.note}</span>
+            </span>
+          ) : (
+            [cell.note, <span class="note-unit"> ms</span>]
+          )}
+        </small>
+      )}
     </span>
   );
 
   function RowView({ row }: { row: Row }): Node {
-    const href = `#/history/${encodeURIComponent(row.id)}`;
-    const description = `history-row-description-${encodeURIComponent(row.id)}`;
-    let link: HTMLAnchorElement;
-    if (row.kind === "unreadable")
-      link = (
-        <a class="result-row link-row" data-history-id={row.id} href={href}>
-          <time datetime={row.iso}>
-            <Icon name="chevron" />
-            {row.date}
-          </time>
-          <span class="outcome">
-            <span class="status-dot inline" data-tone="warn" />
-            Unreadable
-          </span>
-        </a>
-      ) as HTMLAnchorElement;
-    else {
-      // Only a result from the last hour says how long ago; the rest never follow the clock.
-      const fresh = props.now.peek() - row.completedAt < HOUR_MS;
-      const line = fresh
-        ? () =>
-            [row.where, recentCompletion(row.completedAt, props.now())].filter(Boolean).join(", ")
-        : row.where;
-      const outcome = OUTCOME[row.outcome];
-      link = (
-        <a
-          class="result-row link-row"
-          data-history-id={row.id}
-          href={href}
-          aria-describedby={description}
-        >
+    const result = row.kind === "result" ? row : null;
+    const outcome = result ? OUTCOME[result.outcome] : { tone: "warn", label: "Unreadable" };
+    const link = (
+      <a
+        class="result-row link-row"
+        data-history-id={row.id}
+        href={`#/history/${encodeURIComponent(row.id)}`}
+        aria-description={result?.description}
+      >
+        <span class="result-when">
           <time datetime={row.iso} title={row.exact}>
-            <Icon name="chevron" />
             {row.primary}
-            {line && <small ref={lazyClip}>{line}</small>}
           </time>
-          <span class="outcome">
-            {row.outcome !== "complete" && [
-              <span class="status-dot inline" data-tone={outcome.tone} />,
-              outcome.label,
-            ]}
-          </span>
-          {row.cells.map(Metric)}
-        </a>
-      ) as HTMLAnchorElement;
-    }
+          {result && <small ref={lazyClip}>{result.where}</small>}
+          {result?.outcome !== "complete" && (
+            <span class="outcome">
+              <span class="status-dot inline" data-tone={outcome.tone} />
+              {outcome.label}
+            </span>
+          )}
+        </span>
+        {result?.cells.map(Metric)}
+      </a>
+    ) as HTMLAnchorElement;
     links.set(row.id, link);
     if (props.selectedId.peek() === row.id) markCurrent(link);
     onCleanup(() => {
       if (links.get(row.id) === link) links.delete(row.id);
       if (current === link) current = undefined;
     });
-    return (
-      <li>
-        {link}
-        {row.kind === "result" && (
-          <span id={description} class="sr-only">
-            {row.label}
-          </span>
-        )}
-      </li>
-    );
+    return <li>{link}</li>;
   }
 
   function Head(column: HistorySort): Node {
@@ -259,6 +246,12 @@ export function ResultsList(props: {
     const unit = () => (column === "date" ? "" : scales()[column].unit);
     const name = () =>
       column === "date" ? sortLabel("date") : `${COLUMN[column].short} ${unit()}`.trim();
+    const compact =
+      column === "date" || column === "idle"
+        ? null
+        : column === "loaded"
+          ? "Max load"
+          : compactStage(column);
     return (
       <button
         type="button"
@@ -280,8 +273,17 @@ export function ResultsList(props: {
               <Icon tone name={COLUMN[column].icon} />
             </span>,
             // The unit belongs to the explained word, so a tip that flips below never covers it.
-            <span ref={tip(COLUMN[column].tip)}>
-              {COLUMN[column].short}
+            <span
+              ref={tip(
+                `${COLUMN[column].tip}\nBars compare with the highest value in this column.`,
+              )}
+            >
+              {compact && compact !== COLUMN[column].short
+                ? [
+                    <span class="full">{COLUMN[column].short}</span>,
+                    <span class="short">{compact}</span>,
+                  ]
+                : COLUMN[column].short}
               {() => unit() && <span class="unit">{unit()}</span>}
             </span>,
           ]
@@ -325,11 +327,12 @@ export function ResultsList(props: {
           const id = () => `history-day-${index()}`;
           return (
             <section class="group day">
-              {heading ? (
-                <h3 id={id}>{heading}</h3>
-              ) : (
-                <div class="group-head">
-                  <h3 id={id}>{ordering}</h3>
+              <div class="group-head">
+                <h3 id={id}>{heading || ordering}</h3>
+                <Show when={() => index() === 0 && hasAdded()}>
+                  {() => <span class="hint">Added latency (± ms)</span>}
+                </Show>
+                {!heading && (
                   <button
                     class="btn btn-quiet by-date"
                     type="button"
@@ -337,8 +340,8 @@ export function ResultsList(props: {
                   >
                     Sort by date
                   </button>
-                </div>
-              )}
+                )}
+              </div>
               <ol class="data-surface" aria-labelledby={id}>
                 <For each={() => group().rows} by={(row) => row.id}>
                   {(row) => () => <RowView row={row()} />}
@@ -388,35 +391,31 @@ export function ResultsList(props: {
     </Show>,
   ]);
 
-  // Rows fold once the columns no longer fit their content, judged on width alone; each side of BARS_PX keeps what it learned.
+  // Only text sets a row’s minimum width. Bars take the remaining space.
   let folded = false;
-  let sides = [unknown(), unknown()];
+  let measured = unknown();
   /** The list's scrollbar gutter, which its expected width includes. */
   let gutter = 0;
   const fold = (on: boolean) => {
     folded = on;
     list.classList.toggle("compact", on);
   };
-  const bars = (width: number) => list.toggleAttribute("data-bars", width >= BARS_PX);
   /** Whether the unfolded content fits a list this wide, or null when only measuring it can tell. */
   const judge = (width: number): boolean | null => {
-    const side = sides[width >= BARS_PX ? 1 : 0]!;
-    if (width >= side.fits) return true;
-    if (width + 1 < side.needs) return false;
-    return side.exact ? true : null;
+    if (width >= measured.fits) return true;
+    if (width + 1 < measured.needs) return false;
+    return measured.exact ? true : null;
   };
   // Unfolded, the content's overflow says which way it fits; in a ResizeObserver callback that read costs nothing.
   const learn = (width: number) => {
-    const side = sides[width >= BARS_PX ? 1 : 0]!;
     const needs = list.scrollWidth;
-    if (needs <= width + 1) side.fits = Math.min(side.fits, width);
-    else Object.assign(side, { needs, exact: true });
+    if (needs <= width + 1) measured.fits = Math.min(measured.fits, width);
+    else Object.assign(measured, { needs, exact: true });
     fold(needs > width + 1);
   };
   const fit = () => {
     const width = list.clientWidth;
     gutter = list.offsetWidth - width;
-    bars(width);
     const fits = folded ? judge(width) : null;
     if (fits !== null) return fold(!fits);
     // Unfolded, or folded with nothing known for this width: measure, unfolding first (one more layout).
@@ -425,7 +424,7 @@ export function ResultsList(props: {
   };
   let scheduled: (() => void) | null = null;
   const refit = () => {
-    sides = [unknown(), unknown()];
+    measured = unknown();
     scheduled ??= nextFrame(() => {
       scheduled = null;
       // A resize may have measured it since.
@@ -448,7 +447,8 @@ export function ResultsList(props: {
   // Added rows can only widen the content: what it needed stays a floor, where it fitted is no longer known.
   effect(() => {
     shown();
-    for (const side of sides) Object.assign(side, { fits: Infinity, exact: false });
+    measured.fits = Infinity;
+    measured.exact = false;
   });
   onCleanup(() => {
     disposed = true;
@@ -460,7 +460,6 @@ export function ResultsList(props: {
     element: list,
     /** The list is about to be `width` px wide, so a fold decided now lands in that layout rather than one more. */
     fitTo(width) {
-      bars(width - gutter);
       const fits = judge(width - gutter);
       if (fits !== null) fold(!fits);
     },

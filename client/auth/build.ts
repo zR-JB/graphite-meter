@@ -12,6 +12,8 @@ const STYLES = join(here, "../src/styles");
 const SHARED = [
   "*, ::before, ::after, ::backdrop",
   '[hidden]:not([hidden="until-found"])',
+  ".brand",
+  ".brand-glyph",
   ".notice",
   ".sr-only",
   "[data-tone]",
@@ -168,7 +170,7 @@ async function stylesheet(): Promise<{ css: string; tokens: Map<string, string> 
 
 async function generated(): Promise<Map<string, string>> {
   const { css, tokens } = await stylesheet();
-  const svg = favicon(tokens.get("--phase-latency")!, tokens.get("--text")!);
+  const svg = favicon(tokens.get("--text")!, tokens.get("--phase-upload")!);
   const shell = await Bun.file(join(here, "../index.html")).text();
   const themeColors = ["dark", "light"].map((scheme) => {
     const [meta] =

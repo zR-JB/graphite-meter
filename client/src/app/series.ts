@@ -21,6 +21,12 @@ export interface PlotRate {
   t1: number;
 }
 
+export function plotPeak(samples: readonly PlotRate[]): number {
+  let peak = 0;
+  for (const sample of samples) peak = Math.max(peak, sample.bytesPerSec);
+  return peak;
+}
+
 export type PlotBucket = Omit<LatencyBucket, "p95RttMs" | "pingCount" | "timeoutCount">;
 
 interface Kind<T> {

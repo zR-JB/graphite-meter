@@ -42,6 +42,7 @@ function saved(id: string, completedAt: number, patch: Partial<HistoryEntry> = {
     outcome: "complete",
     servers: 1,
     server: "Frankfurt",
+    latencyServer: "Frankfurt",
     ...patch,
   };
 }
@@ -77,6 +78,7 @@ const context = (records: HistoryEntry[], overrides: Partial<RowContext> = {}): 
   scales: columnScales(records, bits),
   units: bits,
   byDay: true,
+  singleDay: false,
   ...overrides,
 });
 const present = (record: HistoryEntry, rowContext: RowContext) =>
@@ -84,11 +86,7 @@ const present = (record: HistoryEntry, rowContext: RowContext) =>
 
 test("a row's cells read value, note and the word for a missing value", () => {
   const cases: [string, Partial<HistoryEntry>, string[]][] = [
-    [
-      "complete",
-      {},
-      ["200.0/+11.5 ms", "40.00/−0.3 ms", "Skipped/", "12.4/jitter 2.2", "30.3/upload"],
-    ],
+    ["complete", {}, ["200.0/+11.5", "40.00/−0.3", "Skipped/", "12.4/jitter 2.2", "30.3/upload"]],
     [
       "one direction survived",
       {
@@ -133,14 +131,14 @@ test("a row's cells read value, note and the word for a missing value", () => {
   }
 });
 
-test("a row's accessible name reads each shown value with its unit, in column order", () => {
+test("a row's description reads each shown value with its unit, in column order", () => {
   const record = saved("a", NOW, { outcome: "partial" });
   const columns = ["download", "idle", "loaded", "bidirectional"] as const;
   const rowContext = context([record], { columns: [...columns] });
   const row = present(record, rowContext);
   if (row.kind !== "result") throw new Error("unreadable");
   const at = row.cells.map(({ text, value, column }) =>
-    row.label.indexOf(value === null ? text : `${text} ${rowContext.scales[column].unit}`),
+    row.description.indexOf(value === null ? text : `${text} ${rowContext.scales[column].unit}`),
   );
   expect(at.every((index) => index > 0)).toBe(true);
   expect(at).toEqual(at.toSorted((a, b) => a - b));
@@ -224,7 +222,7 @@ test("Yesterday is the calendar day before, even after a 23-hour day", () => {
   }
 });
 
-test("a partial value keeps its number with a mark, says partial in its name, and its tip says who fell short", () => {
+test("a partial value keeps its number with a mark and describes who fell short", () => {
   const cause: Cause = {
     serverId: "o",
     stage: "download",
@@ -258,8 +256,8 @@ test("a partial value keeps its number with a mark, says partial in its name, an
     ["idle", ""],
     ["loaded", ""],
   ]);
-  expect(row.label).toContain("Download 200.0 Mbit/s, partial");
-  expect(row.label).toContain("Upload 40.00 Mbit/s, partial");
+  expect(row.description).toContain("Download 200.0 Mbit/s, partial");
+  expect(row.description).toContain("Upload 40.00 Mbit/s, partial");
   // One server alone says only why.
   const alone = saved("b", NOW, {
     outcome: "partial",

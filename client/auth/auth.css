@@ -31,25 +31,11 @@ body {
   margin: var(--space-3) 0 0;
 }
 /* One text edge: plates sit on the sheet's padding, free lines a row inset in. */
-.card > :is(.brand, h1, p) {
+.card > :is(h1, p) {
   margin-inline: var(--row-inset);
 }
 .brand {
-  display: flex;
-  align-items: center;
-  gap: 7px;
   margin-top: 0;
-  color: var(--text);
-  font: var(--w-strong) var(--type-md) / 1.4 var(--font-sans);
-  letter-spacing: -0.01em;
-}
-.mark {
-  flex: none;
-  width: 20px;
-  height: 20px;
-}
-.mark .facet {
-  fill: var(--phase-latency);
 }
 .card > .brand + * {
   margin-top: var(--space-5);
