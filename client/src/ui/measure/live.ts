@@ -371,7 +371,12 @@ function createLive(app: App) {
       .map((entry) => views.get(entry.id)?.server ?? entry);
   });
   const indicated = computed(() => run.details()?.selection ?? targets());
-  const latencyEnabled = computed(() => activities(shownPlan()).some(needsPings));
+  const latencyStages = computed(() =>
+    activities(shownPlan())
+      .filter(needsPings)
+      .map(({ stage }) => stage),
+  );
+  const latencyEnabled = computed(() => latencyStages().length > 0);
   const latencyPlanned = computed(() => activities(preferences.config()).some(needsPings));
 
   return {
@@ -408,6 +413,8 @@ function createLive(app: App) {
     reason,
     ready: computed(() => run.phase() === "idle" && run.plan() === null),
     preparation,
+    latencyStages,
+    loadedLatency: () => shownPlan().loadedLatency,
     latencyEnabled,
     latencyPlanned,
     /** The cards show this server; "" for every server together. */

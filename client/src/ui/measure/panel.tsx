@@ -21,7 +21,6 @@ import {
 } from "../../view/words";
 import { ServerScope } from "../kit/scope";
 import type { Shell } from "../shell/api";
-import { media } from "../shell/layout";
 import { ResultCards, ServerResults } from "./cards";
 import { causeAt } from "./cards-model";
 import { DurationGroup } from "../settings/duration";
@@ -50,15 +49,15 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
   const sizes = measure({ section });
   const width = computed(() => sizes.section().width);
   // A phone on its side sets the dial beside the lanes and controls too; stacked, the ring alone would fill its height.
-  const short = media("(max-height: 520px) and (orientation: landscape)");
-  const wide = computed(() => width() >= 560);
-  const desktop = computed(() => width() >= 728 && !short());
+  const { short } = props.shell.layout;
+  const wide = computed(() => width() >= 560 && !short());
+  const desktop = computed(() => wide() && width() >= 728);
   const { ready } = live;
   effect(() => {
     const list = section.classList;
     list.toggle("wide", wide());
-    list.toggle("short", wide() && short());
-    list.toggle("tablet", wide() && !short() && !desktop());
+    list.toggle("short", width() >= 512 && short());
+    list.toggle("tablet", wide() && !desktop());
     list.toggle("compact", !wide());
   });
 
@@ -72,6 +71,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
         "connection",
         "duration",
         "times",
+        "probes",
         "lanes",
         "record",
       ]);
@@ -123,7 +123,12 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
       </Show>
       <Show when={() => !ready() || prepared() > 0}>
         {() => (
-          <div class="record results" inert={ready} data-flip="record">
+          <div
+            class="record results"
+            inert={ready}
+            data-flip="record"
+            data-rates-only={() => (live.loadedLatency() ? undefined : "")}
+          >
             <ResultCards stages={stages} app={app} live={live} away={resting} />
           </div>
         )}

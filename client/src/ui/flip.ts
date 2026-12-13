@@ -1,4 +1,4 @@
-// Layout moves that spring to place; resizing ones use layout offsets, as Firefox desyncs translate and width.
+// The workspace and docks move together on the compositor. Resizing cards use layout offsets.
 import { reducedMotion, spring, SPRING_MS, STAGE_MS } from "../lib/motion";
 
 type Axis = [offset: number, velocity: number];
@@ -9,7 +9,8 @@ const ROOM_MS = 140;
 const STEPS = 30;
 
 const arrivals = new WeakMap<Element, Animation>();
-const moving = new WeakMap<Element, { axes: Axes; run: Animation }>();
+type Move = { axes: Axes; run: Animation; counter?: Animation };
+const moving = new WeakMap<Element, Move>();
 let flipping = false;
 
 /** The speed of `el`'s move at its animation's own time, so moves started together read the same instant. */
@@ -25,13 +26,15 @@ function settle(
   el: Element,
   axes: Axes,
   frame: (x: number, y: number, w: number) => Keyframe,
-): void {
+): Move {
   const frames = Array.from({ length: STEPS + 1 }, (_, i) => {
     const t = (i / STEPS) * SPRING_MS;
     const at = (axis: Axis) => (i === STEPS ? 0 : spring(axis, t)[0]);
     return frame(at(axes.x), at(axes.y), at(axes.w));
   });
-  moving.set(el, { axes, run: el.animate(frames, { duration: SPRING_MS }) });
+  const move = { axes, run: el.animate(frames, SPRING_MS) };
+  moving.set(el, move);
+  return move;
 }
 
 function boxes(only?: readonly string[]): Map<string, { el: HTMLElement; box: DOMRect }> {
@@ -64,7 +67,9 @@ export function prepareFlip(only?: readonly string[]): (() => void) | undefined 
   const before = boxes(only);
   const speed = new Map([...before].map(([key, { el }]) => [key, velocity(el)]));
   for (const { el } of before.values()) {
-    moving.get(el)?.run.cancel();
+    const move = moving.get(el);
+    move?.run.cancel();
+    move?.counter?.cancel();
     arrivals.get(el)?.cancel();
   }
   return () => {
@@ -111,7 +116,18 @@ export function prepareFlip(only?: readonly string[]): (() => void) | undefined 
       const opened = !resized && axes.w[0] <= -1;
       if (!shifted && !resized && !opened) continue;
       moved = true;
-      const layout = el.dataset.flipResize !== undefined || el.dataset.flipLayout !== undefined;
+      if (el.dataset.flipResize === "viewport") {
+        const fixed = el.querySelector("[data-flip-scale]");
+        const inverse: string[] = [];
+        const move = settle(el, axes, (x, y, w) => {
+          const ratio = 1 + w / box.width;
+          if (fixed) inverse.push(`${1 / ratio} 1`);
+          return { translate: `${x + w / 2}px ${y}px`, scale: `${ratio} 1` };
+        });
+        if (fixed) move.counter = fixed.animate({ scale: inverse }, SPRING_MS);
+        continue;
+      }
+      const layout = el.dataset.flipResize !== undefined;
       settle(el, axes, (x, y, w) => ({
         ...(layout ? { left: `${x}px`, top: `${y}px` } : { translate: `${x}px ${y}px` }),
         ...(resized && { width: `${box.width + w}px` }),

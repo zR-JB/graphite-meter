@@ -13,7 +13,7 @@ import type { PageConfig, PageSession } from "./page";
 
 export const CONFIG: TestConfig = {
   stages: { latency: true, download: true, upload: true, bidirectional: false },
-  skipLoadedLatencyWhenStageOff: true,
+  loadedLatency: true,
   duration: {
     warmupMs: 800,
     latencyMs: 4_000,

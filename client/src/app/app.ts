@@ -10,6 +10,7 @@ import { ROLES } from "../engine/types";
 import { pageMs } from "../lib/frame";
 import { computed, effect, signal, untrack, type Read } from "../lib/signal";
 import { AUTH_ROUTES } from "../protocol/routes";
+import { savePlots } from "./history/plots";
 import { historyRecord } from "./history/records";
 import { HistoryRepository } from "./history/repository";
 import { createHistorySaving } from "./history/saving";
@@ -151,7 +152,10 @@ export function createApp() {
                   )),
           ),
         );
-      saver.offer(historyRecord(finished));
+      const record = historyRecord(finished);
+      const focus = record.result.multiServer.latencyFocus;
+      record.plots = savePlots(run.origins.peek(), run.throughput, run.latency(focus).buckets);
+      saver.offer(record);
     },
     open: openStage,
     mint: mintUpload,

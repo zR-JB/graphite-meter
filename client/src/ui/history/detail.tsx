@@ -1,5 +1,6 @@
 // One saved result as the console showed it, then each server's path, probe outcomes and builds.
 import type { App } from "../../app/app";
+import { readPlots } from "../../app/history/plots";
 import type { HistoryRecord } from "../../app/history/records";
 import type { LatencySummary } from "../../engine/measure/latency";
 import { grid, movedBytes, type ServerMeasurementSummary } from "../../engine/run/result";
@@ -96,13 +97,24 @@ export function ResultDetail(props: {
   const multiple = run.selection.length > 1;
   /** "" shows every server together; each result opens on all of them. */
   const lens = signal("");
-  // One tier for the whole result, the one its own results set, as the console read it when it finished.
-  const units = computed(() => {
+  const plots = readPlots(record.plots);
+  const lane = Math.max(
+    0,
+    ...Object.values(plots).flatMap((plot) => plot.samples.map((s) => s.bytesPerSec)),
+  );
+  const scale = computed(() => {
     const base = app.preferences.unitBase();
     const kind = app.preferences.unitKind();
     const maximum = app.preferences.config().visualization.throughputMaxBytesPerSec;
-    return { base, kind, tier: throughputScales(result, null, maximum, { base, kind }).tier };
+    const { tier, chartBytesPerSec } = throughputScales(
+      result,
+      { lane, combined: lane, running: false },
+      maximum,
+      { base, kind },
+    );
+    return { units: { base, kind, tier }, chartBytesPerSec };
   });
+  const units = computed(() => scale().units);
   // Latency follows the chosen server when it measured latency, else the run's latency server.
   const latencyServer = computed(
     () =>
@@ -257,6 +269,21 @@ export function ResultDetail(props: {
               <dt>Transferred</dt>
               <dd>{() => fmtBytes(transferred, app.preferences.unitBase())}</dd>
             </div>
+            {Object.keys(plots).length > 0 &&
+              (() =>
+                !lens() && (
+                  <div>
+                    <dt
+                      ref={tip(
+                        () =>
+                          "Charts group nearby readings to save space. Result figures use the original measurements.",
+                      )}
+                    >
+                      Charts
+                    </dt>
+                    <dd>Sampled</dd>
+                  </div>
+                ))}
           </dl>
         </div>
         <div class="head-actions">
@@ -293,6 +320,8 @@ export function ResultDetail(props: {
           result={result}
           table={table}
           lens={lens}
+          plots={plots}
+          ceiling={() => scale().chartBytesPerSec}
           units={units}
           showWire={app.preferences.showWireEstimates}
         />

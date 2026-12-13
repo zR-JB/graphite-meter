@@ -1,8 +1,7 @@
 // A strip's pure rules: binned rate lanes, their monotone curve, and reply bars at a bar's pitch.
 import type { Direction } from "../../engine/types";
-import type { LatencyBucket } from "../../engine/measure/buckets";
 import type { TransferStage } from "../../engine/run/schedule";
-import type { ThroughputSample } from "../../app/series";
+import type { PlotBucket, PlotRate } from "../../app/series";
 
 /** Plot columns are this wide, at least eight of them. */
 const BIN_PX = 4;
@@ -35,7 +34,7 @@ export class Lane {
 
   /** Rebins one stage's samples of one direction; samples before `start` stay out, those past the span pile into the last column. */
   fill(
-    samples: readonly ThroughputSample[],
+    samples: readonly PlotRate[],
     stage: TransferStage,
     dir: Direction,
     start: number,
@@ -139,8 +138,8 @@ export interface ReplyBar {
 
 /** A stage's reply buckets as bars, joined in power-of-two groups on the series' grid so no fold moves an edge; timeouts have none. */
 export function replyBars(
-  buckets: readonly LatencyBucket[],
-  phase: LatencyBucket["phase"],
+  buckets: readonly PlotBucket[],
+  phase: PlotBucket["phase"],
   start: number,
   span: number,
   width: number,

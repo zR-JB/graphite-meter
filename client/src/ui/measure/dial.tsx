@@ -671,7 +671,7 @@ export function Dial(props: {
       live={live}
       stage={stage}
       result={headline}
-      size={sizes.face}
+      layout={layout}
       visible={() => seen() && !props.away()}
     />,
     dial,

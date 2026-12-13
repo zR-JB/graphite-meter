@@ -1,7 +1,6 @@
 // A card's strip plots the stage's rate over its reply track, one bar per closed bucket, read by pointer or keys.
-import type { ThroughputSample } from "../../app/series";
+import type { PlotBucket, PlotRate } from "../../app/series";
 import type { Direction } from "../../engine/types";
-import type { LatencyBucket } from "../../engine/measure/buckets";
 import type { Stage, TransferStage } from "../../engine/run/schedule";
 import { reducedMotion } from "../../lib/motion";
 import { computed, effect, onCleanup, type Read, type Signal } from "../../lib/signal";
@@ -45,10 +44,10 @@ interface StripProps {
   stage: Stage;
   /** Lanes go by direction, one for download or upload, two for bidirectional, none for the latency card. */
   dirs: readonly Direction[];
-  samples: () => readonly ThroughputSample[];
+  samples: () => readonly PlotRate[];
   /** Changes only when this stage's samples do. */
   own: () => unknown;
-  buckets: () => readonly LatencyBucket[];
+  buckets: () => readonly PlotBucket[];
   start: () => number;
   span: () => number;
   /** Transfer plots share a rate scale. The full-height idle plot uses its own range. */
@@ -95,7 +94,7 @@ export function StageGraph(props: StripProps): HTMLElement {
     const baseline = zero(height);
     return baseline + (paired && lane === 0 ? 1 : -1) * share * (baseline - TOP_PAD);
   };
-  const phase = props.stage as LatencyBucket["phase"];
+  const phase = props.stage as PlotBucket["phase"];
 
   // The track holds the idle median's dashed line, one bar per joined bucket and the cursor.
   const track = (<div class={trackOnly ? "track full" : "track"} />) as HTMLElement;
@@ -136,6 +135,12 @@ export function StageGraph(props: StripProps): HTMLElement {
   });
   const axis = svg("line", "axis");
   const lines = dirs.map((_, index) => svg("path", index ? "line second" : "line"));
+  const starts = dirs.map((_, index) => {
+    const dot = svg("circle", index ? "origin second" : "origin");
+    dot.setAttribute("r", "2.5");
+    shown(dot, false);
+    return dot;
+  });
   const leads = dirs.map((_, index) => svg("line", index ? "line second" : "line"));
   const heads = dirs.map((_, index) => svg("circle", index ? "head second" : "head"));
   for (const lead of leads) shown(lead, false);
@@ -145,8 +150,13 @@ export function StageGraph(props: StripProps): HTMLElement {
   }
   const plotCursor = svg("line", "cursor");
   shown(plotCursor, false);
-  plotArt.append(defs, axis, ...areas, ...lines, ...leads, ...heads, plotCursor);
-  plot.append(plotArt);
+  plotArt.append(defs, axis, ...areas, ...lines, ...starts, ...leads, ...heads, plotCursor);
+  plot.append(
+    plotArt,
+    <span class="sampling" aria-hidden="true">
+      {CARDS.sampling}
+    </span>,
+  );
 
   const sizes = measure({ plot, track });
   const plotWidth = computed(() => sizes.plot().width);
@@ -571,6 +581,13 @@ export function StageGraph(props: StripProps): HTMLElement {
     }
     setAttr(lines[index]!, "d", path);
     setAttr(areas[index]!, "d", wash);
+    const origin = starts[index]!;
+    const delayed = n > 0 && xs[0]! > 5 && ys[0]! < height - 3;
+    shown(origin, delayed);
+    if (delayed) {
+      setAttr(origin, "cx", fixed(xs[0]!));
+      setAttr(origin, "cy", fixed(ys[0]!));
+    }
     if (n) {
       setAttr(leads[index]!, "x1", fixed(xs[n - 1]!));
       setAttr(leads[index]!, "y1", fixed(ys[n - 1]!));

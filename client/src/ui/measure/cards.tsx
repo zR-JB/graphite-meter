@@ -1,5 +1,6 @@
-// The result cards: the live console's carry strips and follow the frame clock; History's show a saved result.
 import type { App } from "../../app/app";
+import type { Plots } from "../../app/history/plots";
+import { directions } from "../../engine/measure/aggregate";
 import type { Grid, RunResult } from "../../engine/run/result";
 import { STAGES, type Stage, type TransferStage } from "../../engine/run/schedule";
 import { For, Show } from "../../lib/dom";
@@ -45,6 +46,7 @@ function Card(props: {
   change: Read<ReturnType<typeof changeLine>>;
   lens: Read<string>;
   strip?: () => Node | null;
+  ratesOnly?: boolean;
 }): {
   element: HTMLElement;
   figures: Figures;
@@ -202,7 +204,13 @@ function Card(props: {
           return null;
         }}
       </span>
-      {() => strip() && <div class="strip">{strip()}</div>}
+      {() =>
+        strip() && (
+          <div class="strip" data-rates-only={props.ratesOnly ? "" : undefined}>
+            {strip()}
+          </div>
+        )
+      }
       <dl class={() => (unknown() ? "facts unknown" : "facts")}>
         {facts}
         <Show when={noData}>
@@ -383,10 +391,43 @@ export function ResultSummary(props: {
   result: RunResult;
   table: Grid;
   lens: Read<string>;
-  units: () => RateUnits;
+  units: Read<RateUnits>;
+  plots: Plots;
+  ceiling: () => number;
   showWire: () => boolean;
 }): Node {
-  const { lens, result, table } = props;
+  const { lens, result, table, plots } = props;
+  const cursor = signal<{ stage: Stage; elapsedMs: number } | null>(null);
+  const away = computed(() => !!lens());
+  const loadedTop = replyTrackMs(
+    Object.values(plots).flatMap((plot) => plot.buckets.map((b) => b.maxRttMs)),
+  );
+  const strip = (stage: Stage) => {
+    const plot = plots[stage];
+    if (!plot) return () => null;
+    const top =
+      stage === "latency" ? latencyCeilingMs(plot.buckets.map((b) => b.maxRttMs)) : loadedTop;
+    const graph = StageGraph({
+      stage,
+      cursor,
+      away,
+      dirs: stage === "latency" ? [] : directions(stage),
+      samples: () => plot.samples,
+      buckets: () => plot.buckets,
+      own: () => 0,
+      start: () => 0,
+      span: () => plot.span,
+      ceiling: props.ceiling,
+      latencyTop: () => top,
+      baseline: () => result.latencyByStage.latency?.p50Ms ?? null,
+      units: props.units,
+      live: () => false,
+      head: () => false,
+      active: () => false,
+      label: stage === "latency" ? CARDS.idleOverTime : CARDS.overTime(STAGE[stage].label),
+    });
+    return () => (away() ? null : graph);
+  };
   const evidence = computed<Evidence>(() =>
     shownEvidence({
       table,
@@ -409,6 +450,8 @@ export function ResultSummary(props: {
           ? settledCard(stage, status, evidence(), props.units(), props.showWire())
           : liveCard(stage, "unreached", NONE, props.units());
       }),
+      strip: strip(stage),
+      ratesOnly: !plots[stage]?.buckets.length,
       reason: computed(() => cardLine(table, stage, lens())),
       change: computed(() => changeLine(result.multiServer, stage, lens(), props.units())),
       lens,
@@ -471,12 +514,6 @@ export function ResultCards(props: {
   const baseline = computed(() => live.idle()?.p50Ms ?? null);
   // All strips start at their measured phase, even when the first reply or rate arrives later.
   const stageTiming = (stage: Stage) => {
-    const origin = signal<number | null>(null);
-    effect(() => {
-      const phase = run.phase();
-      if (phase === stage) origin.set(run.shownAt());
-      else if (phase === "idle") origin.set(null);
-    });
     const bucketKey = computed(() => live.bucketKeys()[stage] ?? 0);
     const buckets = () => (live.focus(), bucketKey(), untrack(live.buckets));
     const own = computed(() => {
@@ -485,8 +522,8 @@ export function ResultCards(props: {
       return series ? `${series.count}:${series.first}:${series.last}` : "";
     });
     const start = computed(() => {
-      const at = origin();
-      if (at !== null) return at;
+      const at = run.origins()[stage];
+      if (at !== undefined) return at;
       own();
       return stage === "latency"
         ? (buckets().find((bucket) => bucket.phase === stage)?.startT ?? 0)
@@ -538,12 +575,7 @@ export function ResultCards(props: {
       return () => (!lens() || lens() === live.focus() ? graph : null);
     }
     const transfer = stage as TransferStage;
-    const dirs =
-      transfer === "bidirectional"
-        ? (["down", "up"] as const)
-        : transfer === "download"
-          ? (["down"] as const)
-          : (["up"] as const);
+    const dirs = directions(transfer);
     const running = computed(
       () => RUNNING_STATES.has(live.states()[stage]) && live.rateStage() === transfer,
     );

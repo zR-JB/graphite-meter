@@ -18,6 +18,7 @@ import {
 import { STAGES, type Stage, type TransferStage } from "../../engine/run/schedule";
 import type { HttpProtocol } from "../../engine/types";
 import { isRecord } from "../../lib/decode";
+import type { SavedPlots } from "./plots";
 
 export const HISTORY_LIMIT = 2_000;
 
@@ -28,6 +29,7 @@ export interface HistoryRecord {
   completedAt: number;
   build: string;
   result: RunResult;
+  plots?: SavedPlots;
 }
 
 /** A finished run as History keeps it: one its own evidence contradicts is saved as incomplete. */
@@ -177,9 +179,13 @@ const stored = recordShape(false);
 
 /** A readable record, its stages judged again: older builds read a stage by its sum alone, not by who was missing. */
 export function readHistoryRecord(value: unknown): HistoryRecord | null {
-  if (!isRecord(value) || !plain(value) || !readable(value)) return null;
-  const record = value as unknown as HistoryRecord;
-  return { ...record, result: graded(record.result) };
+  if (!isRecord(value)) return null;
+  const { plots, ...fields } = value;
+  if (!plain(fields) || !readable(fields)) return null;
+  const record = fields as unknown as HistoryRecord;
+  record.result = graded(record.result);
+  if (isRecord(plots)) record.plots = plots;
+  return record;
 }
 
 /** A schema 4 or 5 row in this build's form; null when its own release could not read it either. */

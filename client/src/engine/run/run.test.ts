@@ -37,7 +37,7 @@ function harness(
       bidirectionalMs: 0,
       ...duration,
     },
-    skipLoadedLatencyWhenStageOff: !options.loadedLatency,
+    loadedLatency: options.loadedLatency ?? !!stages.latency,
     pingCadence: "reply-driven",
     loadedPingCadence: "medium",
     adaptive: !!options.adaptive,

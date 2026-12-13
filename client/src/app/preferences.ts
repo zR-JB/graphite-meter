@@ -34,7 +34,7 @@ export const DURATION_PRESETS: Record<"short" | "medium" | "long", TestConfig["d
 
 export const DEFAULT_CONFIG: TestConfig = {
   stages: { latency: true, download: true, upload: true, bidirectional: false },
-  skipLoadedLatencyWhenStageOff: true,
+  loadedLatency: true,
   duration: { ...DURATION_PRESETS.medium },
   pingCadence: "reply-driven",
   loadedPingCadence: "medium",
@@ -113,17 +113,18 @@ export function readPreferences(stored: unknown): Preferences {
   const base = DEFAULT_CONFIG;
   const stage = (name: keyof TestConfig["stages"]) =>
     flag(stages[name], base.stages[name]) && !skipped(`${name}Ms`);
+  const latency = stage("latency");
   return {
     config: {
       stages: {
-        latency: stage("latency"),
+        latency,
         download: stage("download"),
         upload: stage("upload"),
         bidirectional: stage("bidirectional"),
       },
-      skipLoadedLatencyWhenStageOff: flag(
-        config.skipLoadedLatencyWhenStageOff,
-        base.skipLoadedLatencyWhenStageOff,
+      loadedLatency: flag(
+        config.loadedLatency,
+        latency || config.skipLoadedLatencyWhenStageOff === false,
       ),
       duration: Object.fromEntries(
         (Object.keys(DURATION_LIMITS) as DurationKey[]).map((key) => [

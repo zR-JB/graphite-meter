@@ -11,7 +11,8 @@ import {
 import { parseSelection } from "../../engine/net/paths";
 import type { PingCadence, TestConfig } from "../../engine/types";
 import { For, Show } from "../../lib/dom";
-import { computed, effect, signal, untrack } from "../../lib/signal";
+import { animate } from "../../lib/frame";
+import { computed, effect, onCleanup, signal, untrack } from "../../lib/signal";
 import { fromRateUnit, rateUnit, toRateUnit } from "../../view/format";
 import { CADENCE, NEXT_TEST, READINESS, READINESS_TIP, TIP } from "../../view/words";
 import { announce, announceChanges } from "../kit/announce";
@@ -21,7 +22,7 @@ import { Switch } from "../kit/switch";
 import { tip } from "../kit/tip";
 import { liveOf } from "../measure/live";
 import type { Shell } from "../shell/api";
-import { DurationGroup } from "./duration";
+import { DurationGroup, LoadedLatency } from "./duration";
 import { parseCount } from "./model";
 import { ConnectionPicker } from "./picker";
 import { Segments } from "./segments";
@@ -39,7 +40,7 @@ export interface Edits {
 
 const GROUP_KEYS: Partial<Record<Group, readonly (keyof TestConfig)[]>> = {
   connection: ["transports"],
-  probes: ["pingCadence", "loadedPingCadence", "skipLoadedLatencyWhenStageOff"],
+  probes: ["pingCadence", "loadedPingCadence", "loadedLatency"],
   transfers: ["transferStreams", "experimentalDatagramThroughput"],
 };
 
@@ -176,9 +177,20 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
     refused.set(null);
   };
 
+  const groups = signal(0);
+  effect(() => {
+    if (!answered()) return;
+    onCleanup(
+      animate(() => {
+        groups.set(groups.peek() + 1);
+        return groups.peek() < 3;
+      }),
+    );
+  });
   const empty = signal(false);
   let panel: HTMLDivElement;
   const filter = (field: HTMLInputElement) => {
+    if (groups.peek() < 3) groups.set(3);
     const terms = field.value.trim().toLowerCase().split(/\s+/);
     let found = false;
     for (const section of panel.querySelectorAll<HTMLElement>(":scope > .group, :scope > .reset")) {
@@ -249,10 +261,62 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
         </section>
 
         <Show when={answered}>
+          {() => <DurationGroup app={app} edits={edits} custom={shell.customDuration} />}
+        </Show>
+        <Show when={() => groups() >= 1}>
+          {() => (
+            <section class="group">
+              <h3>Latency probes</h3>
+              <p class="hint">
+                Measure before transfers, during them, or both to see added latency.
+              </p>
+              <div class="kv">
+                <Switch
+                  label="Idle latency stage"
+                  tip={() => (run.onlyStage("latency") ? TIP.lastStage : TIP.idleLatencyStage)}
+                  checked={() => config().stages.latency}
+                  disabled={() => !run.canToggle("latency")}
+                  onToggle={(on) =>
+                    on !== config.peek().stages.latency &&
+                    edits.edit("probes", () => run.toggleStage("latency"))
+                  }
+                />
+                <LoadedLatency app={app} edits={edits} />
+                {CADENCE_ROWS.map(([key, label, explained]) => (
+                  <div class="stacked">
+                    <span ref={tip(() => explained)}>{label}</span>
+                    <Segments
+                      label={label}
+                      options={CADENCES.map((value) => ({
+                        value,
+                        label: CADENCE[value].short,
+                        name: CADENCE[value].label,
+                      }))}
+                      value={() => config()[key]}
+                      disabled={() =>
+                        key === "pingCadence"
+                          ? !config().stages.latency
+                          : !config().loadedLatency || run.onlyStage("latency")
+                      }
+                      choose={(value) =>
+                        configure(
+                          "probes",
+                          key === "pingCadence"
+                            ? { pingCadence: value }
+                            : { loadedPingCadence: value },
+                        )
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+              {edits.notice("probes")}
+            </section>
+          )}
+        </Show>
+        <Show when={() => groups() >= 2}>
           {() => (
             <>
-              <DurationGroup app={app} edits={edits} custom={shell.customDuration} />
-
               <section class="group">
                 <h3>Display</h3>
                 <p class="hint">Bits match internet plans. Bytes match file downloads.</p>
@@ -351,7 +415,6 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
                 </div>
                 {edits.notice("display")}
               </section>
-
               <section class="group">
                 <h3>History</h3>
                 <div class="kv">
@@ -376,45 +439,12 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
                   </a>
                 </div>
               </section>
-
-              <section class="group">
-                <h3>Latency probes</h3>
-                <p class="hint">Idle probes run before transfers. Loaded probes run during them.</p>
-                <div class="kv">
-                  {CADENCE_ROWS.map(([key, label, explained]) => (
-                    <div class="stacked">
-                      <span ref={tip(() => explained)}>{label}</span>
-                      <Segments
-                        label={label}
-                        options={CADENCES.map((value) => ({
-                          value,
-                          label: CADENCE[value].short,
-                          name: CADENCE[value].label,
-                        }))}
-                        value={() => config()[key]}
-                        choose={(value) =>
-                          configure(
-                            "probes",
-                            key === "pingCadence"
-                              ? { pingCadence: value }
-                              : { loadedPingCadence: value },
-                          )
-                        }
-                      />
-                    </div>
-                  ))}
-                  <Switch
-                    label="Skip loaded latency if the Latency stage is off"
-                    tip={() => TIP.skipLoadedLatency}
-                    checked={() => config().skipLoadedLatencyWhenStageOff}
-                    onToggle={(skipLoadedLatencyWhenStageOff) =>
-                      configure("probes", { skipLoadedLatencyWhenStageOff })
-                    }
-                  />
-                </div>
-                {edits.notice("probes")}
-              </section>
-
+            </>
+          )}
+        </Show>
+        <Show when={() => groups() >= 3}>
+          {() => (
+            <>
               <section class="group">
                 <h3>Transfers</h3>
                 <p class="hint">

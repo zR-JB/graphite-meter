@@ -514,9 +514,31 @@
       position: static;
       animation: none;
     }
+    .result-detail .head-actions {
+      max-width: calc(100% - 5rem);
+    }
     .result-detail .title {
       order: 3;
       flex-basis: 100%;
+    }
+  }
+  @media (max-height: 520px) {
+    .result-detail .detail-head {
+      position: static;
+      animation: none;
+    }
+  }
+  .result-detail .card .strip {
+    grid-column: 1 / -1;
+    min-width: 0;
+    height: clamp(112px, 17svh, 148px);
+  }
+  @container results (min-width: 528px) {
+    .result-detail .result-cards:has(.strip) .card {
+      grid-row: span 4;
+      & .facts {
+        grid-row: 4;
+      }
     }
   }
   @container results (width < 456px) {

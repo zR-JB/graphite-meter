@@ -5,7 +5,7 @@ import { computed, effect, onCleanup, untrack, type Read } from "../../lib/signa
 import { fmtLatencyRange, rateReading } from "../../view/format";
 import { STAGE } from "../../view/words";
 import { tip } from "../kit/tip";
-import type { ResultArc } from "./dial-model";
+import type { DialLayout, ResultArc } from "./dial-model";
 import { COLUMN_MS, Contour } from "./horizon-model";
 import type { Live } from "./live";
 
@@ -15,7 +15,7 @@ export function Horizon(props: {
   stage: Read<Stage | null>;
   result: Read<ResultArc | null>;
   visible: () => boolean;
-  size: Read<{ width: number; height: number }>;
+  layout: Read<DialLayout>;
 }): Node {
   const { app, live, stage, result } = props;
   const trace = new Contour();
@@ -46,6 +46,11 @@ export function Horizon(props: {
     return { left: data, right: data, tone };
   });
   const layer = (<div class="horizon" data-tone={() => stage() ?? "latency"} />) as HTMLElement;
+  const wing = computed(() => {
+    const { width, radius } = props.layout();
+    return Math.max(0, width / 2 - radius);
+  });
+  effect(() => layer.style.setProperty("--wing", `${wing()}px`));
   const repaint: (() => void)[] = [];
   for (const side of ["left", "right"] as const) {
     const data = computed(() => view()?.[side]);
@@ -68,8 +73,9 @@ export function Horizon(props: {
     });
     const canvas = document.createElement("canvas");
     layer.append(
-      canvas,
-      <span ref={explain} role="img" aria-label={() => `Recent ${tone() ?? "measurements"}`} />,
+      <span ref={explain} role="img" aria-label={() => `Recent ${tone() ?? "measurements"}`}>
+        {canvas}
+      </span>,
     );
     let ink: Stage | undefined;
     const shape = computed(() => data()?.path);
@@ -78,10 +84,11 @@ export function Horizon(props: {
       const color = tone();
       if (canvas.hidden !== !source) canvas.hidden = !source;
       if (!source || !color) return;
-      const { width, height } = props.size();
+      const width = wing();
+      const { height } = props.layout();
       if (!width || !height) return;
       const dpr = Math.min(2, window.devicePixelRatio);
-      const w = Math.round((width * dpr) / 2);
+      const w = Math.round(width * dpr);
       const h = Math.round(height * dpr * 0.44);
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
@@ -104,16 +111,7 @@ export function Horizon(props: {
         const t = Math.max(i, 0) / 9;
         const y = 58 + 61 * t + 34 * t * t;
         const scaleY = ((1 - 0.66 * t) * h) / 176;
-        const spread = 0.06 * t * t;
-        const offset = color === "upload" ? -spread * w : 0;
-        ctx.setTransform(
-          ((1 + spread) * w) / (left ? -320 : 320),
-          0,
-          0,
-          scaleY,
-          left ? w - offset : offset,
-          (y * h) / 176,
-        );
+        ctx.setTransform(w / (left ? -320 : 320), 0, 0, scaleY, left ? w : 0, (y * h) / 176);
         ctx.lineWidth = ((i < 0 ? 5 : i ? 0.85 : 1.25) * dpr) / scaleY;
         ctx.globalAlpha = i < 0 ? 0.08 : i ? 0.7 * (1 - t) ** 1.4 + 0.045 : 0.96;
         ctx.stroke(path);

@@ -118,6 +118,7 @@ export function createRun(env: RunEnvironment) {
   const stage = signal<Stage | null>(null);
   const step = signal<Step | null>(null);
   const shownAt = signal(0);
+  const origins = signal<Partial<Record<Stage, number>>>({});
   const progress = signal({ elapsedMs: 0, budgetMs: 0 });
   const stall = signal<Stall | null>(null);
   const live = signal<LiveSample | null>(null);
@@ -203,6 +204,7 @@ export function createRun(env: RunEnvironment) {
       stage.set(null);
       step.set(null);
       shownAt.set(0);
+      origins.set({});
       progress.set({ elapsedMs: 0, budgetMs: 0 });
       stall.set(null);
       live.set(null);
@@ -241,6 +243,8 @@ export function createRun(env: RunEnvironment) {
             stage.set(event.stage);
             step.set(event.step);
             shownAt.set(event.t);
+            if (event.phase === event.stage)
+              origins.set({ ...origins.peek(), [event.stage]: event.t });
             if (event.step === "preparing") progress.set({ elapsedMs: 0, budgetMs: 0 });
             if (event.phase === "connecting") preparation.set("idle");
           });
@@ -589,6 +593,7 @@ export function createRun(env: RunEnvironment) {
     stage: stage as Read<Stage | null>,
     step: step as Read<Step | null>,
     shownAt: shownAt as Read<number>,
+    origins: origins as Read<Partial<Record<Stage, number>>>,
     progress: progress as Read<{ elapsedMs: number; budgetMs: number }>,
     stall: stall as Read<Stall | null>,
     live: live as Read<LiveSample | null>,

@@ -78,7 +78,7 @@ export function mountConsole(
         aria-label="Measurement workspace"
         tabindex="-1"
         data-flip={() => (away() ? undefined : "stage")}
-        data-flip-resize=""
+        data-flip-resize="viewport"
         aria-hidden={() => (away() ? "true" : undefined)}
         inert={() => ctl.flyout() || away()}
       >
@@ -98,7 +98,7 @@ export function mountConsole(
           <section
             class="stage history-stage"
             data-flip="stage"
-            data-flip-resize=""
+            data-flip-resize="viewport"
             inert={ctl.flyout}
             ref={(node) => {
               ctl.elements.history = node;

@@ -316,7 +316,9 @@ export function HistoryWorkspace(props: {
   function Body(): Node {
     const open = computed(() => props.selectedId() !== null);
     const width = signal(0);
-    const beside = computed(() => width() >= BESIDE_PX);
+    const beside = computed(
+      () => width() >= BESIDE_PX && (!shell.layout.short() || shell.layout.mode() !== "flyout"),
+    );
     const listPx = computed(() =>
       Math.round(
         Math.max(

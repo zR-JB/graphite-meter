@@ -282,6 +282,31 @@ test.chrome(
     await page.locator('.dial-choices [data-tone="latency"]').click();
     await expect(page.locator(".latency-panel .live-profile")).toBeVisible();
     const graph = page.locator('.results .card[data-tone="latency"] .graph');
+    for (const [width, height] of [
+      [844, 390],
+      [667, 375],
+      [568, 320],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await expect
+        .poll(() =>
+          graph.evaluate((node: HTMLElement) => {
+            const plot = node.getBoundingClientRect();
+            const face = document.querySelector(".gauge-face")!.getBoundingClientRect();
+            const controls = document.querySelector(".station")!.getBoundingClientRect();
+            return (
+              plot.width > 0 &&
+              plot.left >= face.right &&
+              plot.top >= 0 &&
+              plot.bottom <= controls.top &&
+              controls.bottom <= innerHeight
+            );
+          }),
+        )
+        .toBe(true);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(graph).toBeVisible();
     await stage.evaluate((el: Element) => el.scrollTo(0, 0));
     const before = await stage.evaluate((el: Element) => el.scrollTop);
     const from = await center(graph);
@@ -800,6 +825,11 @@ test("Start and the duration presets stay usable across layouts and latency chan
   await custom.click();
   await expect(field).toHaveCount(0);
   await page.evaluate(settled);
+  const lanes = page.locator(".latency-panel .lane");
+  await expect(lanes).toHaveCount(3);
+  await page.locator(".quick-duration label.switch").click();
+  await expect(lanes).toHaveCount(1);
+  await expect(paths).toHaveCount(3);
   await page.getByRole("switch", { name: /^Latency stage/ }).click();
   await expect(paths).toHaveCount(1);
   const settings = await openSettings(page);
@@ -816,9 +846,41 @@ test("Start and the duration presets stay usable across layouts and latency chan
       return { x, y };
     });
   const before = await position();
-  await settings
-    .getByRole("switch", { name: "Skip loaded latency if the Latency stage is off" })
-    .evaluate((input: HTMLElement) => input.click());
+  const loaded = settings.getByRole("switch", { name: "Latency during transfers" });
+  const idle = settings.getByRole("switch", { name: "Idle latency stage" });
+  expect(await loaded.evaluate((input: HTMLInputElement) => input.checked)).toBe(false);
+  expect(await idle.evaluate((input: HTMLInputElement) => input.checked)).toBe(false);
+  await loaded.evaluate((input: HTMLInputElement) => input.click());
   expect(await position()).toEqual(before);
   await expect(paths).toHaveCount(3);
+  await expect(lanes).toHaveCount(2);
+  await idle.evaluate((input: HTMLInputElement) => input.click());
+  await expect(lanes).toHaveCount(3);
+});
+
+test("idle and loaded latency can each run alone alongside the same transfers", async (page) => {
+  await open(page, home.http);
+  await ready(page);
+  await page.locator(".quick-duration label.switch").click();
+  const idle = await run(page);
+  expect(idle.result.latencyByStage.latency?.probeCount).toBeGreaterThan(0);
+  for (const stage of ["download", "upload"] as const) {
+    expect(idle.result.stages[stage]).toBe("complete");
+    expect(idle.result.latencyByStage[stage]).toBeNull();
+  }
+  const tracks = page.locator(".results .graph:not(.replies) .track");
+  const visible = () => tracks.all((els) => els.filter((el) => el.checkVisibility()).length);
+  await expect(page.locator(".latency-panel .lane")).toHaveCount(1);
+  expect(await visible()).toBe(0);
+  const settings = await openSettings(page);
+  await settings.locator("label.switch", { hasText: "Idle latency stage" }).click();
+  await settings.locator("label.switch", { hasText: "Latency during transfers" }).click();
+  await closeSettings(page);
+  await expect(page.locator(".latency-panel .lane")).toHaveCount(1);
+  const loaded = await run(page);
+  expect(loaded.result.latencyByStage.latency).toBeNull();
+  for (const stage of ["download", "upload"] as const)
+    expect(loaded.result.latencyByStage[stage]?.probeCount).toBeGreaterThan(0);
+  await expect(page.locator(".latency-panel .lane")).toHaveCount(2);
+  expect(await visible()).toBe(2);
 });

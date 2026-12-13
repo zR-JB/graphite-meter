@@ -11,7 +11,7 @@ const plan = (stages: Partial<Plan["stages"]>, duration: Partial<Plan["duration"
     bidirectionalMs: 4_000,
     ...duration,
   },
-  skipLoadedLatencyWhenStageOff: false,
+  loadedLatency: true,
 });
 const spans = (segments: ReturnType<typeof timeline>) =>
   segments.map(({ phase, start, end }) => [phase, start, end]);

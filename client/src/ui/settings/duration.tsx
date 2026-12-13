@@ -24,6 +24,24 @@ const WARMUP_STEP_MS = 100;
 const CUSTOM_STAGES = ["latency", "download", "upload"] as const;
 const NAME = { short: "Short", medium: "Medium", long: "Long", custom: "Custom" } as const;
 
+export function LoadedLatency({ app, edits }: { app: App; edits?: Edits }) {
+  const { run } = app;
+  const idleOnly = () => run.onlyStage("latency");
+  return (
+    <Switch
+      label="Latency during transfers"
+      tip={() => (idleOnly() ? TIP.noTransfer : TIP.loadedLatency)}
+      checked={() => run.upcoming().loadedLatency}
+      disabled={idleOnly}
+      onToggle={(loadedLatency) => {
+        const change = () => run.configure({ loadedLatency });
+        if (edits) edits.edit("probes", change);
+        else flip(change);
+      }}
+    />
+  );
+}
+
 export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?: Edits }) {
   const { app, custom, edits } = props;
   const config = app.run.upcoming;
@@ -57,7 +75,17 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
             custom.set(false);
         };
         if (edits && preset !== "custom") choose();
-        else flip(choose, ["dial", "connection", "duration", "times", "station", "run", "plan"]);
+        else
+          flip(choose, [
+            "dial",
+            "connection",
+            "duration",
+            "times",
+            "probes",
+            "station",
+            "run",
+            "plan",
+          ]);
       }}
     />
   );
@@ -130,6 +158,9 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
             </div>
           )}
         </Show>
+        <div class="kv" data-flip="probes">
+          <LoadedLatency app={app} />
+        </div>
       </div>
     );
   announceChanges(app.limitError);

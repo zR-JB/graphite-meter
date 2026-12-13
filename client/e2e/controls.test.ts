@@ -477,7 +477,7 @@ test("the first result saves after the application server becomes unreachable", 
       servers: [frankfurt],
       config: {
         stages: { ...baseConfig.stages, latency: false, upload: false },
-        skipLoadedLatencyWhenStageOff: true,
+        loadedLatency: false,
         duration: { ...baseConfig.duration, downloadMs: 1500 },
       },
     });
@@ -560,10 +560,13 @@ test("two docked sheets open and close beside the stage in every frame", async (
         .filter((el) => el.checkVisibility())
         .map((el) => el.getBoundingClientRect())
         .filter((box) => box.right > 0 && box.left < innerWidth);
+    const widths = new Set<number>();
     const sampled = (async () => {
       while (sampling) {
         await new Promise((done) => requestAnimationFrame(done));
-        const stage = document.querySelector('[data-flip="stage"]')!.getBoundingClientRect();
+        const surface = document.querySelector<HTMLElement>('[data-flip="stage"]')!;
+        widths.add(surface.offsetWidth);
+        const stage = surface.getBoundingClientRect();
         const run = document.querySelector(".run-button")!.getBoundingClientRect();
         for (const box of sheets("left"))
           if (box.right > stage.left + 1.5)
@@ -590,6 +593,7 @@ test("two docked sheets open and close beside the stage in every frame", async (
     }
     sampling = false;
     await sampled;
+    if (widths.size > 5) found.push(`stage laid out at ${widths.size} widths`);
     return found.slice(0, 5);
   });
   expect(overlaps).toEqual([]);

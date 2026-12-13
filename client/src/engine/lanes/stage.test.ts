@@ -750,6 +750,28 @@ test("one latency bus serves the server's run: a later stage adopts and re-paces
   expect(discarded.error).toBeInstanceOf(DOMException);
 });
 
+test("a transfer without loaded latency closes the idle stage's bus before sending data", async () => {
+  const link = testLink();
+  const idle = stage({ stage: "latency", transfer: [], loadedLatency: false }, {}, FETCH, link);
+  const prepared = idle.resources.prepare(new AbortController().signal);
+  const [probe] = idle.probes();
+  probe!.report({ type: "ready" });
+  await prepared;
+  idle.resources.measure(performance.now());
+  const finished = idle.resources.finish();
+  probe!.report({ type: "drained", id: 1 });
+  await finished;
+
+  const download = stage(DOWNLOAD, {}, FETCH, link);
+  const pending = outcome(download.resources.prepare(new AbortController().signal));
+  expect(probe!.terminated).toBe(true);
+  expect(download.probes()).toEqual([]);
+  expect(download.lanes()).toHaveLength(3);
+  download.resources.discard();
+  await elapse(0);
+  expect(pending.error).toBeInstanceOf(DOMException);
+});
+
 test("a feed closed by its upload's replacement while its server is asked fails nothing", async () => {
   const UPLOAD: Activity = { stage: "upload", transfer: ["up"], loadedLatency: false };
   const minted: string[] = [];

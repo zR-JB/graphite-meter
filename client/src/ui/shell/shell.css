@@ -161,7 +161,7 @@
     }
   }
 
-  /* The stage is the anchor the phase toast keeps to, clear of docked sheets; its layout moves shift it by offsets. */
+  /* The stage is the anchor the phase toast keeps to, clear of docked sheets. */
   .stage {
     position: relative;
     anchor-name: --stage;

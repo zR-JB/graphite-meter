@@ -22,6 +22,9 @@ export interface ThroughputSample {
   t1: number;
 }
 
+export type PlotRate = Omit<ThroughputSample, "bytesCumulative">;
+export type PlotBucket = Omit<LatencyBucket, "p95RttMs" | "pingCount" | "timeoutCount">;
+
 interface Kind<T> {
   revisableMs: number;
   group(item: T): string;
@@ -333,3 +336,16 @@ export class ThroughputSeries {
     this.#folded.fit();
   }
 }
+
+function compact<T>(kind: Kind<T>, points: readonly T[], limit: number): readonly T[] {
+  if (points.length <= limit) return points;
+  const folded = new Folded({ ...kind, revisableMs: 0 }, limit);
+  folded.items.push(...points);
+  folded.fit();
+  return folded.items.length <= limit ? folded.items : [];
+}
+
+export const compactRates = (points: readonly ThroughputSample[], limit: number) =>
+  compact(throughputKind, points, limit);
+export const compactReplies = (points: readonly LatencyBucket[], limit: number) =>
+  compact(latencyKind, points, limit);

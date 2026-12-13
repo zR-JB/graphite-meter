@@ -1,16 +1,11 @@
 // The run's timeline: for each planned stage a warmup then its measured window, on the run's active clock.
-import type { Direction } from "../types";
+import type { Direction, TestConfig } from "../types";
 
 export const STAGES = ["latency", "download", "upload", "bidirectional"] as const;
 export type Stage = (typeof STAGES)[number];
 export type TransferStage = Exclude<Stage, "latency">;
 
-export interface Plan {
-  stages: Record<Stage, boolean>;
-  duration: { warmupMs: number } & Record<`${Stage}Ms`, number>;
-  /** Transfer stages skip their loaded-latency probes when the latency stage is off. */
-  skipLoadedLatencyWhenStageOff: boolean;
-}
+export type Plan = Pick<TestConfig, "stages" | "duration" | "loadedLatency">;
 
 /** What a stage's warmup and window both exercise; the window reuses its warmup's connections. */
 export interface Activity {
@@ -41,8 +36,7 @@ export const activities = (plan: Plan): Activity[] =>
   STAGES.filter((stage) => planned(plan, stage)).map((stage) => ({
     stage,
     transfer: [...TRANSFER[stage]],
-    loadedLatency:
-      stage !== "latency" && (planned(plan, "latency") || !plan.skipLoadedLatencyWhenStageOff),
+    loadedLatency: stage !== "latency" && plan.loadedLatency,
   }));
 
 /** Stages run in order, and a stage may be turned on or off until it begins. */

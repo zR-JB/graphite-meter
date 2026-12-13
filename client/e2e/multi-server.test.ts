@@ -96,6 +96,13 @@ async function shareOneRun(page: Page, four: Server[]) {
 
   await page.evaluate((id) => (location.hash = `/history/${id}`), saved.id);
   await page.reload();
+  const charts = page.locator('.result-detail .graph[role="slider"]:not([aria-disabled="true"])');
+  await expect(charts).toHaveCount(4);
+  const savedScope = page.getByRole("combobox", { name: "Servers shown in this result" });
+  await savedScope.fill(four[1]!.id);
+  await expect(charts).toHaveCount(0);
+  await savedScope.fill("");
+  await expect(charts).toHaveCount(4);
   const facts = page.locator(".result-detail section.group", { hasText: "Address" });
   const picker = facts.getByRole("combobox", { name: "Server", exact: true });
   await expect(picker.locator("option")).toHaveCount(4);

@@ -96,12 +96,7 @@ const UPLOADS: readonly Stage[] = ["upload", "bidirectional"];
 /** The test settings a run follows, with the warmup already adapted to the measured RTT. */
 export type RunPlan = Pick<
   TestConfig,
-  | "stages"
-  | "duration"
-  | "skipLoadedLatencyWhenStageOff"
-  | "pingCadence"
-  | "loadedPingCadence"
-  | "adaptive"
+  "stages" | "duration" | "loadedLatency" | "pingCadence" | "loadedPingCadence" | "adaptive"
 >;
 type LiveChange = Pick<RunPlan, "stages" | "duration" | "adaptive">;
 

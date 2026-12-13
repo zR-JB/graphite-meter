@@ -1,5 +1,5 @@
 @layer components {
-  :is(.compact, .wide.short) {
+  .compact {
     --switch-h: 52px;
   }
   .compact .instrument {
@@ -104,7 +104,7 @@
       }
     }
   }
-  :is(.compact, .short .ready) .stage-track {
+  .compact .stage-track {
     &.popover {
       transition-behavior: normal;
       width: min(520px, calc(100vw - var(--space-4)));
@@ -168,7 +168,7 @@
       text-underline-offset: 0.2em;
     }
   }
-  :is(.compact, .wide.tablet) .instrument.ready {
+  :is(.compact:not(.short), .wide.tablet) .instrument.ready {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "dial" "key" "note" "duration" "plan" "latency";
     grid-template-rows: clamp(204px, 82svh - 336px, min(80vw, 378px)) repeat(5, auto);
@@ -184,7 +184,7 @@
       min-height: calc(4 * var(--row));
     }
   }
-  :is(.compact, .wide.tablet, .wide.short) .chips {
+  :is(.compact, .wide.tablet) .chips {
     gap: var(--space-2);
   }
   .measurement-stage:has(.compact .instrument:not(.ready) :is(.plan-trigger, .run-button.running)) {
@@ -241,18 +241,7 @@
       }
     }
   }
-  .wide.short .instrument:not(.ready) {
-    & .chips {
-      &:has(> :nth-child(4)) {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-    }
-    & .chip {
-      height: 46px;
-      padding-inline: var(--space-2);
-    }
-  }
-  :is(.compact, .wide.short) {
+  .compact {
     & .reading {
       padding-inline: var(--space-3);
     }
@@ -273,39 +262,68 @@
       bottom: var(--space-1);
     }
   }
-  .wide.short .record .card:is(.active, .recovering) {
-    order: -1;
-  }
-  .wide.short .instrument {
-    grid-template-columns: clamp(232px, 38%, 352px) minmax(0, 1fr);
-    grid-template-areas: "dial station" "record record" "latency latency";
-    grid-template-rows: max(186px, 100svh - var(--topbar-h) - 72px) auto auto;
+  .compact.short .instrument {
+    --face-h: max(186px, 100svh - var(--topbar-h) - 36px);
+    --plot-h: clamp(88px, 100svh - 320px, 174px);
+    grid-template-columns: clamp(228px, 40%, 372px) minmax(0, 1fr);
+    gap: var(--space-2) var(--space-4);
+    max-width: 960px;
+    align-content: start;
     &.ready {
-      grid-template-areas: "dial duration" "dial plan" "dial latency" "key latency" "note latency";
-      grid-template-rows: auto auto 1fr auto auto;
-      height: 100%;
-      min-height: 256px;
+      grid-template-areas: "dial duration" "dial plan" "dial latency" "note latency";
+      grid-template-rows: auto auto 1fr auto;
       row-gap: 0;
-      &:has(.quick-times) {
-        grid-template-areas: "dial duration" "key duration" "note plan" ". latency";
-        grid-template-rows: max(186px, 100svh - var(--topbar-h) - 100px) auto auto auto;
-        height: auto;
+      & .gauge-face {
+        align-self: start;
+        height: var(--face-h);
       }
-      & .stage-track {
+      & .run-button {
+        grid-area: dial;
+        margin-top: calc(var(--face-h) + var(--dock, 0px));
+      }
+      & .quick-duration {
+        margin-top: 0;
+      }
+      & .stage-track,
+      & .connection {
         margin-top: var(--space-2);
-        align-self: end;
       }
       & .connection {
         align-self: start;
-        margin-top: var(--space-4);
         --row: 32px;
+        min-height: 0;
       }
     }
-    & .gauge-footer {
-      min-height: 0;
-    }
-    & .station {
-      align-self: center;
+    &:not(.ready) {
+      grid-template-areas: "dial record" "key plan" "latency latency";
+      grid-template-rows: auto auto auto;
+      &:has(.run-button.running) {
+        --face-h: max(158px, 100svh - var(--topbar-h) - var(--statusbar-h) - 94px);
+        --plot-h: clamp(72px, 100svh - 276px, 160px);
+        & .stage-track {
+          align-self: end;
+        }
+        & .run-button {
+          align-self: end;
+        }
+      }
+      &:has(.plan-trigger) {
+        grid-template-areas: "dial record" "dial key" "latency latency";
+      }
+      & .dial {
+        align-self: start;
+        height: var(--face-h);
+      }
+      & .gauge-face {
+        min-height: 148px;
+        max-height: none;
+      }
+      & .record .card {
+        padding-top: var(--space-2);
+      }
+      & .result-value {
+        font-size: var(--type-sm);
+      }
     }
   }
   .wide.tablet .instrument:not(.ready) {

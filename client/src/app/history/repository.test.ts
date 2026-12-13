@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { IDBFactory } from "fake-indexeddb";
+import { idleBucket, type ThroughputSample } from "../series";
+import { readPlots, savePlots } from "./plots";
 import { HISTORY_LIMIT, type HistoryRecord } from "./records";
 import { HistoryRefusal, HistoryRepository } from "./repository";
 
@@ -244,5 +246,67 @@ test("an open let go by close() is refused at once when the next one takes its r
   expect(await next).toBe(2);
   expect(String(refusal)).toBe("Error: History storage was closed before it opened.");
   expect(jest.getTimerCount()).toBe(0);
+  history.close();
+});
+
+test("a saved chart bounds each lane and keeps its elapsed times, rate breaks and latency extremes", async () => {
+  await storage();
+  const history = new HistoryRepository();
+  const start = 7_000_000;
+  const samples: ThroughputSample[] = [];
+  const buckets = [];
+  for (let i = 0; i < 500; i++) {
+    const t = start + i * 200;
+    buckets.push({
+      ...idleBucket(t, i === 102 ? 115 : 9, false),
+      phase: "bidirectional" as const,
+      endT: t + 200,
+    });
+    for (const dir of ["down", "up"] as const) {
+      const rate = dir === "up" ? 9 : i < 287 ? 5 : 20;
+      samples.push({
+        stage: "bidirectional",
+        dir,
+        t: t + 200,
+        t0: t + 200,
+        t1: t + 200,
+        ticks: 1,
+        continuityId: i < 287 ? 0 : 1,
+        bytesPerSec: rate,
+        bytesCumulative: i * 2,
+      });
+    }
+  }
+  const plots = savePlots({ bidirectional: start }, samples, buckets);
+  const bytes = Object.values(plots.bidirectional!).reduce<number>(
+    (n, value) => n + (value instanceof ArrayBuffer ? value.byteLength : 0),
+    0,
+  );
+  expect(bytes).toBeLessThanOrEqual(3 * 1536);
+  await history.put({ ...record("folded"), plots }, 0);
+  const item = await history.inspect("folded");
+  history.close();
+  if (item.status !== "ready") throw new Error(item.status);
+  const plot = readPlots(item.record.plots).bidirectional!;
+  expect(plot.span).toBe(100_000);
+  expect(plot.samples[0]?.t0).toBe(200);
+  expect(plot.samples.reduce((sum, s) => sum + s.ticks, 0)).toBe(1000);
+  for (const s of plot.samples)
+    expect(s.bytesPerSec).toBe(s.dir === "up" ? 9 : s.continuityId === 0 ? 5 : 20);
+  expect(Math.max(...plot.buckets.map((b) => b.maxRttMs!))).toBe(115);
+});
+
+test("missing and damaged optional charts leave the saved result readable", async () => {
+  const valid = record("legacy");
+  const plots = {
+    latency: { span: Number.NaN },
+    download: { span: 500, down: new ArrayBuffer(3) },
+    upload: { span: 1_000, up: new Float32Array([0, 0, 0, NaN, 1, 1]).buffer },
+    bidirectional: { span: 100, down: new ArrayBuffer(24 * 65) },
+  };
+  await storage(4, [valid, { ...valid, id: "damaged", plots }]);
+  const history = new HistoryRepository();
+  const listed = await history.list(new AbortController().signal, (row) => readPlots(row.plots));
+  expect(listed).toEqual({ records: [{}, {}], malformedCount: 0 });
   history.close();
 });

@@ -374,9 +374,11 @@ export const TIP = {
   noData: "Quiet time\nResults add up intervals with no bytes. These count in the average.",
   noReplies: "No replies\nThese probes timed out; not packet loss",
   addedLatency: "Added latency\nLoaded minus idle median, same server",
+  latencyProfile:
+    "Latency by stage\nThe line spans the fastest to slowest replies. The box spans P10 to P90. The bar marks the median.",
   latencyMedian: "Median\nHalf the replies were faster, half slower",
   warmup: `Warmup\nOpens connections before each stage\n${SLOW_START_RTTS} round trips to ${WARMUP_CEILING_MS / 1000} s; never counted`,
-  testServers: `Test servers\nUp to ${MAX_SELECTED}; their speeds add up\nAll are probed; the lanes show one at a time`,
+  testServers: `Test servers\nUp to ${MAX_SELECTED}; their speeds add up\nLatency probes cover all servers when enabled`,
   stageTime: "Duration\nEach stage's planned length\nUp to the servers' limit, 5 min by default",
   lastStage: "Keep at least one stage enabled",
   bidirectionalStage: "Bidirectional stage\nDownload and upload at once, after the others",
@@ -396,7 +398,10 @@ export const TIP = {
   saveResults: `Save results\nKeeps the newest ${HISTORY_LIMIT.toLocaleString("en-US")} results in this browser\nNothing is uploaded`,
   idleCadence: `Idle probe interval\nReply: the next probe leaves on each reply, 1 ms apart at least\n${SPACINGS}`,
   loadedCadence: `Loaded probe interval\nProbes during transfers, start to start\n${SPACINGS}`,
-  skipLoadedLatency: "Skip loaded latency\nWith the Latency stage off, transfers send no probes",
+  idleLatencyStage: "Idle latency stage\nMeasure round trips before transfers",
+  loadedLatency:
+    "Latency during transfers\nMeasure round trips during each transfer without adding a stage",
+  noTransfer: "Latency during transfers\nSelect a transfer stage to measure latency under load",
   forcedStreams:
     "Streams\nParallel streams per server and direction\nAn exact count opens that many, within browser and server limits",
   forcedStreamCount: `Streams per direction\nOpens this many per server where its limits allow\nWebTransport carries at most ${SESSION_MAX_LANES} per session`,

@@ -222,7 +222,8 @@ class Stage implements StageResources {
   #openProbes(): void {
     const { server, activity, cadence, events } = this.#setup;
     const { bus } = server.link;
-    if (!server.latency || !needsPings(activity)) return;
+    if (!needsPings(activity)) return bus.dispose();
+    if (!server.latency) return;
     const intervalMs = CADENCE_MS[cadence];
     const maxInFlight =
       activity.stage !== "latency"

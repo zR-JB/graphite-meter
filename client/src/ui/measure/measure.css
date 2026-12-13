@@ -49,7 +49,7 @@
     display: grid;
     min-width: 0;
   }
-  .wide:not(.short) .instrument {
+  .wide .instrument {
     --gap: var(--space-4);
     grid-template-areas: "dial latency" "dial station" "record record";
     grid-template-columns: minmax(270px, 34%) minmax(0, 1fr);
@@ -68,7 +68,7 @@
       grid-template-rows: clamp(256px, 40svh, 344px) auto;
     }
   }
-  .wide:not(.short, .tablet) {
+  .wide:not(.tablet) {
     & .station {
       --stages: 3;
       &:has(.chip:nth-child(4)) {
@@ -106,6 +106,11 @@
     grid-area: duration;
     container: duration / inline-size;
     min-width: 0;
+    & > .kv {
+      --row-inset: 2px;
+      margin-top: var(--space-2);
+      border: none;
+    }
   }
   .duration-choice {
     display: flex;
@@ -355,7 +360,7 @@
       --glint: 27%;
       --wash: 17%;
     }
-    .wide:not(.short, .tablet) & {
+    .wide:not(.tablet) & {
       inset: -16% -20%;
     }
   }
@@ -376,46 +381,44 @@
     color: var(--tone);
     background: radial-gradient(ellipse 46% 44%, var(--tone-wash), transparent);
     &:has(canvas:not([hidden])) {
-      mask-image: linear-gradient(
-        90deg,
-        transparent,
-        black 13%,
-        transparent 35% 65%,
-        black 87%,
-        transparent
-      );
       --light: color-mix(in srgb, currentColor 19%, transparent);
       background:
-        radial-gradient(ellipse 25% 28% at 17% 56%, var(--light), transparent),
-        radial-gradient(ellipse 25% 28% at 83% 56%, var(--light), transparent);
+        radial-gradient(
+          ellipse var(--wing) 28% at calc(var(--wing) / 2) 56%,
+          var(--light),
+          transparent
+        ),
+        radial-gradient(
+          ellipse var(--wing) 28% at calc(100% - var(--wing) / 2) 56%,
+          var(--light),
+          transparent
+        );
     }
     & span {
       position: absolute;
-      inset: 42% 3% 29% auto;
-      width: 29%;
+      inset: 34% 0 auto auto;
+      width: var(--wing);
+      height: 44%;
+      overflow: clip;
+      mask-image: linear-gradient(90deg, transparent, black 24% 76%, transparent);
       pointer-events: auto;
-    }
-    & span:first-of-type {
-      inset-inline: 3% auto;
-    }
-    & canvas[hidden] + span {
-      display: none;
+      &:first-child {
+        inset-inline: 0 auto;
+      }
+      &:has([hidden]) {
+        display: none;
+      }
     }
     & canvas {
-      position: absolute;
-      top: 34%;
-      left: 0;
-      width: 50%;
-      height: 44%;
+      width: 100%;
+      height: 100%;
       color: var(--tone);
       transform-origin: right;
-      &:last-of-type {
-        left: 50%;
-      }
-      &:first-of-type[data-tone="upload"],
-      &:last-of-type:not([data-tone="upload"]) {
-        transform-origin: left;
-      }
+      pointer-events: none;
+    }
+    & span:first-child canvas[data-tone="upload"],
+    & span:last-child canvas:not([data-tone="upload"]) {
+      transform-origin: left;
     }
     @media (forced-colors: active) {
       display: none;
@@ -544,7 +547,7 @@
     padding-inline: 0;
   }
   @media (pointer: coarse) {
-    .wide:not(.short) .gauge-footer {
+    .wide .gauge-footer {
       min-height: calc(var(--hit) + var(--space-4));
     }
   }
@@ -1164,11 +1167,11 @@
   }
 
   @container latency (min-width: 297px) and (max-width: 442px) {
-    .wide:not(.short) .lane {
+    .wide .lane {
       padding-top: var(--space-1);
       row-gap: 0;
     }
-    .wide:not(.short) .lanes .track {
+    .wide .lanes .track {
       height: 26px;
     }
   }
@@ -1207,7 +1210,7 @@
     display: grid;
     gap: var(--key-gap);
   }
-  :is(.compact, .tablet, .short .ready) .chips {
+  :is(.compact, .tablet) .chips {
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
   }
@@ -1471,7 +1474,7 @@
       }
     }
   }
-  :is(.compact, .tablet, .short) .instrument.ready .run-button {
+  :is(.compact, .tablet) .instrument.ready .run-button {
     z-index: 1;
     place-self: start center;
     width: clamp(132px, 1.12 * var(--radius, 140px), 184px);
@@ -1923,10 +1926,10 @@
     }
   }
   @media (max-height: 740px) {
-    .wide:not(.short) .record .card .facts {
+    .wide .record .card .facts {
       gap: 2px;
     }
-    .wide:not(.short) .record .card {
+    .wide .record .card {
       row-gap: 2px;
     }
   }
@@ -2007,7 +2010,7 @@
     }
   }
   @container results (min-width: 528px) {
-    :is(.wide:not(.tablet, .short) .record, .result-detail) .card {
+    :is(.wide:not(.tablet) .record, .result-detail) .card {
       padding-inline: clamp(var(--space-2), 5cqi - 34px, var(--space-4));
       & .headline {
         font-size: clamp(22px, 2.85cqi, 26px);
@@ -2125,12 +2128,39 @@
     &[aria-disabled="true"] {
       cursor: default;
       & .axis,
+      & .time-axis,
       & .value-axis {
         visibility: hidden;
       }
     }
-    &.replies {
+    & .sampling {
+      display: none;
+    }
+    .gauge-panel[data-stage]:not([data-phase="warmup"])
+      .card.active
+      &[aria-disabled="true"]
+      .sampling {
+      display: grid;
+      position: absolute;
+      inset: 0;
+      place-items: center;
+      color: var(--text-soft);
+      font-size: var(--type-sm);
+      @media (prefers-reduced-motion: no-preference) {
+        animation: fade-in var(--dur-hover) var(--ease-out) 180ms backwards;
+      }
+    }
+    & .origin {
+      stroke: var(--tone);
+      stroke-width: 1.5;
+      fill: var(--workspace);
+    }
+    &.replies,
+    [data-rates-only] & {
       grid-template-rows: minmax(0, 1fr);
+    }
+    [data-rates-only] & .track:not(.full) {
+      display: none;
     }
     & .plot,
     & .track {

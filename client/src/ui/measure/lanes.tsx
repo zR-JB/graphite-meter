@@ -158,7 +158,7 @@ export function LatencyProfileView(props: {
     >
       <header class="card-head">
         <Icon tone name={STAGE.latency.icon} />
-        <h3 ref={tip(() => TIP.latency)}>{STAGE.latency.label}</h3>
+        <h3 ref={tip(() => TIP.latencyProfile)}>{STAGE.latency.label}</h3>
         {() => {
           const shown = head();
           if (shown.kind === "failure" && idleCenter() === null)
@@ -515,7 +515,7 @@ export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolea
   // The same lanes are the same array, so a reply that changes no lane redraws nothing downstream.
   let shown: LaneInput[] = [];
   const lanes = computed<LaneInput[]>(() => {
-    const next = live.stages().map((stage) => {
+    const next = live.latencyStages().map((stage) => {
       const state = live.states()[stage];
       const active = state === "warmup" || state === "running" || state === "recovering";
       // A settled lane draws like a saved one: the latest reply marks only a running stage.

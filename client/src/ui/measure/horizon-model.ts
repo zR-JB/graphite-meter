@@ -6,15 +6,9 @@ import { Lane } from "./strip-model";
 export const COLUMN_MS = 250;
 const BASELINE = 8;
 const COLUMNS = 24 + BASELINE;
-const travel = (origin: number, start: number, step: number) => ({
-  step,
-  x: Array.from(
-    { length: COLUMNS },
-    (_, i) => origin + (start - origin) * step ** (COLUMNS - i - 1),
-  ),
-});
-const inward = travel(0, 320, 0.94);
-const outward = travel(320, 192, 0.9);
+const STEP = 0.9;
+const inward = Array.from({ length: COLUMNS }, (_, i) => 320 * STEP ** (COLUMNS - i - 1));
+const outward = inward.map((x) => 320 - x);
 
 const point = (x: number, y: number) => `${x.toFixed(1)} ${y.toFixed(1)}`;
 
@@ -65,7 +59,7 @@ export class Contour {
     return this.#ridge(newest.endT, newest.endT - newest.startT, 12, inward);
   }
 
-  #ridge(time: number, interval: number, gain: number, travel: typeof inward) {
+  #ridge(time: number, interval: number, gain: number, travel: readonly number[]) {
     const values = this.#values;
     const lines = this.#lines;
     let lo = Infinity;
@@ -87,7 +81,7 @@ export class Contour {
     }
     let path = "";
     for (let i = BASELINE; i < COLUMNS; i++) {
-      const x = travel.x[i]!;
+      const x = travel[i]!;
       const y = values[i]!;
       if (!Number.isFinite(y)) continue;
       const prev = values[i - 1]!;
@@ -95,15 +89,15 @@ export class Contour {
         path += `M${point(x, y)}`;
         continue;
       }
-      const left = travel.x[i - 1]!;
+      const left = travel[i - 1]!;
       const next = values[i + 1]!;
       path += `C${point((2 * left + x) / 3, (2 * prev + y) / 3)} `;
       path += `${point((left + 2 * x) / 3, (prev + 2 * y) / 3)} `;
       path +=
         Number.isFinite(next) && lines[i] === lines[i + 1]
-          ? point((left + 4 * x + travel.x[i + 1]!) / 6, (prev + 4 * y + next) / 6)
+          ? point((left + 4 * x + travel[i + 1]!) / 6, (prev + 4 * y + next) / 6)
           : point(x, y);
     }
-    return path.includes("C") ? { path, lo, hi, time, interval, step: travel.step } : null;
+    return path.includes("C") ? { path, lo, hi, time, interval, step: STEP } : null;
   }
 }

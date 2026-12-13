@@ -321,7 +321,7 @@ export interface LatencyBus extends ProbeChannel {
 /** The test settings as saved (localStorage `graphite-meter:v1` → `config`). */
 export interface TestConfig {
   stages: Record<Stage, boolean>;
-  skipLoadedLatencyWhenStageOff: boolean;
+  loadedLatency: boolean;
   duration: {
     warmupMs: number;
     latencyMs: number;

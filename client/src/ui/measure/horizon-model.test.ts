@@ -45,7 +45,7 @@ test("the bidirectional contour keeps directions, gaps and reconnects separate",
       .map(Number);
     return points.at(-2)! - points[0]!;
   };
-  expect(lastSegment(up.path)).toBeLessThan(0);
+  expect(lastSegment(up.path)).toBeCloseTo(-lastSegment(down.path), 1);
   expect(lastSegment(down.path)).toBeGreaterThan(0);
   expect(contour.rate(series.samples, "upload", "upload", 1750)).toBeNull();
 });
