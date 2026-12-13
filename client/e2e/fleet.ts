@@ -132,14 +132,13 @@ export async function openGroup(page: Page, config: Seed["config"], ...peers: Se
   return local;
 }
 
-const settingsPanel = (page: Page) => page.locator('dialog[aria-label="Settings"]:not([inert])');
+const SETTINGS = 'dialog[aria-label="Settings"]';
 
 export async function openSettings(page: Page) {
-  const panel = settingsPanel(page);
+  const panel = page.locator(`${SETTINGS}:not([inert])`);
   if (!(await panel.count())) await page.button("Settings").click();
   await expect(panel).toHaveCount(1);
-  // The sheet slides in with its column; a pointer aimed mid-slide misses its row.
-  await page.evaluate(settled);
+  await panel.evaluate(settled);
   return panel;
 }
 
@@ -153,17 +152,14 @@ export async function choosePath(
   const others = group.button("Other paths");
   if ((await others.getAttribute("aria-expanded")) === "false") {
     await others.click();
-    await settings.page.evaluate(settled);
+    await group.evaluate(settled);
   }
   await group.getByRole("radio", { name }).click();
 }
 
 export async function closeSettings(page: Page) {
-  const panel = settingsPanel(page);
-  await panel.button("Close Settings").click();
-  await expect(panel).toHaveCount(0);
-  // The stage slides back with the column; a pointer aimed mid-slide misses its control.
-  await page.evaluate(settled);
+  await page.locator(SETTINGS).button("Close Settings").click();
+  await expect(page.locator(`${SETTINGS}[data-rest]`)).toHaveCount(1);
 }
 
 export async function ready(page: Page, timeout = 15_000) {
