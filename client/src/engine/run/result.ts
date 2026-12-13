@@ -2,7 +2,6 @@
 import { FAILURE_REASONS, knownReason, type FailureReason } from "../../protocol/reasons";
 import {
   coveredMs,
-  directions,
   MIN_EVIDENCE_MS,
   sufficient,
   type Interval,
@@ -13,7 +12,7 @@ import type { SpeedChange } from "../measure/live";
 import type { WireModel } from "../measure/overhead";
 import { minCoverage } from "../measure/stability";
 import type { Direction, HttpProtocol, Role, ServerIdentity } from "../types";
-import { STAGES, type Stage, type TransferStage } from "./schedule";
+import { directions, STAGES, type Stage, type TransferStage } from "./schedule";
 
 export type StageStatus = "complete" | "partial" | "failed" | "not-run";
 export type Outcome = "complete" | "partial" | "incomplete";
@@ -254,10 +253,13 @@ export interface Grid {
 }
 type Graded = StageResults & Pick<RunResult, "stages" | "multiServer"> & { outcome?: Outcome };
 
-const order = (stage: Stage | "start") => (stage === "start" ? -1 : STAGES.indexOf(stage));
-
-const perStage = <T>(value: (stage: Stage) => T) =>
+export const perStage = <T>(value: (stage: Stage) => T) =>
   Object.fromEntries(STAGES.map((stage) => [stage, value(stage)])) as Record<Stage, T>;
+
+function outcomeOf(statuses: CellStatus[], failed: boolean): Outcome {
+  if (statuses.includes("failed") || statuses.includes("unreached")) return "incomplete";
+  return failed || statuses.includes("partial") ? "partial" : "complete";
+}
 
 /** The result as servers by stages, from what schema 6 saves; every surface reads its words from this. A `running`
  *  stage reads each server as it stands so far: failed there, gone before it, or still measuring as complete. */
@@ -307,14 +309,10 @@ export function grid(result: Graded, running: Stage | null = null): Grid {
       own.some((g) => g.stage === f.stage && g.scope === failureScope(g.stage));
     const causes: Cause[] = start
       ? [start]
-      : own.filter((f) => !consequence(f)).toSorted((a, b) => order(a.stage) - order(b.stage));
-    const outcome: Outcome = statuses.some(
-      (status) => status === "failed" || status === "unreached",
-    )
-      ? "incomplete"
-      : causes.length || statuses.includes("partial")
-        ? "partial"
-        : "complete";
+      : own
+          .filter((f) => !consequence(f))
+          .toSorted((a, b) => STAGES.indexOf(a.stage) - STAGES.indexOf(b.stage));
+    const outcome = outcomeOf(statuses, causes.length > 0);
     return { server, cells, outcome, causes };
   });
   const columns = perStage((stage): CellStatus => {
@@ -328,15 +326,10 @@ export function grid(result: Graded, running: Stage | null = null): Grid {
       : "partial";
   });
   const statuses = Object.values(columns);
-  const outcome: Outcome = statuses.some((status) => status === "failed" || status === "unreached")
-    ? "incomplete"
-    : failures.length || statuses.includes("partial")
-      ? "partial"
-      : "complete";
   return {
     rows,
     columns,
-    outcome,
+    outcome: outcomeOf(statuses, failures.length > 0),
     measured: statuses.some((status) => status === "complete" || status === "partial"),
     causes: rows.flatMap((row) => row.causes),
   };

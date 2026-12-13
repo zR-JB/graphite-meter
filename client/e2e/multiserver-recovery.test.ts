@@ -1,17 +1,7 @@
-import {
-  baseConfig,
-  closeSettings,
-  frankfurt,
-  home,
-  open,
-  openSettings,
-  ready,
-  run,
-} from "./fleet";
+import { closeSettings, frankfurt, home, open, openSettings, ready, run } from "./fleet";
 import { expect, test } from "./webview";
 
 const config = {
-  ...baseConfig,
   transports: { throughputTarget: "protocol:http1", latencyTarget: "auto" },
 };
 
@@ -34,7 +24,7 @@ test("repeated multi-server runs keep a working fallback without probing the fai
   for (let n = 0; n < 2; n++) {
     const saved = await run(page);
     expect(saved.result.outcome).toBe("complete");
-    await expect(page.getByRole("button", { name: "Server results", exact: true })).toBeVisible();
+    await expect(page.button("Server results")).toBeVisible();
     await expect(page.locator(".server-results:popover-open")).toHaveCount(0);
     expect(
       saved.result.multiServer.servers.find((s) => s.server.id === frankfurt.id)?.latencyTarget
@@ -75,7 +65,7 @@ for (const all of [false, true])
         servers: [home, frankfurt],
         config: {
           ...config,
-          duration: { ...baseConfig.duration, latencyMs: all ? 20_000 : 1000 },
+          duration: { latencyMs: all ? 20_000 : 1000 },
         },
       });
       const settings = await openSettings(page);
@@ -102,7 +92,7 @@ for (const all of [false, true])
           .getByRole("group", { name: "Throughput path" })
           .locator('.validation .status-dot[data-tone="ok"]'),
       ).toHaveCount(1);
-      const compare = page.getByRole("button", { name: /^Server results, .*with issues/ });
+      const compare = page.button(/^Server results, .*with issues/);
       await expect(compare.locator(".status-dot")).toBeVisible();
       await expect(page.locator(".server-results:popover-open")).toHaveCount(0);
       const hintFits = await page

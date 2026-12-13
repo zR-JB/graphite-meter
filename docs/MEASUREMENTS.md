@@ -96,9 +96,9 @@ contributions share the client's connection and are not independent capacity tes
   interval ends at its first boundary without a window. A server that cannot prepare a stage leaves the same way, and
   the run fails only when none survives. A removed server stays out for the rest of the run, except that a sole
   server retries at the next stage, unless it stopped. Its own statuses show the stages it never began as not run. A
-  latency-only failure keeps throughput, except in the latency stage and for a stopped server, which leaves in any
-  stage. A server whose connection is lost or times out in the latency stage leaves the run while another remains; in
-  the browser, so does one whose path failed.
+  stopped server leaves in any stage. The browser keeps working throughput paths after a latency-only failure.
+  In the terminal client, a server whose latency connection is lost or times out during the idle latency stage
+  leaves the run if another server remains.
 - The headline is the mean of the latest interval whose window moved bytes and that has at least 800 ms of client
   time and, for upload, 800 ms in every receiver clock. Time in it when no bytes moved lowers the mean. After a late
   dropout the interval before it can hold the headline and the stage is Partial. With no such interval the stage

@@ -1,5 +1,5 @@
 //! The server chooser, and the sign-in prompt's keys and the browser it opens.
-use super::{App, Effect, Overlay, Target, frame::Entry, keys::Action, keys::Key};
+use super::{App, Effect, Overlay, Target, frame::Sheet, keys::Action, keys::Key};
 use crate::{
     controller::Command,
     format,
@@ -10,8 +10,8 @@ use std::{process::Stdio, time::Instant};
 
 /// The chooser's focused catalog entry and the test servers it would select; none takes the default ones.
 pub struct Chooser {
-    row: usize,
-    draft: Vec<ServerId>,
+    pub(super) row: usize,
+    pub(super) draft: Vec<ServerId>,
 }
 
 impl App {
@@ -72,10 +72,10 @@ impl App {
                 };
                 self.config
                     .select(std::mem::take(&mut chooser.draft), checked);
-                self.overlay = Overlay::SETTINGS;
+                self.overlay = Overlay::Settings;
                 self.recheck_soon();
             }
-            Action::Cancel => self.overlay = Overlay::SETTINGS,
+            Action::Cancel => self.overlay = Overlay::Settings,
             _ => {}
         }
     }
@@ -104,25 +104,11 @@ impl App {
         }
     }
 
-    pub(super) fn chooser_title(&self) -> String {
-        let Overlay::Chooser(chooser) = &self.overlay else {
-            return String::new();
-        };
-        format!("Test servers · {} selected", chooser.draft.len())
-    }
-
-    pub(super) fn chooser_entries(&self) -> (Vec<Entry>, usize) {
-        let Overlay::Chooser(chooser) = &self.overlay else {
-            return (Vec::new(), 0);
-        };
+    pub(super) fn chooser_entries(&self, chooser: &Chooser, sheet: &mut Sheet) {
         let palette = &self.palette;
         let lead = format!("Choose up to {MAX_SELECTED}. Their speeds add up.");
-        let mut entries = vec![Entry::Text(Line::styled(lead, palette.muted))];
-        let mut focus = 0;
+        sheet.text(&lead, palette.muted);
         for (index, entry) in self.view.catalog.iter().enumerate() {
-            if index == chooser.row {
-                focus = entries.len();
-            }
             let checked = self.checkbox(chooser.draft.contains(&entry.id));
             let label = checked
                 .and(" ", Style::default())
@@ -136,13 +122,8 @@ impl App {
                 Some(server) => Line::styled(self.readiness(server).label(), palette.muted),
                 None => Line::default(),
             };
-            entries.push(Entry::Item {
-                label,
-                value,
-                target: Some(Target::Entry(index)),
-            });
+            sheet.item(label, value, Some(Target::Entry(index)));
         }
-        (entries, focus)
     }
 }
 

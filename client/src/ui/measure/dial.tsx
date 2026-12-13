@@ -22,6 +22,7 @@ import { compactStage, PHASE, runWord, STAGE, statusLabel, TIP } from "../../vie
 import { flipSize } from "../flip";
 import { announceChanges } from "../kit/announce";
 import { Icon } from "../kit/icon";
+import { roveTo } from "../kit/rove";
 import { tip } from "../kit/tip";
 import { DIAL, PHASE_HINT } from "./copy";
 import {
@@ -47,8 +48,7 @@ import { beatFrame, Figure, inView, measure, painter, resized, svg } from "./pai
 
 /** A result leaves as its arcs drain back to zero, so the next run starts empty. */
 const RESULT_DRAIN_MS = 160;
-const TRANSFER: readonly string[] = ["download", "upload", "bidirectional"];
-const LABELED: readonly string[] = ["latency", "warmup", ...TRANSFER, "complete"];
+const LABELED: readonly string[] = [...STAGES, "warmup", "complete"];
 
 let dials = 0;
 
@@ -99,7 +99,7 @@ export function Dial(props: {
       const sample = run.live();
       if (sample && (sample.down === null || (sample.bridgedUp ?? sample.up) === null)) return null;
     }
-    if (TRANSFER.includes(now)) return live.rateStage() === now ? "rate" : null;
+    if (live.rateStage() === now) return "rate";
     return now === "complete" && live.completedRtt() !== null ? "ms" : null;
   });
   const reading = computed(() => (unusable() ? null : pointing()));
@@ -153,9 +153,10 @@ export function Dial(props: {
       leaving.terminal ? RESULT_DRAIN_MS : leaving.key === "plan" ? 160 : HANDOFF_OUT_MS,
   );
   // The stage's name and figure hand off apart: the name once per stage, the figure on its first value, so a lasting dash never blinks.
+  const liveStage = computed(() => (run.running() || stopped() ? run.stage() : null));
+  const showing = computed(() => liveStage() ?? (live.completedRtt() !== null ? "latency" : null));
   const stageName = handoff<Stage | null>(
-    () =>
-      run.running() || stopped() ? run.stage() : live.completedRtt() !== null ? "latency" : null,
+    showing,
     (stage) => stage,
     (leaving) => (leaving === null ? 0 : HANDOFF_OUT_MS),
   );
@@ -165,7 +166,7 @@ export function Dial(props: {
       return {
         reading: shown,
         unit: shown === "ms" ? "ms" : shown === "rate" ? unit() : "",
-        stage: run.running() || stopped() ? run.stage() : null,
+        stage: liveStage(),
       };
     },
     (view) => (view.reading === null ? MISSING : view.stage),
@@ -236,7 +237,7 @@ export function Dial(props: {
       if (live.preparation() === "waiting")
         return { status: PHASE.waiting, tone: "preparation", hint: DIAL.otherTab };
       if (refused) return { status: refused.status, tone: "error", hint: refused.detail };
-      if (ended) return { status: ended.status, tone: ended.tone, hint: ended.hint };
+      if (ended) return ended;
       if (live.ready()) return {};
       const quiet = quietDuration(run.live()?.quietMs, 0);
       if (quiet) return { hint: DIAL.noData(quiet), tip: TIP.noData };
@@ -264,9 +265,9 @@ export function Dial(props: {
 
   const face = (<div class="gauge-face" data-flip="dial" />) as HTMLElement;
   const footer = (<div class="gauge-footer handoff" />) as HTMLElement;
-  const sizes = measure({ face });
+  const size = measure(face);
   const layout = computed(() => {
-    const { width, height } = sizes.face();
+    const { width, height } = size();
     return dialLayout(width, height);
   });
   flipSize(face, () => {
@@ -290,11 +291,11 @@ export function Dial(props: {
 
   const needle = new Needle();
   // The live arc in sectors, each its own drawing, so a frame redraws only the sector the needle ends in.
-  const pieces = SECTORS.map(() => svg("path"));
-  const sectors = pieces.map((piece) => {
+  const sectors = Array.from({ length: 360 / SECTOR_DEG }, (_, i) => {
     const art = svg("svg");
-    art.append(piece);
-    return art;
+    const path = svg("path");
+    art.append(path);
+    return { art, path, from: i * SECTOR_DEG, end: NaN };
   });
   const head = (
     <div class="live-head">
@@ -303,15 +304,14 @@ export function Dial(props: {
   ) as HTMLElement;
   const needleLayer = (
     <div class="live" aria-hidden="true">
-      {sectors}
+      {sectors.map(({ art }) => art)}
       {head}
     </div>
   ) as HTMLElement;
   effect(() => needleLayer.classList.toggle("muted", muted()));
   // Between runs the needle keeps the hue it last showed; a finished run's latency takes its own.
   effect(() => {
-    const stage =
-      run.running() || stopped() ? run.stage() : live.completedRtt() !== null ? "latency" : null;
+    const stage = showing();
     if (stage) needleLayer.style.setProperty("--accent", `var(--phase-${stage})`);
   });
 
@@ -332,7 +332,6 @@ export function Dial(props: {
   let lit = false;
   let written = Number.NaN;
   let figured = false;
-  const ends = SECTORS.map(() => Number.NaN);
   function draw(now: number): boolean {
     const kind = pointing.peek();
     const target =
@@ -345,13 +344,14 @@ export function Dial(props: {
     if (!(Math.abs(degrees - drawn) < 0.01)) {
       drawn = degrees;
       const { center, radius } = layout.peek();
-      SECTORS.forEach((from, index) => {
+      for (const sector of sectors) {
+        const { from, path } = sector;
         const end = degrees <= from ? 0 : Math.min(degrees, from + SECTOR_DEG);
-        if (end === ends[index]) return;
-        ends[index] = end;
-        if (end) pieces[index]!.setAttribute("d", sectorPath(center, radius, from, end));
-        else pieces[index]!.removeAttribute("d");
-      });
+        if (end === sector.end) continue;
+        sector.end = end;
+        if (end) path.setAttribute("d", sectorPath(center, radius, from, end));
+        else path.removeAttribute("d");
+      }
       head.style.transform = pinAt((degrees * Math.PI) / 180, radius);
     }
     const on = needle.lit(visible.peek(), motion.peek());
@@ -402,11 +402,12 @@ export function Dial(props: {
     const { center, radius, arcWidth, pinLength } = layout();
     // Two pixels past the stroke for its antialiasing.
     const reach = arcWidth / 2 + 2;
-    SECTORS.forEach((from, index) => {
-      boxArt(sectors[index]!, sectorBox(center, radius, reach, from, from + SECTOR_DEG));
-      pieces[index]!.setAttribute("stroke-width", String(arcWidth));
-    });
-    ends.fill(Number.NaN);
+    for (const sector of sectors) {
+      const { art, path, from } = sector;
+      boxArt(art, sectorBox(center, radius, reach, from, from + SECTOR_DEG));
+      path.setAttribute("stroke-width", String(arcWidth));
+      sector.end = NaN;
+    }
     dial.style.setProperty("--center-x", `${center.x}px`);
     dial.style.setProperty("--center-y", `${center.y}px`);
     dial.style.setProperty("--pin-length", `${pinLength}px`);
@@ -502,9 +503,9 @@ export function Dial(props: {
   const art = (
     <svg class="dial-art" aria-hidden="true">
       <g fill="none">
-        <path class="track" />
-        <path class="ticks" />
-        <path class="major-ticks" />
+        <path class="track" d={() => layout().track} stroke-width={() => layout().arcWidth} />
+        <path class="ticks" d={() => layout().ticks} />
+        <path class="major-ticks" d={() => layout().majorTicks} />
       </g>
       <Show when={planning}>
         {() => (
@@ -523,15 +524,7 @@ export function Dial(props: {
       </Show>
     </svg>
   ) as SVGSVGElement;
-  effect(() => {
-    const { width, height, track, ticks, majorTicks, arcWidth } = layout();
-    sizeArt(art, width, height);
-    const [trackPath, tickPath, majorTickPath] = art.querySelectorAll("path");
-    trackPath!.setAttribute("d", track);
-    trackPath!.setAttribute("stroke-width", String(arcWidth));
-    tickPath!.setAttribute("d", ticks);
-    majorTickPath!.setAttribute("d", majorTicks);
-  });
+  effect(() => sizeArt(art, layout().width, layout().height));
 
   const mask = `dial-${++dials}`;
   const result = (
@@ -717,13 +710,12 @@ export function Dial(props: {
                   ref={tip(label)}
                   onclick={() => selected.set(stage)}
                   onkeydown={(event) => {
-                    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                    const stages = choices();
+                    const next = roveTo(event.key, stages.indexOf(stage), stages.length);
+                    if (next < 0) return;
                     event.preventDefault();
                     const buttons = event.currentTarget.parentElement!.children;
-                    const index = choices().indexOf(stage);
-                    const step = event.key === "ArrowRight" ? 1 : -1;
-                    const next = (index + step + buttons.length) % buttons.length;
-                    selected.set(choices()[next]!);
+                    selected.set(stages[next]!);
                     (buttons[next] as HTMLElement).focus();
                   }}
                 >
@@ -788,8 +780,6 @@ function sizeArt(art: SVGSVGElement, width: number, height: number): void {
 }
 
 const SECTOR_DEG = 30;
-/** Sectors round the whole circle, as a rescale can carry the needle past the ring's end. */
-const SECTORS = Array.from({ length: 360 / SECTOR_DEG }, (_, index) => index * SECTOR_DEG);
 
 const pinAt = (angle: number, radius: number) =>
   `rotate(${ARC_START + angle}rad) translateX(${radius}px)`;

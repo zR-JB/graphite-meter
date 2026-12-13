@@ -1,4 +1,5 @@
 // Chooses one among a few equal segments. The pressed one carries the thumb.
+import { computed } from "../../lib/signal";
 import { tip } from "./tip";
 
 interface Segment<T> {
@@ -17,12 +18,21 @@ export function Segments<T extends string | boolean>(props: {
   disabled?: () => boolean;
   choose(value: T): void;
 }): Node {
+  const selected = computed(() => {
+    const value = props.value();
+    return props.options.findIndex((option) => option.value === value);
+  });
   return (
-    <div class="segmented" role="group" aria-label={props.label}>
-      {props.options.map((option) => (
+    <div
+      class="segmented"
+      role="group"
+      aria-label={props.label}
+      style={() => `--n: ${props.options.length}; --i: ${selected()}`}
+    >
+      {props.options.map((option, i) => (
         <button
           type="button"
-          aria-pressed={() => String(props.value() === option.value)}
+          aria-pressed={() => String(selected() === i)}
           aria-label={option.name}
           aria-expanded={option.expanded && (() => String(option.expanded!()))}
           disabled={props.disabled}

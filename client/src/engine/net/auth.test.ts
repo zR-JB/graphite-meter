@@ -146,7 +146,9 @@ afterEach(() => net?.restore());
 
 test("a marked refusal is a sign-in that ends what it refused; an unmarked one is an answer", async () => {
   net = fakeNet((url) =>
-    url.pathname === "/marked" ? { status: 403, headers: MARKER } : { status: 403 },
+    url.pathname === "/marked"
+      ? { status: 403, headers: MARKER }
+      : { status: 403, afterMs: url.pathname === "/probe" ? 5 : 0 },
   );
   expect((await publicAuth(peer).fetch("https://peer.example/plain")).status).toBe(403);
   await expect(publicAuth(peer).fetch("https://peer.example/marked")).rejects.toBeInstanceOf(
@@ -160,7 +162,11 @@ test("a marked refusal is a sign-in that ends what it refused; an unmarked one i
   expect(ended).toEqual(["expired"]);
   // A refused grant is over: whatever follows is refused before any request.
   const auth = grantAuth(peer, held(60_000), net.now);
+  const checking = auth.ended();
   await expect(auth.fetch("https://peer.example/marked")).rejects.toBeInstanceOf(SignInRequired);
+  await net.advance(5);
+  expect(await checking).toBe(true);
+  expect(auth.left()).toBe(0);
   const sent = net.requests.length;
   expect(() => auth.request("https://peer.example/probe", "GET")).toThrow(SignInRequired);
   expect(await auth.ended()).toBe(true);

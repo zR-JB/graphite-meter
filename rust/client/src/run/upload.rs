@@ -4,8 +4,8 @@ use crate::{
     measure::aggregate::{Fed, Receiver},
     model::LaneHealth,
     net::{
-        Attempt, CONTROL_TIMEOUT, Class, Client, Fault, GroupPlan, Incoming, Lanes, Request, Retry,
-        Session, ThroughputPath, Work, retrying,
+        Attempt, CONTROL_TIMEOUT, Class, Client, Fault, Incoming, Lanes, Request, Retry, Session,
+        Topology, Work, retrying,
     },
 };
 use bytes::Bytes;
@@ -28,10 +28,10 @@ use std::{
 };
 use tokio::{
     sync::watch,
-    task::JoinHandle,
+    task::JoinSet,
     time::{Instant, sleep, timeout, timeout_at},
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 const CHECKPOINT_RETRY: Duration = Duration::from_millis(100);
 /// How long a departed server's receiver may take to answer its finalize.
@@ -41,20 +41,19 @@ const FINISH: Duration = Duration::from_secs(10);
 const STOPPED_FINISH: Duration = Duration::from_secs(1);
 
 pub struct UploadSession {
-    start: Start,
+    start: Arc<Start>,
+    _cancel: DropGuard,
     upload: Upload,
-    replacing: Option<JoinHandle<Option<Result<Upload, Fault>>>>,
+    replacing: JoinSet<Result<Upload, Fault>>,
     replaced: Arc<AtomicBool>,
 }
 
 /// What a receiver starts from, so that a replacement starts the same lanes.
-#[derive(Clone)]
 struct Start {
     client: Client,
-    control: Control,
-    plans: Vec<GroupPlan>,
+    origin: Origin,
+    topology: Topology,
     stagger: Duration,
-    webtransport: bool,
     token: CancellationToken,
 }
 
@@ -74,45 +73,30 @@ struct Progress {
     ended: Option<Fault>,
 }
 
-/// Where control requests go: the server's discovery origin, which its lease and the upload's owner answer at.
-#[derive(Clone)]
-struct Control {
-    client: Client,
-    via: Protocol,
-    origin: Origin,
-}
-
 impl UploadSession {
     /// Mints a receiver with `server`'s lease, starting its feed and lanes `stagger` apart; `replaced` is the server's
     /// this run.
     pub async fn open(
         client: &Client,
         server: &Origin,
-        path: &ThroughputPath,
-        plans: Vec<GroupPlan>,
+        topology: Topology,
         stagger: Duration,
         replaced: Arc<AtomicBool>,
         token: CancellationToken,
     ) -> Result<Self, Fault> {
-        let control = Control {
+        let start = Arc::new(Start {
             client: client.clone(),
-            via: Protocol::Negotiated,
             origin: server.clone(),
-        };
-        let webtransport = path.transport == ThroughputTransport::WebTransport;
-        let start = Start {
-            client: client.clone(),
-            control,
-            plans,
+            topology,
             stagger,
-            webtransport,
             token,
-        };
-        let upload = start.clone().upload(0).await?;
+        });
+        let upload = start.upload(0).await?;
         Ok(Self {
+            _cancel: start.token.clone().drop_guard(),
             start,
             upload,
-            replacing: None,
+            replacing: JoinSet::new(),
             replaced,
         })
     }
@@ -137,14 +121,15 @@ impl UploadSession {
     pub async fn checkpoint(&self, budget: Duration) -> Result<Receiver, Fault> {
         let (deadline, id, control) = (
             Instant::now() + budget,
-            Some(self.upload.id.as_str()),
-            &self.start.control,
+            self.upload.id.as_str(),
+            &self.start,
         );
         loop {
             let request = control.request(Method::POST, Route::UploadCheckpoint, id);
-            let asked = control
-                .client
-                .json(control.via, request, json::decode::<Counters>);
+            let asked =
+                control
+                    .client
+                    .json(Protocol::Negotiated, request, json::decode::<Counters>);
             let fault = match timeout_at(deadline, asked).await {
                 Ok(Ok(counters)) => {
                     return Ok(Receiver {
@@ -166,16 +151,12 @@ impl UploadSession {
 
     /// The lanes' and feed's health; a receiver that no longer knows its ID is replaced once per server and run.
     pub fn health(&mut self) -> LaneHealth {
-        if let Some(replacing) = self.replacing.take_if(|replacing| replacing.is_finished()) {
-            match futures_util::FutureExt::now_or_never(tokio::task::unconstrained(replacing)) {
-                Some(Ok(Some(Ok(upload)))) => self.upload = upload,
-                Some(Ok(Some(Err(fault)))) => return LaneHealth::Failed(fault.failure()),
-                Some(Err(error)) => return LaneHealth::Failed(Fault::from(error).failure()),
-                _ => return LaneHealth::Failed(Fault::Lost.failure()),
-            }
-        }
-        if self.replacing.is_some() {
-            return LaneHealth::Ok;
+        match self.replacing.try_join_next() {
+            Some(Ok(Ok(upload))) => self.upload = upload,
+            Some(Ok(Err(fault))) => return LaneHealth::Failed(fault.failure()),
+            Some(Err(error)) => return LaneHealth::Failed(Fault::from(error).failure()),
+            None if !self.replacing.is_empty() => return LaneHealth::Ok,
+            None => {}
         }
         let lanes = self.upload.lanes.health();
         let progress = self.upload.progress.borrow();
@@ -196,12 +177,11 @@ impl UploadSession {
             id,
             lanes,
             mut progress,
-            token,
             ..
         } = self.upload;
         drop(lanes);
         let finished = async {
-            self.start.control.finalize(&id).await;
+            self.start.finalize(&id).await;
             let ended = |progress: &Progress| progress.complete || progress.ended.is_some();
             let _ = progress.wait_for(ended).await;
         };
@@ -213,43 +193,43 @@ impl UploadSession {
             _ = timeout(FINISH, finished) => {}
             () = stopped => {}
         }
-        token.cancel();
-        self.start.token.cancel();
     }
 
     /// Ends the lanes and feed, and asks the receiver to finalize without waiting long for it.
     pub fn depart(self) {
-        let (control, id) = (self.start.control.clone(), self.upload.id.clone());
-        self.start.token.cancel();
+        let (control, id) = (self.start, self.upload.id);
         tokio::spawn(async move { timeout(DEPART, control.finalize(&id)).await });
     }
 
     fn replace(&mut self) {
         self.upload.token.cancel();
         let (start, number) = (self.start.clone(), self.upload.number + 1);
-        let token = start.token.clone();
-        self.replacing = Some(tokio::spawn(
-            token.run_until_cancelled_owned(start.upload(number)),
-        ));
+        self.replacing.spawn(async move {
+            start
+                .token
+                .run_until_cancelled(start.upload(number))
+                .await
+                .unwrap_or(Err(Fault::Lost))
+        });
     }
 }
 
 impl Start {
-    async fn upload(self, number: u32) -> Result<Upload, Fault> {
-        let control = &self.control;
-        let id = retrying(|| control.client.upload_id(&control.origin)).await?;
+    async fn upload(self: &Arc<Self>, number: u32) -> Result<Upload, Fault> {
+        let id = retrying(|| self.client.upload_id(&self.origin)).await?;
         let token = self.token.child_token();
         let work = Work::Upload(id.clone());
         let lanes = Lanes::start(
             &self.client,
-            self.plans,
+            self.topology.clone(),
             work,
             self.stagger,
-            token.child_token(),
+            token.clone(),
         );
         let (feed, progress) = watch::channel(Progress::default());
-        let session = self.webtransport.then(|| lanes.session());
-        let follow = follow(self.control.clone(), id.clone(), session, feed);
+        let webtransport = self.topology.path.transport == ThroughputTransport::WebTransport;
+        let session = webtransport.then(|| lanes.session());
+        let follow = follow(self.clone(), id.clone(), session, feed);
         tokio::spawn(token.clone().run_until_cancelled_owned(follow));
         Ok(Upload {
             id,
@@ -259,20 +239,17 @@ impl Start {
             token,
         })
     }
-}
 
-impl Control {
-    fn request(&self, method: Method, route: Route, id: Option<&str>) -> Request {
-        let query = id.map(|id| ("id", id.to_owned())).into_iter().collect();
+    fn request(&self, method: Method, route: Route, id: &str) -> Request {
         Request {
-            query,
+            query: vec![("id", id.to_owned())],
             ..Request::new(method, &self.origin, route)
         }
     }
 
     async fn finalize(&self, id: &str) {
-        let request = self.request(Method::DELETE, Route::UploadProgress, Some(id));
-        if let Ok(mut answer) = self.client.control(self.via, request).await {
+        let request = self.request(Method::DELETE, Route::UploadProgress, id);
+        if let Ok(mut answer) = self.client.control(Protocol::Negotiated, request).await {
             while let Ok(Some(_)) = answer.chunk().await {}
         }
     }
@@ -280,7 +257,7 @@ impl Control {
 
 /// Follows `id`'s feed into `progress` until `complete`: WebTransport's first server stream, else HTTP, with retry.
 async fn follow(
-    control: Control,
+    control: Arc<Start>,
     id: String,
     session: Option<watch::Receiver<Option<Arc<Session>>>>,
     progress: watch::Sender<Progress>,
@@ -310,8 +287,8 @@ async fn follow(
     let mut retry = Retry::default();
     loop {
         let (started, mut moved) = (std::time::Instant::now(), false);
-        let request = control.request(Method::GET, Route::UploadProgress, Some(&id));
-        let feed = control.client.control(control.via, request).await;
+        let request = control.request(Method::GET, Route::UploadProgress, &id);
+        let feed = control.client.control(Protocol::Negotiated, request).await;
         let fault = match feed {
             Ok(feed) => match read(&control, Source::Http(feed), &progress, &mut moved).await {
                 Ok(()) => return,
@@ -345,7 +322,7 @@ impl Source {
 
 /// Records from `source` into `progress` until `complete`, bounded lines within the control timeout; `moved`.
 async fn read(
-    control: &Control,
+    control: &Start,
     mut source: Source,
     progress: &watch::Sender<Progress>,
     moved: &mut bool,
@@ -382,7 +359,7 @@ async fn read(
 
 /// Applies a record; true once `complete` arrived. A regressing observation is stale and ignored.
 fn apply(
-    control: &Control,
+    control: &Start,
     record: Record,
     progress: &watch::Sender<Progress>,
 ) -> Result<bool, Fault> {

@@ -28,9 +28,6 @@ export class Lane {
   v = new Float64Array(0);
   line = new Float64Array(0);
   n = 0;
-  #sums = new Float64Array(0);
-  #counts = new Float64Array(0);
-  #lines = new Float64Array(0);
 
   /** Rebins one stage's samples of one direction; samples before `start` stay out, those past the span pile into the last column. */
   fill(
@@ -41,17 +38,16 @@ export class Lane {
     span: number,
     columns: number,
   ): void {
-    if (this.#sums.length !== columns) {
-      this.#sums = new Float64Array(columns);
-      this.#counts = new Float64Array(columns);
+    if (this.t.length !== columns) {
       this.t = new Float64Array(columns);
       this.v = new Float64Array(columns);
       this.line = new Float64Array(columns);
-      this.#lines = new Float64Array(columns);
     } else {
-      this.#sums.fill(0);
-      this.#counts.fill(0);
+      this.v.fill(0);
+      this.t.fill(0);
     }
+    const counts = this.t;
+    const sums = this.v;
     const length = span || 1;
     const columnAt = (t: number) =>
       Math.min(columns - 1, Math.floor(((t - start) / length) * columns));
@@ -69,21 +65,24 @@ export class Lane {
                 (Math.min(sample.t1, column === last ? sample.t1 : edge(column + 1)) -
                   Math.max(sample.t0, edge(column)))) /
               (sample.t1 - sample.t0);
+        if (ticks <= 0) continue;
         // A recovery inside a bin keeps only its new line, never an average with what failed before it.
-        if (this.#lines[column] !== sample.continuityId) {
-          this.#sums[column] = this.#counts[column] = 0;
-          this.#lines[column] = sample.continuityId;
+        if (this.line[column] !== sample.continuityId) {
+          sums[column] = counts[column] = 0;
+          this.line[column] = sample.continuityId;
         }
-        this.#sums[column]! += sample.bytesPerSec * ticks;
-        this.#counts[column]! += ticks;
+        sums[column]! += sample.bytesPerSec * ticks;
+        counts[column]! += ticks;
       }
     }
+    // Compact in place, always writing at or behind the column we read.
     this.n = 0;
     for (let column = 0; column < columns; column++) {
-      if (!this.#counts[column]) continue;
+      const count = counts[column];
+      if (!count) continue;
       this.t[this.n] = start + ((column + 0.5) / columns) * length;
-      this.line[this.n] = this.#lines[column]!;
-      this.v[this.n++] = this.#sums[column]! / this.#counts[column]!;
+      this.line[this.n] = this.line[column]!;
+      this.v[this.n++] = sums[column]! / count;
     }
   }
 }
@@ -96,34 +95,22 @@ export function monotoneTangents(
   out: Float64Array,
   lines?: ArrayLike<number>,
 ): void {
-  if (n < 2) return;
-  const slope = (i: number) => {
-    if (lines && lines[i] !== lines[i + 1]) return 0;
-    const h = x[i + 1]! - x[i]!;
-    return h > 0 ? (y[i + 1]! - y[i]!) / h : 0;
-  };
-  out[0] = slope(0);
-  out[n - 1] = slope(n - 2);
-  for (let i = 1; i < n - 1; i++) {
-    if (lines && lines[i] !== lines[i - 1]) {
-      out[i] = slope(i);
-      continue;
+  let before = 0;
+  let h0 = 0;
+  for (let i = 0; i < n; i++) {
+    const next = i + 1 < n && (!lines || lines[i] === lines[i + 1]);
+    const h1 = next ? x[i + 1]! - x[i]! : 0;
+    const after = h1 > 0 ? (y[i + 1]! - y[i]!) / h1 : 0;
+    if (!h0) out[i] = after;
+    else if (!h1) out[i] = before;
+    else if (before * after <= 0) out[i] = 0;
+    else {
+      const w1 = 2 * h1 + h0;
+      const w2 = h1 + 2 * h0;
+      out[i] = (w1 + w2) / (w1 / before + w2 / after);
     }
-    if (lines && lines[i] !== lines[i + 1]) {
-      out[i] = slope(i - 1);
-      continue;
-    }
-    const before = slope(i - 1);
-    const after = slope(i);
-    if (before * after <= 0) {
-      out[i] = 0;
-      continue;
-    }
-    const h0 = x[i]! - x[i - 1]!;
-    const h1 = x[i + 1]! - x[i]!;
-    const w1 = 2 * h1 + h0;
-    const w2 = h1 + 2 * h0;
-    out[i] = (w1 + w2) / (w1 / before + w2 / after);
+    before = after;
+    h0 = h1;
   }
 }
 
@@ -145,9 +132,10 @@ export function replyBars(
   width: number,
 ): ReplyBar[] {
   const origin = buckets.find((bucket) => bucket.phase === phase)?.startT ?? start;
-  const replies = buckets.filter((bucket) => bucket.phase === phase && bucket.medianRttMs !== null);
   let bucketMs = 0;
-  for (const bucket of replies) bucketMs = Math.max(bucketMs, bucket.endT - bucket.startT);
+  for (const bucket of buckets)
+    if (bucket.phase === phase && bucket.medianRttMs !== null)
+      bucketMs = Math.max(bucketMs, bucket.endT - bucket.startT);
   const pitchMs = (REPLY_PX / Math.max(1, width)) * (span || 1);
   const groupMs = bucketMs
     ? bucketMs * 2 ** Math.max(0, Math.ceil(Math.log2(pitchMs / bucketMs)))
@@ -155,9 +143,10 @@ export function replyBars(
   const bars: ReplyBar[] = [];
   let group = Number.NaN;
   let continuity = Number.NaN;
-  for (const bucket of replies) {
+  for (const bucket of buckets) {
+    if (bucket.phase !== phase || bucket.medianRttMs === null) continue;
     if (bucket.endT < start || bucket.startT > start + span) continue;
-    const median = bucket.medianRttMs!;
+    const median = bucket.medianRttMs;
     const lo = bucket.minRttMs ?? median;
     const hi = bucket.maxRttMs ?? median;
     const at = Math.floor(((bucket.startT + bucket.endT) / 2 - origin) / groupMs);
@@ -174,12 +163,4 @@ export function replyBars(
   }
   for (const bar of bars) bar.t = (bar.t0 + bar.t1) / 2;
   return bars;
-}
-
-/** The point nearest `t` among points in time order; the earlier wins a tie. */
-export function nearestIndex(count: number, time: (i: number) => number, t: number): number {
-  let best = -1;
-  for (let i = 0; i < count; i++)
-    if (best < 0 || Math.abs(time(i) - t) < Math.abs(time(best) - t)) best = i;
-  return best;
 }

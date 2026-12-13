@@ -12,15 +12,16 @@ mod signin;
 mod upload;
 
 use bytes::Bytes;
+use graphite_meter_proto::lease::Lease;
 use graphite_meter_server::{
     app::{App, Connection, Endpoint, Outcome},
     config::{self, Config, Loaded},
     exchange::Exchange,
     transport::body::Body,
 };
-use http::{Request, Response, request::Builder};
-use http_body_util::BodyExt;
-use serde_json::Value;
+use http::{Request, Response, StatusCode, request::Builder};
+use http_body_util::{BodyExt, Full};
+use serde_json::{Value, json};
 use std::{convert::Infallible, ffi::OsString};
 use tokio_util::sync::CancellationToken;
 
@@ -40,7 +41,7 @@ fn config(env: &[(&str, &str)]) -> Config {
     };
     match config::load(lookup, Vec::<OsString>::new(), &mut Vec::new()) {
         Ok(Loaded::Config(config)) => *config,
-        other => panic!("{env:?}: {other:?}"),
+        other => panic!("{other:?}"),
     }
 }
 
@@ -56,12 +57,14 @@ fn request(method: &str, uri: &str) -> Builder {
         .header("host", "speed.example")
 }
 
-fn empty(builder: Builder) -> Request<http_body_util::Full<Bytes>> {
+fn empty(builder: Builder) -> Request<Full<Bytes>> {
     builder.body(Default::default()).unwrap()
 }
 
-fn connection(endpoint: Endpoint, peer: &str) -> Connection {
-    Connection::new(endpoint, peer.parse().unwrap())
+fn document(builder: Builder, value: Value) -> Request<Full<Bytes>> {
+    builder
+        .body(Full::new(Bytes::from(value.to_string())))
+        .unwrap()
 }
 
 async fn outcome<B: http_body::Body>(
@@ -70,8 +73,8 @@ async fn outcome<B: http_body::Body>(
     peer: &str,
     request: Request<B>,
 ) -> Outcome {
-    app.handle(request, &connection(endpoint, peer), Exchange::start())
-        .await
+    let connection = Connection::new(endpoint, peer.parse().unwrap());
+    app.handle(request, &connection, Exchange::start()).await
 }
 
 async fn send_from<B: http_body::Body>(
@@ -112,20 +115,27 @@ async fn json(response: Response<Body>) -> Value {
     serde_json::from_str(&text(response).await).unwrap()
 }
 
-/// Answers `POST /lease` with `body` from `peer` on the discovery origin.
-async fn take_lease(app: &App, peer: &str, builder: Builder, body: Value) -> Response<Body> {
-    let request = builder.body(http_body_util::Full::new(Bytes::from(body.to_string())));
-    send_from(app, Endpoint::H1, peer, request.unwrap()).await
+async fn granted(response: Response<Body>) -> Lease {
+    assert_eq!(response.status(), StatusCode::OK);
+    Lease::decode(text(response).await.as_bytes()).unwrap()
 }
 
-/// A new upload ID, from a lease that ends at once.
+async fn take_lease(app: &App, body: Value) -> Lease {
+    let request = document(request("POST", "/lease"), body);
+    granted(send(app, Endpoint::H1, request).await).await
+}
+
+async fn end_lease(app: &App, token: &str) {
+    let request = request("DELETE", "/lease").header("graphite-meter-lease", token);
+    let response = send(app, Endpoint::H1, empty(request)).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+}
+
 async fn mint(app: &App) -> String {
-    let body = serde_json::json!({"measurements": 1, "sessions": 0, "uploads": 1});
-    let lease = json(take_lease(app, "192.0.2.1", request("POST", "/lease"), body).await).await;
-    let token = lease["token"].as_str().unwrap();
-    let ended = request("DELETE", "/lease").header("graphite-meter-lease", token);
-    send(app, Endpoint::H1, empty(ended)).await;
-    lease["uploads"][0].as_str().unwrap().into()
+    let body = json!({"measurements": 1, "sessions": 0, "uploads": 1});
+    let mut lease = take_lease(app, body).await;
+    end_lease(app, &lease.token).await;
+    lease.uploads.pop().unwrap()
 }
 
 async fn active(app: &App) -> u64 {

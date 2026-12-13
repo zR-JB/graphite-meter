@@ -39,11 +39,11 @@ export function ConnectionPickers(props: { app: App; locked: Read<boolean>; edit
     );
     // The chosen path shows alone, so the picker keeps its height however many paths the checks find. Opened, the
     // others follow in their order, unavailable ones with their reason; the one chosen at opening stays first.
-    const opened = signal(false);
-    let first = selected.peek();
-    const lead = computed(() => (opened() ? first : selected()));
-    const chosen = computed(() => options().filter((option) => option.value === lead()));
-    const others = computed(() => options().filter((option) => option.value !== lead()));
+    const first = signal<string | null>(null);
+    const opened = () => first() !== null;
+    const lead = computed(() => first() ?? selected());
+    const chosen = () => options().filter((option) => option.value === lead());
+    const others = () => options().filter((option) => option.value !== lead());
     let group: HTMLDivElement;
 
     const choose = (value: string) =>
@@ -52,29 +52,32 @@ export function ConnectionPickers(props: { app: App; locked: Read<boolean>; edit
           transports: { ...config.peek().transports, [TRANSPORT_KEY[role]]: value },
         }),
       );
-    const row = (option: Read<Choice>) => (
-      <label>
-        <input
-          class="check"
-          type="radio"
-          name={`${role}-target`}
-          value={option.peek().value}
-          checked={() => selected() === option().value}
-          disabled={() => option().unavailable !== null}
-          onchange={(event) => {
-            if (choose(event.currentTarget.value)) return;
-            for (const radio of group.querySelectorAll<HTMLInputElement>('input[type="radio"]'))
-              radio.checked = radio.value === selected.peek();
-          }}
-        />
-        <span class="choice-label">
-          {() => option().label}
-          <Show when={() => option().unavailable ?? PATH_NOTE[role][option().group]}>
-            {(note) => <small>{note}</small>}
-          </Show>
-        </span>
-      </label>
-    );
+    const row = (option: Read<Choice>) => {
+      const { value } = option.peek();
+      return (
+        <label>
+          <input
+            class="check"
+            type="radio"
+            name={`${role}-target`}
+            value={value}
+            checked={() => selected() === value}
+            disabled={() => option().unavailable !== null}
+            onchange={() => {
+              if (choose(value)) return;
+              for (const radio of group.querySelectorAll<HTMLInputElement>('input[type="radio"]'))
+                radio.checked = radio.value === selected.peek();
+            }}
+          />
+          <span class="choice-label">
+            {() => option().label}
+            <Show when={() => option().unavailable ?? PATH_NOTE[role][option().group]}>
+              {(note) => <small>{note}</small>}
+            </Show>
+          </span>
+        </label>
+      );
+    };
 
     const line = computed(() => {
       const shown = roleLine(role, considered(), servers.selected().length > 1, app.page);
@@ -88,12 +91,12 @@ export function ConnectionPickers(props: { app: App; locked: Read<boolean>; edit
         !locked() &&
         (line()?.state === "failed" ||
           options().some((option) => option.value === selected() && option.unavailable !== null) ||
-          servers.selected().some((id) => servers.views().get(id)?.readiness === "failed")),
+          considered().some((view) => view.readiness === "failed")),
     );
-    const offerRetry = computed(() => {
+    const offerRetry = () => {
       const state = line()?.state;
       return !locked() && (state === "failed" || state === "unchecked");
-    });
+    };
 
     return (
       <div
@@ -103,7 +106,7 @@ export function ConnectionPickers(props: { app: App; locked: Read<boolean>; edit
         ref={(element) => (group = element)}
       >
         <div class="list-label">
-          <span id={labelId} ref={tip(() => PATH_TIP[role])}>
+          <span id={labelId} ref={tip(PATH_TIP[role])}>
             {PATH[role]}
           </span>
           <button
@@ -111,11 +114,8 @@ export function ConnectionPickers(props: { app: App; locked: Read<boolean>; edit
             type="button"
             aria-controls={choicesId}
             aria-expanded={() => String(opened())}
-            disabled={() => !opened() && !others().length}
-            onclick={() => {
-              first = selected.peek();
-              opened.set(!opened.peek());
-            }}
+            disabled={() => !opened() && options().length < 2}
+            onclick={() => first.set(opened() ? null : selected.peek())}
           >
             Other paths
             <Icon name="chevron" />

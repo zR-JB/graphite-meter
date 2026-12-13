@@ -1,14 +1,18 @@
 // Tooltips by delegation, one at a time: `ref={tip(() => text)}`; a resting hand opens one, a sweep never does.
 import { nextFrame, pageMs } from "../../lib/frame";
-import { computed, effect, onCleanup, scope, signal, type Read } from "../../lib/signal";
+import { effect, onCleanup } from "../../lib/signal";
 
 type Kind = "tip" | "term" | "clip";
+type Text = string | (() => string);
 interface Entry {
-  text: Read<string>;
+  node: HTMLElement;
+  text?: string;
+  explains: boolean;
   kind: Kind;
 }
 
-const ACTIONABLE = "button, a, label, summary, [role='switch'], [role='tab']";
+const ACTIONABLE =
+  "button, a, label, input, select, textarea, summary, [role='switch'], [role='tab']";
 const REST_PX = 8;
 const REST_MS = 650;
 const TERM_REST_MS = 450;
@@ -25,42 +29,59 @@ let ids = 0;
 
 /** A plain tip for a control or label; the getter may change while it shows. */
 export const tip =
-  (text: () => string, kind: Kind = "tip") =>
-  (node: HTMLElement) =>
-    register(node, text, kind);
+  (text: Text, kind: Kind = "tip") =>
+  (node: HTMLElement) => {
+    const update = register(node, kind);
+    if (typeof text === "string") update(text);
+    else effect(() => update(text()));
+  };
 
 /** Jargon: a quiet mark, a shorter rest, and a click or tap opens it outright. */
-export const term = (text: () => string) => tip(text, "term");
+export const term = (text: Text) => tip(text, "term");
 
 export const keyHint = (key: string, acts = true) => (acts ? ` (${key})` : "");
 
-function register(node: HTMLElement, text: () => string, kind: Kind): void {
-  const entry = { text: computed(text), kind };
+function attach(entry: Entry) {
+  const { node } = entry;
   entries.set(node, entry);
-  const shown = computed(() => entry.text() !== "");
+  onCleanup(() => {
+    entries.delete(node);
+    if (rest?.node === node) cancelRest();
+    if (press?.node === node) endPress();
+    if (clicked === node) clicked = null;
+    if (open?.node === node) hide();
+  });
+}
+
+function register(node: HTMLElement, kind: Kind) {
   const actionable = node.matches(ACTIONABLE);
-  // Whether this gave the node its tab stop, so an emptied tip takes back only its own.
+  const entry = { node, kind, text: "", explains: kind !== "clip" && !actionable };
+  attach(entry);
+  // Only remove a tab stop the tip itself gave this word.
   let gave = false;
-  effect(() => {
-    // A word or figure says it explains (the help cursor, jargon's mark); a control explains on its own.
-    if (!actionable && shown()) node.dataset.tip = kind === "term" ? "term" : "";
-    else if (!actionable) delete node.dataset.tip;
-    if (!shown() && open?.node === node) hide();
-    if (actionable) return;
-    // The keyboard reaches a stand-alone word that explains once it is placed: one stop per group of facts.
+  return (text: string) => {
+    if (entry.text === text) return;
+    const wasShown = !!entry.text;
+    entry.text = text;
+    if (open?.node === node) {
+      if (!text) hide();
+      else {
+        write(open.bubble, text);
+        if (open.bubble.matches(":popover-open")) place(open);
+      }
+    }
+    if (actionable || wasShown === !!text) return;
+    if (text) node.dataset.tip = kind === "term" ? "term" : "";
+    else delete node.dataset.tip;
     queueMicrotask(() => {
-      if (shown.peek() === gave) return;
+      if (!!entry.text === gave) return;
       if (gave) node.removeAttribute("tabindex");
       else if (!node.closest(ACTIONABLE) && !node.hasAttribute("tabindex"))
         node.tabIndex = node.closest("[data-tip-group]") ? -1 : 0;
       else return;
       gave = !gave;
     });
-  });
-  onCleanup(() => {
-    entries.delete(node);
-    if (open?.node === node) hide();
-  });
+  };
 }
 
 interface Open {
@@ -70,9 +91,10 @@ interface Open {
   /** Keyboard focus opened it: it stays beside its word while the page scrolls. */
   keyboard: boolean;
   describedBy: string | null;
-  stop: () => void;
+  remove(): void;
 }
 
+const fading = new WeakMap<HTMLElement, Open>();
 let open: Open | null = null;
 let coolUntil = 0;
 let rest: { node: HTMLElement; x: number; y: number; timer: number } | null = null;
@@ -95,23 +117,19 @@ export const warmTips = () => {
 };
 
 /** The explained element at or above `target`; cut text yields to an element around it that explains itself. */
-function find(target: EventTarget | null): [HTMLElement, Entry] | null {
-  let cut: [HTMLElement, Entry] | null = null;
+function find(target: EventTarget | null): Entry | null {
+  let cut: Entry | null = null;
   for (let node = target instanceof Element ? target : null; node; node = node.parentElement) {
     const entry = entries.get(node);
-    if (!entry?.text.peek()) continue;
-    if (entry.kind !== "clip") return [node as HTMLElement, entry];
-    cut ??= [node as HTMLElement, entry];
+    if (!entry || entry.text === "") continue;
+    if (entry.kind !== "clip") return entry;
+    cut ??= entry;
   }
   return cut;
 }
 
 /** Jargon and stand-alone facts answer a click or tap; a control does its job and explains on a rest. */
-const traits = (node: HTMLElement, entry: Entry) => {
-  const actionable = node.matches(ACTIONABLE);
-  const inert = !actionable && !node.closest(ACTIONABLE);
-  return { asks: inert || entry.kind === "term", explains: entry.kind !== "clip" && !actionable };
-};
+const asks = ({ node, kind }: Entry) => kind === "term" || !node.closest(ACTIONABLE);
 
 /** A multi-line tip is an explainer: its first line titles the rest; a tab splits a line into an aligned pair. */
 function write(bubble: HTMLElement, text: string): void {
@@ -153,13 +171,14 @@ function place({ node, bubble }: Open): void {
     bubble.style.top = `${above ? at.top - height - GAP_PX : at.bottom + GAP_PX}px`;
     bubble.style.left = `${Math.max(GAP_PX, Math.min(at.left + at.width / 2 - width / 2, innerWidth - width - GAP_PX))}px`;
   }
-  bubble.dataset.side = bubble.getBoundingClientRect().top >= at.top ? "below" : "above";
 }
 
-function show(node: HTMLElement, entry: Entry, pinned = false, keyboard = false): void {
+function show(entry: Entry, pinned = false, keyboard = false): void {
+  const { node } = entry;
+  const text = entry.text ?? clippedText(node);
   cancelRest();
   clearTimeout(closing);
-  if (open?.node === node || !node.isConnected) return;
+  if (!text || open?.node === node || !node.isConnected) return;
   const instant = warm();
   hide();
   const id = `gm-tt-${++ids}`;
@@ -169,40 +188,44 @@ function show(node: HTMLElement, entry: Entry, pinned = false, keyboard = false)
   bubble.popover = "manual";
   bubble.setAttribute("role", "tooltip");
   bubble.style.setProperty("position-anchor", `--${id}`);
-  // One tip anchor at a time, on the element whose tip shows; a tip still fading from it gives way at once.
-  const names = anchorNames(node);
-  for (const name of names.filter((each) => TIP_ANCHOR.test(each)))
-    document.getElementById(name.slice(2))?.remove();
-  setAnchors(node, [...names.filter((each) => !TIP_ANCHOR.test(each)), `--${id}`]);
+  // Preserve the trigger's own popover anchor through the tip's fade.
+  fading.get(node)?.remove();
+  const previous = node.style.getPropertyValue("anchor-name");
+  const names = getComputedStyle(node).getPropertyValue("anchor-name");
+  node.style.setProperty(
+    "anchor-name",
+    names && names !== "none" ? `${names}, --${id}` : `--${id}`,
+  );
   if (instant) bubble.dataset.show = "true";
   const describedBy = node.getAttribute("aria-describedby");
   // A tip that only repeats the name would be read twice.
-  if (entry.text.peek() !== node.ariaLabel)
+  if (text !== node.ariaLabel)
     node.setAttribute("aria-describedby", describedBy ? `${describedBy} ${id}` : id);
   // A pinned tip takes the tap or click that closes it, so it never lands on what lies beneath.
   if (pinned) {
     bubble.style.pointerEvents = "auto";
     bubble.addEventListener("click", hide);
   }
-  const current: Open = { node, bubble, pinned, keyboard, describedBy, stop: () => {} };
+  const remove = () => {
+    if (fading.get(node) !== current) return;
+    fading.delete(node);
+    bubble.remove();
+    node.style.setProperty("anchor-name", previous);
+  };
+  const current: Open = { node, bubble, pinned, keyboard, describedBy, remove };
   open = current;
+  write(bubble, text);
   document.body.append(bubble);
-  [, current.stop] = scope(() =>
-    effect(() => {
-      const text = entry.text();
-      if (!text) return queueMicrotask(hide);
-      write(bubble, text);
-      if (open === current && bubble.isConnected) place(current);
-    }),
-  );
   // A tip asked for inside another popover's show steps would throw there, so it shows in the next task.
   setTimeout(() => {
     if (open !== current || !bubble.isConnected) return;
     bubble.showPopover();
     place(current);
-    if (!instant) nextFrame(() => bubble.setAttribute("data-show", "true"));
+    if (!instant)
+      nextFrame(() => {
+        if (open === current) bubble.dataset.show = "true";
+      });
   });
-  listen(true);
 }
 
 function hide(): void {
@@ -216,7 +239,6 @@ function dismiss(): void {
   if (!current) return;
   open = null;
   warmTips();
-  current.stop();
   const { node, bubble, describedBy } = current;
   if (describedBy === null) node.removeAttribute("aria-describedby");
   else node.setAttribute("aria-describedby", describedBy);
@@ -224,29 +246,10 @@ function dismiss(): void {
   bubble.setAttribute("aria-hidden", "true");
   bubble.style.pointerEvents = "none";
   bubble.dataset.show = "false";
-  // The bubble keeps its anchor while it fades, so it fades where it stood.
+  fading.set(node, current);
   void Promise.allSettled(bubble.getAnimations().map((animation) => animation.finished)).then(
-    () => {
-      bubble.remove();
-      setAnchors(
-        node,
-        anchorNames(node).filter((name) => name !== `--${bubble.id}`),
-      );
-    },
+    current.remove,
   );
-  listen(false);
-}
-
-const TIP_ANCHOR = /^--gm-tt-\d+$/;
-const anchorNames = (node: HTMLElement) =>
-  node.style
-    .getPropertyValue("anchor-name")
-    .split(",")
-    .map((name) => name.trim())
-    .filter(Boolean);
-function setAnchors(node: HTMLElement, names: readonly string[]): void {
-  if (names.length) node.style.setProperty("anchor-name", names.join(", "));
-  else node.style.removeProperty("anchor-name");
 }
 
 function cancelRest(): void {
@@ -264,17 +267,17 @@ const hovers = (event: PointerEvent) => event.pointerType !== "touch";
 
 /** Hover intent: only a hand that stays near one point opens the tip; a sweep keeps moving it, a drag never counts. */
 function settle(event: PointerEvent): void {
-  const found = find(event.target);
-  if (!found || !hovers(event) || event.buttons) return;
-  const [node, entry] = found;
-  if (open?.node === node || clicked === node || (traits(node, entry).explains && explainOnClick()))
-    return;
+  if (!hovers(event) || event.buttons) return;
+  const entry = find(event.target);
+  if (!entry || (entry.explains && explainOnClick())) return;
+  const { node } = entry;
+  if (open?.node === node || clicked === node) return;
   const { clientX: x, clientY: y } = event;
   if (rest?.node === node && Math.hypot(x - rest.x, y - rest.y) <= REST_PX) return;
   cancelRest();
   const wait = warm() ? WARM_REST_MS : entry.kind === "term" ? TERM_REST_MS : REST_MS;
   // Not motion: hover intent is judged by rest time; a reading hand drifts within REST_PX.
-  rest = { node, x, y, timer: window.setTimeout(() => show(node, entry), wait) };
+  rest = { node, x, y, timer: window.setTimeout(() => show(entry), wait) };
 }
 
 function pointerover(event: PointerEvent): void {
@@ -284,9 +287,8 @@ function pointerover(event: PointerEvent): void {
 
 function pointerout(event: PointerEvent): void {
   if (!hovers(event)) return;
-  const found = find(event.target);
-  if (!found || found[0].contains(event.relatedTarget as Node | null)) return;
-  const [node] = found;
+  const node = find(event.target)?.node;
+  if (!node || node.contains(event.relatedTarget as Node | null)) return;
   if (rest?.node === node) cancelRest();
   if (clicked === node) clicked = null;
   // Not motion: a slip off a small word keeps its tip a moment.
@@ -297,26 +299,26 @@ function pointerdown(event: PointerEvent): void {
   lastPointer = event.pointerType;
   const target = event.target as Node;
   if (open && !open.node.contains(target) && !open.bubble.contains(target)) hide();
-  const found = find(event.target);
-  if (!found) return;
-  const [node, entry] = found;
-  const { asks, explains } = traits(node, entry);
+  endPress();
+  const entry = find(event.target);
+  if (!entry) return;
+  const { node, explains } = entry;
+  const direct = asks(entry);
   if (hovers(event)) {
     cancelRest();
     clicked = node;
     const asked = explains && explainOnClick();
-    if (asked && asks && open?.node === node) return hide();
-    if (asks) return show(node, entry, asked);
+    if (asked && direct && open?.node === node) return hide();
+    if (direct) return show(entry, asked);
     hide();
     if (!asked) return;
   }
-  endPress();
   const current = { node, x: event.clientX, y: event.clientY, timer: 0, opened: false };
   press = current;
-  if (!asks && open?.node !== node)
+  if (!direct && open?.node !== node)
     // Not motion: a long press asks a control for its tip, with a mouse too once explanations wait to be asked.
     current.timer = window.setTimeout(() => {
-      show(node, entry, true);
+      show(entry, true);
       current.opened = open?.node === node;
     }, LONG_PRESS_MS);
 }
@@ -331,19 +333,20 @@ function pointerup(event: PointerEvent): void {
   const current = press;
   if (!current) return;
   clearTimeout(current.timer);
-  if (current.opened || event.pointerType !== "touch") return;
+  if (current.opened) return;
   press = null;
+  if (event.pointerType !== "touch") return;
   const entry = entries.get(current.node);
   if (open?.node === current.node && open.pinned) hide();
-  else if (entry && traits(current.node, entry).asks) show(current.node, entry, true);
+  else if (entry && asks(entry)) show(entry, true);
 }
 
 /** A click that ends a long press which showed a tip, and any click on jargon, never acts on the control. */
 function click(event: MouseEvent): void {
   const found = find(event.target);
-  const longPressed = press?.opened && press.node === found?.[0];
+  const longPressed = press?.opened && press.node === found?.node;
   if (longPressed) press = null;
-  if (!found || (!longPressed && found[1].kind !== "term")) return;
+  if (!found || (!longPressed && found.kind !== "term")) return;
   event.preventDefault();
   event.stopPropagation();
 }
@@ -358,16 +361,16 @@ function focusin(event: FocusEvent): void {
   queueMicrotask(() => {
     if (!target.matches(":focus-visible") || "pointer" in document.documentElement.dataset) return;
     const found = find(target) ?? findInside(target);
-    if (found) show(found[0], found[1], false, true);
+    if (found) show(found, false, true);
   });
 }
 
 /** A focused control explains through a term inside it. */
-function findInside(host: HTMLElement): [HTMLElement, Entry] | null {
+function findInside(host: HTMLElement): Entry | null {
   if (!host.matches(ACTIONABLE)) return null;
-  for (const node of host.querySelectorAll<HTMLElement>("[data-tip]")) {
+  for (const node of host.querySelectorAll<HTMLElement>("[data-tip], [data-clip]")) {
     const entry = entries.get(node);
-    if (entry?.text.peek()) return [node, entry];
+    if (entry && (entry.text ?? clippedText(node))) return entry;
   }
   return null;
 }
@@ -382,7 +385,7 @@ function focusout(event: FocusEvent): void {
 }
 
 const closeOnEscape = (event: KeyboardEvent) => {
-  if (event.key !== "Escape") return;
+  if (!open || event.key !== "Escape") return;
   // An open tip takes Escape, so it never reaches page shortcuts such as stopping a run.
   hide();
   event.preventDefault();
@@ -405,16 +408,6 @@ const scroll = () => {
   else if (open && !anchored()) place(open);
 };
 
-/** Global dismissals exist only while a tip is open. */
-function listen(on: boolean): void {
-  const method = on ? "addEventListener" : "removeEventListener";
-  window[method]("blur", hide);
-  document[method]("visibilitychange", visibility);
-  document[method]("toggle", toggle, true);
-  document[method]("keydown", closeOnEscape as EventListener, true);
-  document[method]("scroll", scroll, true);
-}
-
 export function installTips(): void {
   const on = <K extends keyof DocumentEventMap>(
     type: K,
@@ -430,55 +423,39 @@ export function installTips(): void {
   on("contextmenu", contextmenu);
   on("focusin", focusin);
   on("focusout", focusout);
+  on("visibilitychange", visibility);
+  on("toggle", toggle);
+  on("keydown", closeOnEscape);
+  on("scroll", scroll);
+  window.addEventListener("blur", hide);
 }
 
-/** Text an ellipsis may cut: while cut, its whole text (or `full`) is its tip. */
-export function clip(full?: () => string): (node: HTMLElement) => void {
+const clippedText = (node: HTMLElement) =>
+  node.scrollWidth > node.clientWidth + 1 ? node.textContent.replace(/\s+/g, " ").trim() : "";
+
+export function lazyClip(node: HTMLElement) {
+  node.dataset.clip = "";
+  attach({ node, kind: "clip", explains: false });
+}
+
+const clipped = new WeakMap<Element, () => void>();
+let resized: ResizeObserver;
+
+export function clip(): (node: HTMLElement) => void {
   return (node) => {
-    // Bumped whenever the box or its text changes, so the tip's text follows both.
-    const seen = signal(0);
-    register(
-      node,
-      () => {
-        seen();
-        if (node.scrollWidth <= node.clientWidth + 1) return "";
-        return (full?.() ?? node.textContent ?? "").replace(/\s+/g, " ").trim();
-      },
-      "clip",
-    );
-    clipped.set(node, () => seen.set(seen.peek() + 1));
+    const update = register(node, "clip");
+    const measure = () => update(clippedText(node));
+    const edited = new MutationObserver(measure);
+    edited.observe(node, { childList: true, characterData: true, subtree: true });
+    clipped.set(node, measure);
+    resized ??= new ResizeObserver((records) => {
+      for (const record of records) clipped.get(record.target)?.();
+    });
     resized.observe(node);
-    edited.observe(node, EDITS);
     onCleanup(() => {
+      edited.disconnect();
       clipped.delete(node);
       resized.unobserve(node);
-      rewatch();
     });
   };
-}
-
-const EDITS: MutationObserverInit = { childList: true, characterData: true, subtree: true };
-const clipped = new Map<Element, () => void>();
-const recheck = (node: Element | null) => node && clipped.get(node)?.();
-const resized = new ResizeObserver((records) => {
-  for (const record of records) recheck(record.target);
-});
-const edits = (records: MutationRecord[]) => {
-  for (const record of records)
-    for (let node: Node | null = record.target; node; node = node.parentNode)
-      if (node instanceof Element && clipped.has(node)) recheck(node);
-};
-const edited = new MutationObserver(edits);
-let rewatching = false;
-/** A mutation observer cannot let go of one node: once a task's removals are in, it watches the rest afresh. */
-function rewatch(): void {
-  if (rewatching) return;
-  rewatching = true;
-  queueMicrotask(() => {
-    rewatching = false;
-    const pending = edited.takeRecords();
-    edited.disconnect();
-    for (const node of clipped.keys()) edited.observe(node, EDITS);
-    edits(pending);
-  });
 }

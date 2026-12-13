@@ -1,11 +1,11 @@
 // The Duration group: the planned length, presets, per-stage steppers and the timeline switches.
-import { DURATION_LIMITS, DURATION_PRESETS } from "../../app/preferences";
+import { DURATION_PRESETS } from "../../app/preferences";
 import type { App } from "../../app/app";
 import type { Stage } from "../../engine/run/schedule";
 import type { TestConfig } from "../../engine/types";
-import { For, Show } from "../../lib/dom";
-import { computed, effect, type Signal } from "../../lib/signal";
-import { compactTime, fmtDuration, fmtStageTime, parseDuration } from "../../view/format";
+import { Show } from "../../lib/dom";
+import { computed, type Signal } from "../../lib/signal";
+import { compactTime, fmtDuration, fmtStageTime } from "../../view/format";
 import { PHASE, STAGE, stageControls, TIP } from "../../view/words";
 import { flip } from "../flip";
 import { announceChanges } from "../kit/announce";
@@ -14,13 +14,12 @@ import { Roll } from "../kit/roll";
 import { Segments } from "../kit/segments";
 import { Switch } from "../kit/switch";
 import { tip } from "../kit/tip";
-import { PRESETS, presetOf, stageStepMs, type Preset } from "./model";
+import { PRESETS, presetOf, type Preset } from "./model";
 import type { Edits } from "./settings";
 import { Stepper } from "./stepper";
 import { Unfold } from "./unfold";
 
 type DurationKey = keyof TestConfig["duration"];
-const WARMUP_STEP_MS = 100;
 const NAME = { short: "Short", medium: "Medium", long: "Long", custom: "Custom" } as const;
 
 export function StageSwitch(props: { app: App; edits: Edits; stage: "latency" | "bidirectional" }) {
@@ -38,10 +37,7 @@ export function StageSwitch(props: { app: App; edits: Edits; stage: "latency" | 
       }
       checked={() => run.upcoming().stages[stage]}
       disabled={() => !run.canToggle(stage)}
-      onToggle={(on) =>
-        on !== run.upcoming.peek().stages[stage] &&
-        edits.edit(idle ? "probes" : "duration", () => run.toggleStage(stage))
-      }
+      onToggle={() => edits.edit(idle ? "probes" : "duration", () => run.toggleStage(stage))}
     />
   );
 }
@@ -67,14 +63,15 @@ export function LoadedLatency({ app, edits }: { app: App; edits?: Edits }) {
 export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?: Edits }) {
   const { app, custom, edits } = props;
   const config = app.run.upcoming;
-  const strip = computed(() => stageControls(config().stages.bidirectional));
-  const mode = computed(() => (custom() ? "custom" : (presetOf(config().duration) ?? "custom")));
+  const duration = computed(() => config().duration);
+  const bidirectional = computed(() => config().stages.bidirectional);
+  const mode = computed(() => (custom() ? "custom" : (presetOf(duration()) ?? "custom")));
   const edit = (change: () => boolean) => (edits ? edits.edit("duration", change) : change());
   const presetTip = (preset: Preset | "custom") => {
     if (preset === "custom") return `${NAME.custom}\nSet each stage's time`;
     const times = DURATION_PRESETS[preset];
     const parts = [`${PHASE.warmup} ${fmtStageTime(times.warmupMs)}`];
-    for (const stage of strip())
+    for (const stage of stageControls(bidirectional()))
       parts.push(`${STAGE[stage].label} ${fmtStageTime(times[`${stage}Ms`])}`);
     return `${NAME[preset]}\n${parts.join(" · ")}`;
   };
@@ -111,28 +108,19 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
       }}
     />
   );
-  const ms = (key: DurationKey) => () => config().duration[key];
-
-  const setDuration = (key: DurationKey, value: number) =>
-    value === config.peek().duration[key] ||
-    edit(() => app.run.configure({ duration: { ...config.peek().duration, [key]: value } }));
-  const stepper = (key: DurationKey, label: string) => {
-    const [min, max] = DURATION_LIMITS[key];
-    return (
-      <Stepper
-        label={() => label}
-        value={ms(key)}
-        min={min}
-        // A stage stays within what every selected server admits.
-        max={key === "warmupMs" ? () => max : () => Math.min(max, app.servers.stageLimit().ms)}
-        step={key === "warmupMs" ? () => WARMUP_STEP_MS : stageStepMs}
-        format={fmtStageTime}
-        parse={parseDuration}
-        unit={1000}
-        onChange={(value) => setDuration(key, value)}
-      />
-    );
-  };
+  const ms = (key: DurationKey) => computed(() => duration()[key]);
+  const stageLimitMs = computed(() => app.servers.stageLimit().ms);
+  const stepper = (field: DurationKey, label: string) => (
+    <Stepper
+      label={() => label}
+      value={ms(field)}
+      field={field}
+      stageLimitMs={stageLimitMs}
+      onChange={(value) =>
+        edit(() => app.run.configure({ duration: { ...duration.peek(), [field]: value } }))
+      }
+    />
+  );
   const stageRow = (stage: Stage) => (
     <div class="stage-row">
       <span class="stage-name" data-tone={stage}>
@@ -146,11 +134,11 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
 
   const times = () => [
     stageControls(false).map(stageRow),
-    <Unfold when={() => config().stages.bidirectional}>{() => stageRow("bidirectional")}</Unfold>,
+    <Unfold when={bidirectional}>{() => stageRow("bidirectional")}</Unfold>,
   ];
   const warmupRow = () => (
     <div class="stage-row">
-      <span class="stage-name" data-tone="warmup" ref={tip(() => TIP.warmup)}>
+      <span class="stage-name" data-tone="warmup" ref={tip(TIP.warmup)}>
         <Icon tone name="warmup" />
         {PHASE.warmup}
       </span>
@@ -167,7 +155,7 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
     return (
       <div class="quick-duration">
         <div class="duration-choice" data-flip="duration">
-          <span ref={tip(() => TIP.stageTime)}>Duration</span>
+          <span ref={tip(TIP.stageTime)}>Duration</span>
           {presets}
         </div>
         <Show when={custom}>
@@ -183,12 +171,29 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
         </div>
       </div>
     );
+  const segment = (stage: Stage) => {
+    const time = ms(`${stage}Ms`);
+    return (
+      <div
+        class="strip-segment"
+        role="listitem"
+        data-tone={stage}
+        style={() => `--stage-ms: ${time()}`}
+      >
+        <span class="strip-bar" aria-hidden="true" />
+        <span class="strip-time">
+          <Roll text={() => compactTime(fmtStageTime(time()))} rank={time} />
+        </span>
+        <span class="strip-name">{STAGE[stage].short}</span>
+      </div>
+    );
+  };
   announceChanges(app.limitError);
   return (
     <section class="group">
       <div class="group-head">
         <h3>
-          <span ref={tip(() => TIP.stageTime)}>Duration</span>
+          <span ref={tip(TIP.stageTime)}>Duration</span>
         </h3>
         <span class="aside">
           <Roll text={() => fmtDuration(app.plannedMs(), 0)} rank={app.plannedMs} /> in total
@@ -197,29 +202,14 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
       <div class="kv">
         <div class="presets">{presets}</div>
         <div class="strip-row">
-          <div class="duration-strip" role="list" aria-label="Stage times">
-            <For each={strip} by={(stage) => stage}>
-              {(stage) => {
-                const time = ms(`${stage.peek()}Ms`);
-                // Each stage warms up first, so its bar leads in the warmup's grey.
-                const lead = (segment: HTMLElement) =>
-                  effect(() => {
-                    const total = time() + warmup();
-                    segment.style.setProperty("--ms", String(total));
-                    segment.style.setProperty("--lead", `${(100 * warmup()) / (total || 1)}%`);
-                    segment.style.setProperty("--gap", warmup() ? "2px" : "0px");
-                  });
-                return (
-                  <div class="strip-segment" role="listitem" data-tone={stage.peek()} ref={lead}>
-                    <span class="strip-bar" aria-hidden="true" />
-                    <span class="strip-time">
-                      <Roll text={() => compactTime(fmtStageTime(time()))} rank={time} />
-                    </span>
-                    <span class="strip-name">{STAGE[stage.peek()].short}</span>
-                  </div>
-                );
-              }}
-            </For>
+          <div
+            class="duration-strip"
+            role="list"
+            aria-label="Stage times"
+            style={() => `--warmup-ms: ${warmup()}; --gap: ${warmup() ? 2 : 0}px`}
+          >
+            {stageControls(false).map(segment)}
+            <Show when={bidirectional}>{() => segment("bidirectional")}</Show>
           </div>
         </div>
         <Unfold when={custom}>{times}</Unfold>
@@ -227,19 +217,12 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
         <StageSwitch stage="bidirectional" app={app} edits={edits} />
         <Switch
           label="Finish stable stages early"
-          tip={() => TIP.earlyFinish}
+          tip={TIP.earlyFinish}
           checked={() => config().adaptive}
           onToggle={(adaptive) => edit(() => app.run.configure({ adaptive }))}
         />
       </div>
-      <Show when={props.app.limitError}>
-        {(text) => (
-          <p class="notice" data-tone="warn">
-            {text}
-          </p>
-        )}
-      </Show>
-      {edits.notice("duration")}
+      {edits.notice("duration", app.limitError)}
       <Show when={app.run.running}>
         {() => <p class="hint">Changes apply to the current and upcoming stages.</p>}
       </Show>

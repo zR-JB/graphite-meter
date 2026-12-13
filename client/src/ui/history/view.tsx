@@ -37,7 +37,7 @@ export function ViewControl(props: {
         aria-expanded={() => String(open())}
         popovertarget={ID}
         style={`anchor-name: --${ID}`}
-        ref={tip(() => "Columns and sort order")}
+        ref={tip("Columns and sort order")}
       >
         <Icon name="columns" />
         Columns
@@ -57,7 +57,7 @@ export function ViewControl(props: {
         }}
       >
         <h3>
-          <span ref={tip(() => "Columns\nDate is always shown")}>Columns</span>
+          <span ref={tip("Columns\nDate is always shown")}>Columns</span>
         </h3>
         <div class="menu">
           {HISTORY_COLUMNS.map((column) => {
@@ -77,7 +77,7 @@ export function ViewControl(props: {
           })}
         </div>
         <h3>
-          <span ref={tip(() => "Sort by\nResults missing the value stay last")}>Sort by</span>
+          <span ref={tip("Sort by\nResults missing the value stay last")}>Sort by</span>
         </h3>
         {/* One tab stop, the chosen order; arrows, Home and End choose another. */}
         <div

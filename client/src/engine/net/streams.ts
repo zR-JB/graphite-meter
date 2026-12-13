@@ -1,5 +1,6 @@
 // One stage's lanes per server and direction, from a model of each HTTP/1.1 origin's browser connection pool.
 import { activities, type Activity } from "../run/schedule";
+import { LEASE_BUS, type Need } from "./lease";
 import type {
   Direction,
   FetchTarget,
@@ -77,20 +78,22 @@ export const feedSocket = (discovery: PlanServer["discovery"]): boolean =>
     .get(discovery.origin)
     ?.targets.some(({ transport }) => transport === "websocket");
 
-/** Every lane keeps one stream; the rest is dealt round-robin up to each ceiling. */
-function deal(available: number, ceilings: readonly number[]): number[] {
-  const dealt = ceilings.map(() => 0);
-  for (let left = available, given = true; left > 0 && given; ) {
-    given = false;
-    for (let i = 0; i < ceilings.length && left > 0; i++)
-      if (dealt[i]! < ceilings[i]!) {
-        dealt[i] = dealt[i]! + 1;
-        left--;
-        given = true;
-      }
+// Fill smaller requests first. A tie leaves spare slots to earlier servers and directions.
+function cap(lanes: Lanes[], available: number, by: "pool" | "lease"): void {
+  const waiting = lanes.sort((a, b) => b.planned - a.planned);
+  while (waiting.length) {
+    const share = Math.max(1, Math.floor(available / waiting.length));
+    const lane = waiting.pop()!;
+    if (lane.planned > share) {
+      lane.capped = by;
+      lane.planned = share;
+    }
+    available -= lane.planned;
   }
-  return dealt;
 }
+
+// An upload's feed and finalization.
+const uploadControl = ({ transfer }: Activity) => (transfer.includes("up") ? 2 : 0);
 
 /** Deals each HTTP/1.1 origin's pool among its lanes, refusing a stage that leaves one none, within each lease. */
 export function planStreams(
@@ -99,6 +102,7 @@ export function planStreams(
   policy: StreamPolicy,
 ): StreamPlan {
   const count = normalizeStreamCount(policy.count);
+  const controlSlots = uploadControl(activity);
   const forced = policy.mode === "forced";
   const plan: StreamPlan = new Map();
   const pools = new Map<string, OriginBudget>();
@@ -116,25 +120,24 @@ export function planStreams(
     const session = throughput.target.transport !== "fetch-stream";
     const multiplexed = session ? undefined : MULTIPLEXED[throughput.fetch.protocol];
     const http1 = session || multiplexed ? null : pool(throughput.fetch.origin);
-    const uploads = activity.transfer.includes("up");
-    // The lease admits the lanes beside an upload's feed and finalize.
-    const share = Math.max(
-      1,
-      Math.floor((discovery.maxMeasurements - (uploads ? 2 : 0)) / activity.transfer.length),
-    );
     for (const direction of activity.transfer) {
       const asked = session
         ? Math.min(SESSION_MAX_LANES, forced ? count : 1)
         : forced
           ? count
           : (multiplexed?.[direction] ?? count);
-      const planned = session ? asked : Math.min(asked, share);
-      lanes[direction] = { planned, ...(planned < asked && { capped: "lease" }) };
+      lanes[direction].planned = asked;
       http1?.lanes.push({ name: server.name, lanes: lanes[direction] });
     }
+    if (!session)
+      cap(
+        activity.transfer.map((direction) => lanes[direction]),
+        discovery.maxMeasurements - LEASE_BUS - controlSlots,
+        "lease",
+      );
     const control = pool(discovery.origin);
-    if (needsPings(activity) || uploads) control.controls++;
-    if (!session && uploads && !controlMultiplexed(discovery) && !feedSocket(discovery))
+    if (needsPings(activity) || controlSlots) control.controls++;
+    if (!session && controlSlots && !controlMultiplexed(discovery) && !feedSocket(discovery))
       control.feeds++;
   }
   for (const { controls, feeds, lanes } of pools.values()) {
@@ -147,16 +150,33 @@ export function planStreams(
       throw new Error(
         `${[...new Set(lanes.map(({ name }) => name))].join(", ")} share one HTTP/1 origin without enough connections for this stage`,
       );
-    const dealt = deal(
+    cap(
+      lanes.map((each) => each.lanes),
       available,
-      lanes.map((each) => each.lanes.planned),
+      "pool",
     );
-    lanes.forEach(({ lanes }, i) => {
-      if (dealt[i]! < lanes.planned) lanes.capped = "pool";
-      lanes.planned = dealt[i]!;
-    });
   }
   return plan;
+}
+
+export function ceilings(servers: readonly PlanServer[], stages: Activity[], policy: StreamPolicy) {
+  const most = new Map<string, Need>(
+    servers.map(({ server }) => [server.id, { measurements: 0, sessions: 0 }]),
+  );
+  for (const stage of stages) {
+    const { transfer } = stage;
+    if (!transfer.length) continue;
+    const plan = planStreams(servers, stage, policy);
+    for (const { server, throughput } of servers) {
+      const { down, up } = plan.get(server.id)!;
+      const sessions = throughput.target.transport !== "fetch-stream" ? transfer.length : 0;
+      const measurements = (sessions || down.planned + up.planned) + uploadControl(stage);
+      const need = most.get(server.id)!;
+      need.measurements = Math.max(need.measurements, measurements);
+      need.sessions = Math.max(need.sessions, sessions);
+    }
+  }
+  return most;
 }
 
 export function streamNotes(config: TestConfig, servers: readonly PlanServer[]): string[] {

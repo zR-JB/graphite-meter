@@ -2,7 +2,7 @@
 import { pageMs } from "../../lib/frame";
 import { visible } from "./focus";
 import { reducedMotion } from "../../lib/motion";
-import { effect, untrack } from "../../lib/signal";
+import { effect } from "../../lib/signal";
 
 const ROLL_MS = 320;
 const ROLL_PX = 10;
@@ -83,33 +83,31 @@ export function Roll(props: { text: () => string; rank: () => number }): Node {
   effect(() => {
     const text = props.text();
     const next = props.rank();
-    untrack(() => {
-      if (rank !== null && next !== rank) direction = next > rank ? 1 : -1;
-      rank = next;
-      if (shown && shownText === text) return;
-      const still = !shown || reducedMotion.peek() || document.hidden || !visible(root);
-      if (shown && !still && shape(text) === shape(shownText)) {
-        // The words match, so each changed figure rolls in its slot.
-        const figures = parts(text).filter(isFigure);
-        const slots = shown.querySelectorAll<HTMLElement>(".roll-slot");
-        figures.forEach((figure, index) => {
-          const slot = slots[index]!;
-          const current = slot.lastElementChild as HTMLElement;
-          if (current.textContent === figure) return;
-          if (hurried(slot)) current.textContent = figure;
-          else roll(slot, current, slot.appendChild(span("roll-figure", figure)), direction);
-        });
-        shownText = text;
-        return;
-      }
-      const old = shown;
-      const hurry = !still && !!old && hurried(root);
-      shown = root.appendChild(value(text));
+    if (rank !== null && next !== rank) direction = next > rank ? 1 : -1;
+    rank = next;
+    if (shown && shownText === text) return;
+    const still = !shown || reducedMotion.peek() || document.hidden || !visible(root);
+    if (shown && !still && shape(text) === shape(shownText)) {
+      // The words match, so each changed figure rolls in its slot.
+      const figures = text.match(FIGURE) ?? [];
+      const slots = shown.querySelectorAll<HTMLElement>(".roll-slot");
+      figures.forEach((figure, index) => {
+        const slot = slots[index]!;
+        const current = slot.lastElementChild as HTMLElement;
+        if (current.textContent === figure) return;
+        if (hurried(slot)) current.textContent = figure;
+        else roll(slot, current, slot.appendChild(span("roll-figure", figure)), direction);
+      });
       shownText = text;
-      if (!old) return;
-      if (still || hurry) return old.remove();
-      roll(root, old, shown, direction);
-    });
+      return;
+    }
+    const old = shown;
+    const hurry = !still && !!old && hurried(root);
+    shown = root.appendChild(value(text));
+    shownText = text;
+    if (!old) return;
+    if (still || hurry) return old.remove();
+    roll(root, old, shown, direction);
   });
   return root;
 }

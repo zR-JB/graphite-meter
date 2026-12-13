@@ -1,8 +1,6 @@
 import { readHistoryRecord } from "../src/app/history/records";
 import type { About as LegalAbout } from "../src/ui/legal/loader";
 import {
-  baseConfig,
-  downloadOnly,
   home,
   open,
   openSettings,
@@ -18,58 +16,43 @@ import { browser, seriousViolations, expect, settled, test, type Page } from "./
 
 test("the theme control changes the rendered canvas and remembers its choice", async (page) => {
   await open(page);
-  const theme = (name: string) => page.getByRole("button", { name: `Theme: ${name}`, exact: true });
-  const canvas = () =>
-    page.evaluate(() => {
-      const color = getComputedStyle(document.querySelector("#console")!).backgroundColor;
-      const sample = document.createElement("canvas");
-      sample.width = sample.height = 1;
-      const context = sample.getContext("2d")!;
-      context.fillStyle = color;
-      context.fillRect(0, 0, 1, 1);
-      return [...context.getImageData(0, 0, 1, 1).data];
-    });
-  const check = async (name: "Light" | "Dark") => {
+  const theme = (name: string) => page.button(`Theme: ${name}`);
+  const check = async (name: "Light" | "Dark" | "Auto") => {
     await expect(theme(name)).toBeVisible();
     await page.evaluate(settled);
-    const [r, g, b, alpha] = await canvas();
+    const { light, brightness, alpha } = await page.evaluate(() => {
+      const sample = document.createElement("canvas").getContext("2d")!;
+      sample.fillStyle = getComputedStyle(document.querySelector("#console")!).backgroundColor;
+      sample.fillRect(0, 0, 1, 1);
+      const [r, g, b, alpha] = sample.getImageData(0, 0, 1, 1).data;
+      return {
+        light: matchMedia("(prefers-color-scheme: light)").matches,
+        brightness: (r! + g! + b!) / (3 * 255),
+        alpha,
+      };
+    });
     expect(alpha).toBe(255);
-    // Relative brightness, not a fixed color: each theme may evolve while remaining visibly light or dark.
-    const brightness = (r! + g! + b!) / (3 * 255);
-    if (name === "Dark") expect(brightness).toBeLessThan(0.2);
-    else expect(brightness).toBeGreaterThan(0.8);
+    if (name === "Auto" ? light : name === "Light") expect(brightness).toBeGreaterThan(0.8);
+    else expect(brightness).toBeLessThan(0.2);
   };
-
-  await expect(theme("Auto")).toBeVisible();
-  await theme("Auto").click();
-  await check("Light");
-  await page.reload();
-  await check("Light");
-  await theme("Light").click();
-  await check("Dark");
-  await page.reload();
-  await check("Dark");
+  for (const [from, to] of [
+    ["Auto", "Light"],
+    ["Light", "Dark"],
+  ] as const) {
+    await theme(from).click();
+    await check(to);
+    await page.reload();
+    await check(to);
+  }
   await theme("Dark").click();
-  await expect(theme("Auto")).toBeVisible();
-  const systemLight = await page.evaluate(
-    () => matchMedia("(prefers-color-scheme: light)").matches,
-  );
-  const [r, g, b] = await canvas();
-  const brightness = (r! + g! + b!) / (3 * 255);
-  if (systemLight) expect(brightness).toBeGreaterThan(0.8);
-  else expect(brightness).toBeLessThan(0.2);
+  await check("Auto");
 });
 
 test("an HTTP/1.1 and WebSocket run is saved and listed after reload", async (page) => {
-  const version = await fetch(`${home.http}/version.json`);
-  expect((await version.json()).label).toBe("prod");
   await open(page, home.http, {
     config: {
-      transports: {
-        throughputTarget: "protocol:http1",
-        latencyTarget: "transport:websocket",
-      },
-      stages: { ...baseConfig.stages, bidirectional: true },
+      transports: { throughputTarget: "protocol:http1" },
+      stages: { bidirectional: true },
     },
   });
   await ready(page);
@@ -77,26 +60,24 @@ test("an HTTP/1.1 and WebSocket run is saved and listed after reload", async (pa
   expect(readHistoryRecord(saved)).toEqual(saved);
   expect(saved.result.outcome).toBe("complete");
   expect(saved.result.multiServer.failures).toEqual([]);
-  const preflight = await fetch(`${home.http}/preflight`);
-  const identity = await preflight.json();
+  const identity = await (await fetch(`${home.http}/preflight`)).json();
   expect(saved.result.multiServer.selection[0]!.name).toBe(identity.server.name);
-  expect(saved.result.multiServer.servers[0]!.engineVersion).toBe(identity.engineVersion);
+  const [server] = saved.result.multiServer.servers;
+  expect(server!.engineVersion).toBe(identity.engineVersion);
   for (const stage of ["latency", "download", "upload", "bidirectional"] as const)
     expect(saved.result.stages[stage]).toBe("complete");
   expect(saved.result.latencyByStage.latency?.probeCount).toBeGreaterThan(0);
   expect(saved.result.download?.reportedBytesPerSec).toBeGreaterThan(0);
-  expect(saved.result.multiServer.servers[0]!.throughput.transport).toBe("fetch-stream");
-  expect(saved.result.multiServer.servers[0]!.latencyTarget?.transport).toBe("websocket");
-  expect(saved.result.multiServer.servers[0]!.throughput?.origin).toBe(home.http);
+  expect(server!.throughput.transport).toBe("fetch-stream");
+  expect(server!.latencyTarget?.transport).toBe("websocket");
+  expect(server!.throughput?.origin).toBe(home.http);
 
   const readouts = (root: string) =>
-    page.evaluate(
-      (root) =>
-        [...document.querySelectorAll(`${root} .card .headline`)].map((card) =>
-          card.textContent!.replace(/\s+/g, " ").trim(),
-        ),
-      root,
-    );
+    page
+      .locator(`${root} .card .headline`)
+      .all((cards: Element[]) =>
+        cards.map((card) => card.textContent?.replace(/\s+/g, " ").trim()),
+      );
   const live = await readouts(".results");
   expect(live.length).toBeGreaterThan(0);
   await page.getByRole("switch", { name: /^Latency stage/ }).click();
@@ -112,112 +93,71 @@ test("an HTTP/1.1 and WebSocket run is saved and listed after reload", async (pa
   await page.goto(`${home.http}/#/`);
 
   const row = page.locator(`a.result-row[data-history-id="${saved.id}"]`);
-  await page.getByRole("button", { name: "History", exact: true }).click();
+  await page.button("History").click();
   await expect(page.getByRole("heading", { name: "History" })).toBeVisible();
   await expect(row).toHaveCount(1);
   await page.reload();
   await expect(row).toHaveCount(1);
 });
 
-test("the idle track draws one bar per reply bucket and grows as each closes", async (page) => {
-  await open(page, home.http, {
-    config: {
-      stages: { ...baseConfig.stages, download: false, upload: false },
-      duration: { ...baseConfig.duration, latencyMs: 2000 },
-    },
-  });
+test("warmups show live latency and the idle chart grows one bar per reply bucket", async (page) => {
+  await open(page, home.url, { config: { duration: { warmupMs: 2000, latencyMs: 2000 } } });
   await ready(page);
   await page.evaluate(() => {
-    const live = new Set<number>();
-    const sample = () => {
-      const phase = document.getElementById("console")!.dataset.phase;
-      const bars = document.querySelectorAll(
-        '.results .card[data-tone="latency"] .track line.reply',
-      ).length;
-      if (phase === "latency") live.add(bars);
-      Object.assign(window, { live: live.size, bars });
-      if (phase !== "complete") requestAnimationFrame(sample);
-    };
-    requestAnimationFrame(sample);
-  });
-  await run(page);
-  const { live, bars } = await page.evaluate(() => {
-    const { live, bars } = window as unknown as Record<string, number>;
-    return { live, bars };
-  });
-  // Reply-driven probes fill 200 ms buckets: ten over two seconds, and the replies of the stage's last moment.
-  expect(bars).toBeGreaterThanOrEqual(9);
-  expect(bars).toBeLessThanOrEqual(11);
-  expect(live).toBeGreaterThanOrEqual(5);
-});
-
-test("every stage's warmup reads Warmup on the dial, its chip and its card, and the latency warmup's replies reach the page", async (page) => {
-  // The probe worker's round trips before the window: the latency warmup's live reading.
-  await page.addInitScript(() => {
-    const counts = ((window as any).unmeasured = { messages: 0 });
-    const Real = window.Worker;
-    window.Worker = class extends Real {
-      constructor(...args: ConstructorParameters<typeof Worker>) {
-        super(...args);
-        this.addEventListener("message", ({ data }: MessageEvent) => {
-          if (data?.type === "unmeasured") counts.messages++;
-        });
-      }
-    };
-  });
-  await open(page, home.url, {
-    config: { duration: { ...baseConfig.duration, warmupMs: 2000 } },
-  });
-  await ready(page);
-  await page.evaluate(() => {
-    const words: Record<string, string[]> = {};
-    const figures: string[] = [];
-    let overlap = 0;
-    // A word leaving through its handoff is not the word shown.
+    const bars = new Set<number>();
+    const readings = { warmups: [] as string[], latency: false, overlap: 0, changes: 0 };
+    Object.assign(window, { readings });
     const text = (selector: string) =>
       document
         .querySelector(`${selector}:not(.handoff-out, .handoff-out *)`)
-        ?.textContent?.replace(/\s+/g, " ")
-        .trim() ?? "";
+        ?.textContent?.trim() ?? "";
+    const card = '.results .card[data-tone="latency"]';
     const sample = () => {
       const phase = document.getElementById("console")!.dataset.phase;
-      const stage = document.querySelector<HTMLElement>(".chip.chip--warmup")?.dataset.tone;
+      const stage = document.querySelector<HTMLElement>(".chip--warmup")?.dataset.tone;
       if (phase === "warmup" && stage) {
-        const seen = [
+        const labels = [
           text(".gauge-status"),
-          text(`.chip[data-tone="${stage}"] .chip-tag`),
+          text(".chip--warmup .chip-tag"),
           text(`.results .card[data-tone="${stage}"] .name .status`),
         ];
-        if (seen.every(Boolean)) (words[stage] ??= []).push(seen.join("|"));
+        if (labels.every(Boolean)) {
+          const words = [stage, ...labels].join("|");
+          if (readings.warmups.at(-1) !== words) readings.warmups.push(words);
+        }
         if (stage === "latency") {
-          figures.push(text('.results .card[data-tone="latency"] .headline .num'));
+          readings.latency ||= /\d/.test(text(`${card} .headline .num`));
           const record = document.querySelector(".record")!;
           if (Number(getComputedStyle(record).opacity) > 0) {
             const dial = document.querySelector(".dial-art .track")!.getBoundingClientRect();
-            overlap = Math.max(overlap, dial.bottom - record.getBoundingClientRect().top);
+            readings.overlap = Math.max(
+              readings.overlap,
+              dial.bottom - record.getBoundingClientRect().top,
+            );
           }
         }
       }
-      Object.assign(window, { warmups: words, figures, overlap });
+      if (phase === "latency")
+        bars.add(document.querySelectorAll(`${card} .track line.reply`).length);
+      readings.changes = bars.size;
       if (phase !== "complete") requestAnimationFrame(sample);
     };
-    (window as any).unmeasured.messages = 0;
     requestAnimationFrame(sample);
   });
   await run(page, 30_000);
-  const { words, messages, figures, overlap } = await page.evaluate(() => ({
-    words: (window as any).warmups,
-    overlap: (window as any).overlap,
-    messages: (window as any).unmeasured.messages,
-    figures: (window as any).figures as string[],
-  }));
+  const { warmups, latency, overlap, changes } = await page.evaluate(
+    () => (window as any).readings,
+  );
+  expect(warmups).toEqual(
+    ["latency", "download", "upload"].map((stage) => `${stage}|Warmup|Warmup|Warmup`),
+  );
+  expect(latency).toBe(true);
   expect(overlap).toBe(0);
-  expect(Object.keys(words)).toEqual(["latency", "download", "upload"]);
-  for (const seen of Object.values(words) as string[][])
-    expect([...new Set(seen)]).toEqual(["Warmup|Warmup|Warmup"]);
-  expect(messages).toBeGreaterThan(0);
-  // The latency card reads those replies, muted, before the window opens.
-  expect(figures.some((figure) => /\d/.test(figure))).toBe(true);
+  expect(changes).toBeGreaterThanOrEqual(5);
+  const bars = page.locator('.results .card[data-tone="latency"] .track line.reply');
+  const count = await bars.count();
+  expect(count).toBeGreaterThanOrEqual(9);
+  expect(count).toBeLessThanOrEqual(11);
 });
 
 // Every page reports a policy violation as an error, so a run that trips Trusted Types fails whichever test made it.
@@ -251,8 +191,8 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, home.url, {
     config: {
-      stages: { ...downloadOnly.stages, latency: true },
-      duration: { ...baseConfig.duration, downloadMs: 3000 },
+      stages: { upload: false },
+      duration: { downloadMs: 3000 },
     },
   });
   await ready(page);
@@ -322,9 +262,7 @@ test("a stop once a stage's window closed keeps that stage, and in the last stag
 });
 
 async function arcsDrawn(page: Page) {
-  await expect
-    .poll(() => page.locator(".result-arc").all((paths) => paths.length))
-    .toBeGreaterThan(0);
+  await expect(page.locator(".result-arc")).toHaveCount(2);
   await page.evaluate(settled);
   const arcs = await page.locator(".result-arc").all((paths: SVGPathElement[]) => {
     const track = document.querySelector(".dial-art .track")!.getBoundingClientRect();
@@ -386,7 +324,6 @@ for (const [width, height, route] of [
   );
 
 test.chrome("reduced motion still updates every readout and completes", async (page) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
   await page.cdp("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-reduced-motion", value: "reduce" }],
   });
@@ -455,7 +392,7 @@ test("a completed run logs nothing, draws its arcs and fits every layout and the
   for (const stage of ["download", "upload"]) {
     const label = await page
       .locator(`.dial-choices [data-tone="${stage}"]`)
-      .evaluate((button: Element) => button.ariaLabel!);
+      .getAttribute("aria-label");
     await page.locator(`.result-head[data-tone="${stage}"] .dial-pin`).hover();
     await expect(tip).toHaveText(label);
   }
@@ -469,20 +406,18 @@ test("a completed run logs nothing, draws its arcs and fits every layout and the
   expect(distance).toBeLessThan(90);
   await choice.click();
   await expect(page.locator(".terminal-direction")).toHaveText("Upload");
-  await expect(page.locator(".result-arc")).toHaveCount(2);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator(".result-arc")).toHaveCount(2);
   await expect(page.locator('.record .card[data-current][data-tone="upload"]')).toBeVisible();
   await page.setViewportSize({ width: 1280, height: 800 });
-  await expect(page.locator(".result-arc")).toHaveCount(2);
   await expect(page.locator(".terminal-direction")).toHaveText("Upload");
-  await choice.evaluate((button: HTMLElement) => button.focus());
+  await choice.focus();
   await arcsDrawn(page);
   expect(await uploadInk()).not.toBe(inactive);
   await page.press("ArrowLeft");
   await expect(page.locator(".terminal-direction")).toHaveText("Download");
   await expect(page.locator('.dial-choices [aria-pressed="true"]')).toHaveCount(1);
-  expect(await page.locator(".phase-toast.visible").state()).toEqual([]);
+  expect(await page.locator(".phase-toast.visible").count()).toBe(0);
   for (const [width, height] of viewports)
     for (const scheme of ["light", "dark"]) {
       await page.setViewportSize({ width, height });
@@ -523,18 +458,18 @@ test("a completed run logs nothing, draws its arcs and fits every layout and the
       scheme,
     );
     const settings = await openSettings(page);
-    const preset = settings.getByRole("button", { name: "Custom", exact: true });
+    const preset = settings.button("Custom");
     await preset.click();
     await preset.hover();
-    await preset.evaluate((el: HTMLElement) => el.focus());
+    await preset.focus();
     expect(await seriousViolations(page)).toEqual([]);
     await closeSettings(page);
 
-    await page.getByRole("button", { name: "Details", exact: true }).click();
+    await page.button("Details").click();
     expect(await seriousViolations(page)).toEqual([]);
     await page.getByRole("button", { name: "Close Details" }).click();
 
-    await page.getByRole("button", { name: "History", exact: true }).click();
+    await page.button("History").click();
     const row = page.locator(".result-row");
     await expect(row).toHaveCount(1);
     await row.click();

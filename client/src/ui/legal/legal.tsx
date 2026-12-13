@@ -1,7 +1,6 @@
 // About & legal: the project's license and every third-party component the server ships.
 import "./legal.css";
-import { Show } from "../../lib/dom";
-import { effect, signal, untrack, type Read } from "../../lib/signal";
+import { effect, signal, type Read } from "../../lib/signal";
 import { Dialog } from "../kit/dialog";
 import { Icon } from "../kit/icon";
 import { loadLegal, type About, type LegalComponent } from "./loader";
@@ -131,24 +130,18 @@ export function LegalDialog(props: {
   invoker: () => HTMLElement | null;
   onClose(): void;
 }): Node {
-  const about = signal<About | null>(null);
-  const failed = signal(false);
-  let loading = false;
+  const result = signal<About | "loading" | "failed" | null>(null);
   const load = async () => {
-    if (loading) return;
-    loading = true;
-    failed.set(false);
+    result.set("loading");
     try {
-      about.set(await loadLegal());
+      result.set(await loadLegal());
     } catch {
-      failed.set(true);
-    } finally {
-      loading = false;
+      result.set("failed");
     }
   };
-  // A first open loads the notices, and so does an open after a failure.
   effect(() => {
-    if (props.open() && !untrack(about)) void untrack(load);
+    const current = result.peek();
+    if (props.open() && (!current || current === "failed")) void load();
   });
   const title = (
     <h2 id="legal-dialog-title" tabindex="-1" autofocus="">
@@ -183,21 +176,25 @@ export function LegalDialog(props: {
         </div>
       </header>
       <div class="sheet-body legal-body">
-        {() =>
-          about() ? null : failed() ? (
+        {() => {
+          const data = result();
+          if (!data) return null;
+          if (data === "loading")
+            return (
+              <p class="legal-status" role="status">
+                Loading legal notices…
+              </p>
+            );
+          if (data !== "failed") return <Notices about={data} />;
+          return (
             <div class="legal-status" role="alert">
               <p>Could not load legal notices.</p>
               <button class="btn" type="button" onclick={retry}>
                 Retry
               </button>
             </div>
-          ) : (
-            <p class="legal-status" role="status">
-              Loading legal notices…
-            </p>
-          )
-        }
-        <Show when={about}>{(data) => <Notices about={data()} />}</Show>
+          );
+        }}
       </div>
     </Dialog>
   );

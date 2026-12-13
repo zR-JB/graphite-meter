@@ -125,21 +125,19 @@ export class Population {
     if (!this.count && !this.#unresolved && !this.#sendFailures && this.#complete)
       return (this.#cached = null);
     const keys = this.#merge();
-    const cumulative = new Float64Array(keys.length);
-    let total = 0;
-    for (let i = 0; i < keys.length; i++) cumulative[i] = total += this.#counts.get(keys[i]!)!;
     const n = this.#rtts;
-    // The value at a 0-based rank among all samples, found through the cumulative counts.
+    // Visit ranks in ascending order, without a second histogram for each live update.
+    let index = -1;
+    let countThrough = 0;
     const at = (rank: number) => {
-      let [lo, hi] = [0, keys.length - 1];
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (cumulative[mid]! > rank) hi = mid;
-        else lo = mid + 1;
-      }
-      return keys[lo]! / 1e6;
+      while (countThrough <= rank) countThrough += this.#counts.get(keys[++index]!)!;
+      return keys[index]! / 1e6;
     };
     const nearest = (p: number) => (n ? at(nearestRank(p, n)) : null);
+    const p10Ms = nearest(0.1);
+    const p50Ms = n ? midpointMedian(n, at) : null;
+    const p90Ms = nearest(0.9);
+    const p95Ms = nearest(0.95);
     const { count, raw, handling } = this.#timing;
     return (this.#cached = {
       ...(count && {
@@ -155,13 +153,13 @@ export class Population {
       unresolvedCount: this.#unresolved,
       sendFailureCount: this.#sendFailures,
       jitterPairs: this.#jitterPairs,
-      minMs: n ? at(0) : null,
-      maxMs: n ? at(n - 1) : null,
+      minMs: n ? keys[0]! / 1e6 : null,
+      maxMs: n ? keys[keys.length - 1]! / 1e6 : null,
       meanMs: n ? this.#sum / n : null,
-      p10Ms: nearest(0.1),
-      p50Ms: n ? midpointMedian(n, at) : null,
-      p90Ms: nearest(0.9),
-      p95Ms: nearest(0.95),
+      p10Ms,
+      p50Ms,
+      p90Ms,
+      p95Ms,
       jitterMs: this.#jitterPairs ? this.#jitterSum / this.#jitterPairs : null,
     });
   }
@@ -185,7 +183,7 @@ export class Population {
 }
 
 /** The idle stage's last four seconds of outcomes, which early finish scores. */
-class IdleWindow {
+export class IdleWindow {
   #times: number[] = [];
   #rtts: number[] = [];
   #head = 0;
@@ -200,12 +198,6 @@ class IdleWindow {
     if (this.#head < 4096) return;
     this.#times.splice(0, this.#head);
     this.#rtts.splice(0, this.#head);
-    this.#head = 0;
-  }
-
-  reset(): void {
-    this.#times = [];
-    this.#rtts = [];
     this.#head = 0;
   }
 
@@ -311,12 +303,6 @@ export class ServerLatency {
     bidirectional: new Population(),
   };
   readonly failed = new Set<Stage>();
-  readonly idle = new IdleWindow();
-
-  observe(stage: Stage, outcome: Outcome, t: number, continuity: number): void {
-    this.stages[stage].observe(outcome, continuity);
-    if (stage === "latency") this.idle.observe(t, outcome);
-  }
 
   fail(stage: Stage): void {
     this.failed.add(stage);
@@ -325,7 +311,6 @@ export class ServerLatency {
 
   close(): void {
     for (const population of Object.values(this.stages)) population.close();
-    this.idle.reset();
   }
 
   summary(stage: Stage): LatencySummary | null {

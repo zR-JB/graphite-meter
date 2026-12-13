@@ -1,7 +1,10 @@
 // A − value + stepper that rolls, takes typed text like a spin button and repeats on a held key.
+import { DURATION_LIMITS } from "../../app/preferences";
+import { MAX_STREAMS } from "../../engine/net/streams";
+import { fmtStageTime } from "../../view/format";
 import { computed, onCleanup } from "../../lib/signal";
 import { Roll } from "../kit/roll";
-import { stepOnGrid, typedValue, type Direction } from "./model";
+import { stepOnGrid, typedValue, type Direction, type Field } from "./model";
 
 const HOLD_MS = 500;
 const REPEAT_MS = 150;
@@ -13,25 +16,35 @@ const KEYS: Record<string, [Direction, number]> = {
   PageDown: [-1, PAGE_STEPS],
 };
 
-export function Stepper(props: {
-  /** The field's name, such as "Warmup time", which its keys' names start with. */
+export function discardDraft(
+  event: KeyboardEvent & { currentTarget: HTMLInputElement },
+  shown: string,
+) {
+  const input = event.currentTarget;
+  if (event.key !== "Escape" || event.isComposing || input.value === shown) return false;
+  event.preventDefault();
+  input.value = shown;
+  return true;
+}
+
+interface StepperProps {
   label: () => string;
   value: () => number;
-  min: number;
-  max: () => number;
-  step(value: number, direction: Direction): number;
-  format(value: number): string;
-  parse(text: string): number | null;
-  /** Divides `value` into the spoken unit, so 1000 reads milliseconds as seconds. */
-  unit?: number;
-  /** The value is a few digits, so the field keeps 3ch and phones offer digits. */
-  count?: boolean;
   onChange(value: number): boolean;
-}): Node {
-  const unit = props.unit ?? 1;
-  const text = computed(() => props.format(props.value()));
-  // Handlers run outside any effect, so their reads subscribe to nothing.
-  const clamp = (value: number) => Math.min(props.max(), Math.max(props.min, value));
+}
+
+export function Stepper(
+  props: StepperProps &
+    ({ field: "streams" } | { field: Exclude<Field, "streams">; stageLimitMs: () => number }),
+): Node {
+  const { field: name } = props;
+  const count = name === "streams";
+  const [min, ceiling] = count ? ([1, MAX_STREAMS] as const) : DURATION_LIMITS[name];
+  const max =
+    props.field === "streams" || props.field === "warmupMs" ? () => ceiling : props.stageLimitMs;
+  const clamp = (value: number) => Math.min(max(), Math.max(min, value));
+  const unit = count ? 1 : 1000;
+  const text = computed(() => (count ? String(props.value()) : fmtStageTime(props.value())));
   let hold = 0;
   /** A touch that has not yet stepped steps as it lifts, unless the browser took it for a scroll. */
   let tap = false;
@@ -41,31 +54,27 @@ export function Stepper(props: {
     tap = false;
   };
   onCleanup(release);
-  /** Steps `times` times from `from`. A limit holds the value in place. */
-  const stepped = (from: number, direction: Direction, times = 1) => {
-    let next = from;
-    for (let i = 0; i < times; i++)
-      next = clamp(stepOnGrid(next, props.step(next, direction), direction));
-    return next;
-  };
   let field!: HTMLInputElement;
   /** What a step starts from: a typed draft (9 typed over 10 steps up to 10), else the value; text that is no value steps the value. */
   const origin = () => {
     const current = props.value();
     if (field.value === text.peek()) return current;
-    const { min, format, parse } = props;
-    return typedValue(field.value, current, { min, max: props.max(), format, parse });
+    const typed = typedValue(name, field.value);
+    return typed === null ? current : clamp(typed);
   };
   /** Applies `next` and shows what holds, which a typed draft gives way to. Returns whether it applied. */
   const apply = (next: number) => {
-    const current = props.value();
-    const applied = next === current || props.onChange(next);
-    field.value = props.format(applied ? next : current);
+    const applied = next === props.value() || props.onChange(next);
+    field.value = text.peek();
     return applied;
   };
-  const nudge = (direction: Direction, times = 1) => apply(stepped(origin(), direction, times));
+  const nudge = (direction: Direction, times = 1) => {
+    let next = origin();
+    for (let i = 0; i < times; i++) next = clamp(stepOnGrid(name, next, direction));
+    return apply(next);
+  };
   const atLimit = (direction: Direction) =>
-    direction > 0 ? props.value() >= props.max() : props.value() <= props.min;
+    direction > 0 ? props.value() >= max() : props.value() <= min;
 
   const key = (direction: Direction) => (
     <button
@@ -105,7 +114,7 @@ export function Stepper(props: {
   );
 
   return (
-    <span class={props.count ? "stepper count" : "stepper"}>
+    <span class={count ? "stepper count" : "stepper"}>
       {key(-1)}
       <span class="stepper-field">
         <input
@@ -113,34 +122,24 @@ export function Stepper(props: {
           role="spinbutton"
           autocomplete="off"
           spellcheck="false"
-          inputmode={props.count ? "numeric" : undefined}
+          inputmode={count ? "numeric" : undefined}
           value={text}
-          ref={(node) => {
-            field = node;
-          }}
+          ref={(node) => (field = node)}
           aria-label={props.label}
-          aria-valuemin={props.min / unit}
-          aria-valuemax={() => props.max() / unit}
+          aria-valuemin={min / unit}
+          aria-valuemax={() => max() / unit}
           aria-valuenow={() => props.value() / unit}
           aria-valuetext={text}
-          aria-invalid={() => String(props.value() > props.max())}
+          aria-invalid={() => String(props.value() > max())}
           onchange={() => apply(origin())}
           onkeydown={(event) => {
-            const input = event.currentTarget;
-            // Escape drops typed text first and keeps the sheet open. The next one closes it.
-            if (event.key === "Escape") {
-              if (input.value === text.peek()) return;
-              input.value = text.peek();
-              event.preventDefault();
-              return;
-            }
+            if (event.isComposing || discardDraft(event, text.peek())) return;
             const step = KEYS[event.key];
-            // Home and End reach the limits, as a spin button's do.
-            const limit =
-              event.key === "Home" ? props.min : event.key === "End" ? props.max() : null;
-            if (!step && limit === null) return;
+            if (step) nudge(...step);
+            else if (event.key === "Home") apply(min);
+            else if (event.key === "End") apply(max());
+            else return;
             event.preventDefault();
-            apply(step ? stepped(origin(), ...step) : limit!);
           }}
         />
         <span class="stepper-shown" aria-hidden="true">

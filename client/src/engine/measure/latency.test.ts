@@ -50,7 +50,14 @@ test("summaries taken while a stage runs equal one summary of the whole stage", 
     if (index % 3 === 1) live.summary();
   });
   expect(live.summary()).toEqual(whole.summary());
-  expect(whole.summary()).toMatchObject({ minMs: 1, maxMs: 40, p50Ms: 15 });
+  expect(whole.summary()).toMatchObject({
+    minMs: 1,
+    p10Ms: 5,
+    p50Ms: 15,
+    p90Ms: 30,
+    p95Ms: 40,
+    maxMs: 40,
+  });
 });
 
 test("only whole positive counts of lost probes count", () => {

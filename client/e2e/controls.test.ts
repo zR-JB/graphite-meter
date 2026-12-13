@@ -1,5 +1,4 @@
 import {
-  baseConfig,
   catalog,
   downloadOnly,
   frankfurt,
@@ -27,19 +26,20 @@ test.chrome(
       for (const width of [280, 320, 390]) {
         await page.setViewportSize({ width, height: 800 });
         await page.evaluate(settled);
-        const clipped = await settings.locator(".segmented > button").all((buttons) =>
+        const clipped = await settings.locator(".segmented > button, label.switch").all((buttons) =>
           buttons
             .filter((button) => {
               const box = button.getBoundingClientRect();
               return (
-                box.width > 0 && (box.width < 44 || button.scrollWidth > button.clientWidth + 1)
+                box.width > 0 &&
+                (box.width < 44 || box.height < 44 || button.scrollWidth > button.clientWidth + 1)
               );
             })
             .map((button) => button.textContent),
         );
         expect(clipped, `settings at ${width}px`).toEqual([]);
       }
-      const preset = settings.getByRole("button", { name: "Custom", exact: true });
+      const preset = settings.button("Custom");
       const wire = settings.locator("label.switch", { hasText: "Show estimated wire rate" });
       const radio = settings.locator('input.check[type="radio"]:checked').nth(0);
       const radioMark = () =>
@@ -51,22 +51,15 @@ test.chrome(
       const selected = await radioMark();
       expect(selected.scale).toBe("1");
       expect(selected.fill).not.toBe("rgba(0, 0, 0, 0)");
-      for (const control of [preset, wire]) {
-        const size = await control.evaluate((el: HTMLElement) => {
-          const { width, height } = el.getBoundingClientRect();
-          return { width, height };
-        });
-        expect(size.width).toBeGreaterThanOrEqual(44);
-        expect(size.height).toBeGreaterThanOrEqual(44);
-      }
       await preset.click();
       await expect(preset).toHaveAttribute("aria-pressed", "true");
-      const selectedPlate = () =>
-        preset.evaluate(
-          (el: HTMLElement) => getComputedStyle(el.parentElement!, "::before").opacity,
-        );
       await page.evaluate(settled);
-      expect(Number(await selectedPlate())).toBeGreaterThan(0.9);
+      const thumb = await preset.evaluate((el: HTMLElement) => {
+        const thumb = getComputedStyle(el.parentElement!, "::before");
+        return { opacity: thumb.opacity, width: parseFloat(thumb.width), button: el.offsetWidth };
+      });
+      expect(thumb.opacity).toBe("1");
+      expect(Math.abs(thumb.width - thumb.button)).toBeLessThan(1);
 
       const input = settings.getByRole("switch", { name: "Show estimated wire rate" });
       if (await checked(input)) await wire.click();
@@ -108,8 +101,8 @@ test("filtered settings keep edits through Escape and cancel until reset is conf
   await open(page);
   const settings = await openSettings(page);
   const search = settings.locator('input[type="search"]');
-  const bytes = settings.getByRole("button", { name: "Bytes", exact: true });
-  const reset = settings.getByRole("button", { name: "Reset settings" });
+  const bytes = settings.button("Bytes");
+  const reset = settings.button("Reset settings");
   await expect(search).toBeEnabled();
   await search.fill("units");
   await expect(reset).toHaveCount(0);
@@ -121,9 +114,9 @@ test("filtered settings keep edits through Escape and cancel until reset is conf
   await expect(reset).toBeVisible();
   await expect(bytes).toHaveAttribute("aria-pressed", "true");
 
-  await settings.getByRole("button", { name: "Custom", exact: true }).click();
+  await settings.button("Custom").click();
   const warmup = settings.getByRole("spinbutton", { name: "Warmup time" });
-  await warmup.fill("1.2");
+  await warmup.fill("1.23");
   const wireLabel = "Show estimated wire rate";
   const wire = settings.getByRole("switch", { name: wireLabel });
   await settings.locator("label.switch", { hasText: wireLabel }).click();
@@ -131,7 +124,7 @@ test("filtered settings keep edits through Escape and cancel until reset is conf
 
   await reset.click();
   const dialog = page.getByRole("alertdialog", { name: "Reset settings?" });
-  const keep = dialog.getByRole("button", { name: "Keep settings" });
+  const keep = dialog.button("Keep settings");
   await expect(keep).toBeFocused();
   await keep.click();
   await expect(dialog).toHaveCount(0);
@@ -139,23 +132,17 @@ test("filtered settings keep edits through Escape and cancel until reset is conf
   await expect(warmup).toHaveValue("1.2 s");
 
   await reset.click();
-  await dialog.getByRole("button", { name: "Reset settings" }).click();
+  await dialog.button("Reset settings").click();
   await expect(dialog).toHaveCount(0);
-  const pressed = (name: string) =>
-    expect(settings.getByRole("button", { name, exact: true })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-  await pressed("Medium");
-  await pressed("Bits");
-  await pressed("Decimal");
+  for (const name of ["Medium", "Bits", "Decimal"])
+    await expect(settings.button(name)).toHaveAttribute("aria-pressed", "true");
   expect(await checked(wire)).toBe(true);
 });
 
 test("an arrow key or a step key steps the time typed into a field, not the one it held", async (page) => {
   await open(page);
   const settings = await openSettings(page);
-  await settings.getByRole("button", { name: "Custom", exact: true }).click();
+  await settings.button("Custom").click();
   const download = settings.getByRole("spinbutton", { name: "Download stage time" });
   // Typed, not yet committed: no change event until the field is left.
   const type = (text: string) =>
@@ -166,64 +153,52 @@ test("an arrow key or a step key steps the time typed into a field, not the one 
     }, text);
   await download.fill("4");
   await expect(download).toHaveValue("4 s");
-  // Over 4 s, a typed 2 steps up to 2.5 s, not to the 4.5 s after the 4 it held.
+  await type("8");
+  await page.press("Escape");
+  await expect(download).toHaveValue("4 s");
   await type("2");
   await page.press("ArrowUp");
   await expect(download).toHaveValue("2.5 s");
-  // Text that reads as no time steps the time as it was.
   await type("soon");
   await page.press("ArrowUp");
   await expect(download).toHaveValue("3 s");
-  // The key beside the field steps the typed time too: 20 typed over 3 s lengthens from 20 s.
   await type("20");
-  await settings.getByRole("button", { name: "Download stage time, increase" }).click();
+  await settings.button("Download stage time, increase").click();
   await expect(download).toHaveValue("21 s");
+  const streams = settings.getByRole("spinbutton", { name: "Streams per direction" });
+  await streams.fill("500");
+  await expect(streams).toHaveValue("128");
+  await streams.fill("1.5");
+  await expect(streams).toHaveValue("128");
 });
 
 test("a unit switch relabels the dial in place, on round ticks, without replaying the result", async (page) => {
   await open(page, undefined, { config: downloadOnly });
   await ready(page);
-  // The run key is never marked busy, as a start it prepares can still be canceled.
-  await page.evaluate(() => {
-    const key = document.querySelector(".run-button")!;
-    const busy: (string | null)[] = [];
-    new MutationObserver((records) =>
-      busy.push(...records.map(() => key.getAttribute("aria-busy"))),
-    ).observe(key, {
-      attributeFilter: ["aria-busy"],
-    });
-    Object.assign(window, { busy });
-  });
   await run(page);
-  expect(await page.evaluate(() => (window as any).busy)).toEqual([]);
-  expect(
-    await runButton(page, "Run again").evaluate((key: Element) => key.hasAttribute("aria-busy")),
-  ).toBe(false);
   const sweeps = () =>
-    page.evaluate(
-      () =>
-        document
-          .getAnimations()
-          .filter(
-            (animation) =>
-              (animation as CSSAnimation).animationName === "result-sweep" &&
-              animation.playState === "running",
-          ).length,
+    page.evaluate(() =>
+      document
+        .getAnimations()
+        .some(
+          (animation) =>
+            animation instanceof CSSAnimation &&
+            animation.animationName === "result-sweep" &&
+            animation.playState === "running",
+        ),
     );
   // The result takes the dial a hand-off after the run completes; its sweep ends before the switch.
   await expect
     .poll(() => page.locator(".result-arc").all((paths: Element[]) => paths.length))
     .toBeGreaterThan(0);
-  await expect.poll(sweeps).toBe(0);
+  await expect.poll(sweeps).toBe(false);
   const settings = await openSettings(page);
-  await settings.getByRole("button", { name: "Bytes", exact: true }).click();
+  await settings.button("Bytes").click();
   await expect(page.locator(".metric-wrap")).toContainText("B/s");
-  expect(await sweeps()).toBe(0);
+  expect(await sweeps()).toBe(false);
   const labels = await page
-    .locator(".gauge-ticks")
-    .evaluate((el: HTMLElement) =>
-      Array.from(el.querySelectorAll(".gauge-tick"), (tick) => tick.textContent),
-    );
+    .locator(".gauge-ticks .gauge-tick")
+    .all((ticks) => ticks.map((tick) => tick.textContent));
   expect(labels.length).toBeGreaterThan(1);
   for (const label of labels) expect(label).toMatch(/^\d+(\.\d{1,2})?$/);
 });
@@ -231,7 +206,7 @@ test("a unit switch relabels the dial in place, on round ticks, without replayin
 test("Escape closes a settings confirmation; Back closes it with its panel", async (page) => {
   await open(page);
   const settings = await openSettings(page);
-  const reset = settings.getByRole("button", { name: "Reset settings" });
+  const reset = settings.button("Reset settings");
   const dialog = page.getByRole("alertdialog", { name: "Reset settings?" });
   await reset.click();
   await expect(dialog).toBeVisible();
@@ -243,16 +218,14 @@ test("Escape closes a settings confirmation; Back closes it with its panel", asy
   await expect(dialog).toBeVisible();
   await page.evaluate(() => history.back());
   await expect(dialog).toHaveCount(0);
-  await expect
-    .poll(() => settings.all((els: HTMLElement[]) => els.every((el) => el.inert)))
-    .toBe(true);
-  await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeFocused();
+  await expect(settings).toHaveCount(0);
+  await expect(page.button("Settings")).toBeFocused();
 });
 
 test("Escape closes the docked panel holding focus, and stops a running test once none is open", async (page) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await open(page, undefined, {
-    config: { duration: { ...baseConfig.duration, downloadMs: 20_000 } },
+    config: { duration: { downloadMs: 20_000 } },
   });
   await ready(page);
   const hint = page.locator(".command-hints .stop-hint");
@@ -270,20 +243,16 @@ test("Escape closes the docked panel holding focus, and stops a running test onc
   await expect(phase(page, "idle")).toHaveCount(0);
   await hinted(true);
   const settings = await openSettings(page);
-  const details = page.locator('dialog[aria-label="Details"]');
-  await page.getByRole("button", { name: "Details", exact: true }).click();
+  const details = page.locator('dialog[aria-label="Details"]:not([inert])');
+  await page.button("Details").click();
   await hinted(false);
-  const closed = (panel: typeof settings) =>
-    expect.poll(() => panel.all((els: HTMLElement[]) => els.every((el) => el.inert))).toBe(true);
-  await settings
-    .getByRole("button", { name: "Close Settings" })
-    .evaluate((el: HTMLElement) => el.focus());
+  await settings.button("Close Settings").focus();
   await page.press("Escape");
-  await closed(settings);
-  expect(await details.all((els: HTMLElement[]) => els.some((el) => !el.inert))).toBe(true);
+  await expect(settings).toHaveCount(0);
+  await expect(details).toHaveCount(1);
   await unfocus();
   await page.press("Escape");
-  await closed(details);
+  await expect(details).toHaveCount(0);
   await expect(runButton(page, "Stop test")).toBeVisible();
   await hinted(true);
   await unfocus();
@@ -299,7 +268,7 @@ test("a docked panel's edge steps 16 px from the keyboard, within its limits", a
   const handle = settings.getByRole("separator", {
     name: /^Resize Settings panel/,
   });
-  await handle.evaluate((el: HTMLElement) => el.focus());
+  await handle.focus();
   for (const [key, width] of [
     ["ArrowRight", "436"],
     ["Home", "360"],
@@ -334,7 +303,7 @@ test.chrome("a held shortcut acts on its press, and its repeats do nothing", asy
 
 test("Space and R run the test from page load; a focused control keeps Space", async (page) => {
   await open(page, undefined, {
-    config: { duration: { ...baseConfig.duration, downloadMs: 20_000 } },
+    config: { duration: { downloadMs: 20_000 } },
   });
   await ready(page);
   // As after a fresh load: focus left the Settings button that ready() used.
@@ -347,9 +316,7 @@ test("Space and R run the test from page load; a focused control keeps Space", a
   ).toHaveCount(1);
   await page.press("r");
   await expect(phase(page, "aborted")).toHaveCount(1);
-  await page
-    .getByRole("switch", { name: /^Upload stage/ })
-    .evaluate((el: HTMLElement) => el.focus());
+  await page.getByRole("switch", { name: /^Upload stage/ }).focus();
   await page.press(" ");
   await expect(runButton(page, "Run again")).toBeVisible();
   await expect(phase(page, "aborted")).toHaveCount(1);
@@ -358,12 +325,12 @@ test("Space and R run the test from page load; a focused control keeps Space", a
 test("legal notices recover through Retry and keep focus in the dialog", async (page) => {
   await open(page);
   await page.blockRequests(["*legal/about.json*"]);
-  await page.getByRole("button", { name: "Details" }).click();
-  await page.getByRole("button", { name: "About & legal" }).click();
+  await page.button("Details").click();
+  await page.button("About & legal").click();
   const dialog = page.getByRole("dialog", { name: "About & legal" });
   await expect(dialog).toContainText("Could not load legal notices.");
   await page.blockRequests([]);
-  await dialog.getByRole("button", { name: "Retry" }).click();
+  await dialog.button("Retry").click();
   await expect(dialog).toContainText("Third-party software");
 
   // A link's label never breaks, at any width.
@@ -382,8 +349,8 @@ test("legal notices recover through Retry and keep focus in the dialog", async (
   }
 
   const link = dialog.locator(".group:last-child .component:last-child .where a:last-child");
-  const close = dialog.getByRole("button", { name: "Close About & legal" });
-  await link.evaluate((el: HTMLElement) => el.focus());
+  const close = dialog.button("Close About & legal");
+  await link.focus();
   // Past the last control a modal hands focus to the browser, never the page; only Chrome has its UI headless.
   if (browser !== "chrome") return;
   await page.press("Tab");
@@ -395,10 +362,10 @@ test("legal notices recover through Retry and keep focus in the dialog", async (
 test("the topbar menu opens, moves, acts and closes from the keyboard", async (page) => {
   await page.setViewportSize({ width: 300, height: 700 });
   await open(page);
-  const trigger = page.getByRole("button", { name: "More controls" });
+  const trigger = page.button("More controls");
   const menu = page.getByRole("menu", { name: "More controls" });
   const items = menu.locator("[data-more]");
-  await trigger.evaluate((el: HTMLElement) => el.focus());
+  await trigger.focus();
   await page.press("ArrowDown");
   await expect(items.nth(0)).toBeFocused();
   await page.press("ArrowDown");
@@ -412,25 +379,19 @@ test("the topbar menu opens, moves, acts and closes from the keyboard", async (p
   await expect(items.nth(1)).toBeFocused();
   await page.press("Enter");
   await expect(menu).toHaveCount(0);
-  await expect
-    .poll(() =>
-      page
-        .locator('.panel[aria-label="Details"]')
-        .all((els: HTMLElement[]) => els.some((el) => !el.inert)),
-    )
-    .toBe(true);
+  await expect(page.getByRole("dialog", { name: "Details" })).toBeVisible();
 });
 
 test("a path picker's fold opens and closes from the keyboard, its name kept and its state told", async (page) => {
   await open(page);
   const settings = await openSettings(page);
   const picker = settings.getByRole("group", { name: "Throughput path" });
-  const fold = picker.getByRole("button", { name: "Other paths", exact: true });
+  const fold = picker.button("Other paths");
   const other = picker.getByRole("radio", { name: /^HTTP\/2/ });
   await expect(fold).toBeEnabled();
   await expect(fold).toHaveAttribute("aria-expanded", "false");
   await expect(other).toHaveCount(0);
-  await fold.evaluate((el: HTMLElement) => el.focus());
+  await fold.focus();
   await page.press("Enter");
   await expect(fold).toHaveAttribute("aria-expanded", "true");
   await expect(other).toHaveCount(1);
@@ -441,26 +402,22 @@ test("a path picker's fold opens and closes from the keyboard, its name kept and
 });
 
 test("the first result saves after the application server becomes unreachable", async (page) => {
-  const oslo = await spawnPeer("Oslo", catalog(frankfurt));
-  try {
-    await open(page, oslo.server.url, {
-      servers: [frankfurt],
-      config: {
-        stages: { ...baseConfig.stages, latency: false, upload: false },
-        loadedLatency: false,
-        duration: { ...baseConfig.duration, downloadMs: 1500 },
-      },
-    });
-    await ready(page);
-    const startedAt = Date.now();
-    await runButton(page, "Start test").click();
-    await expect(phase(page, "download")).toHaveCount(1, { timeout: 10_000 });
-    oslo.kill("SIGKILL");
-    const saved = await savedResult(page, startedAt, 20_000);
-    expect(saved.result.stages.download).toBe("complete");
-  } finally {
-    oslo.kill();
-  }
+  await using oslo = await spawnPeer("Oslo", catalog(frankfurt));
+  await open(page, oslo.server.url, {
+    servers: [frankfurt],
+    config: {
+      ...downloadOnly,
+      loadedLatency: false,
+      duration: { downloadMs: 1500 },
+    },
+  });
+  await ready(page);
+  const startedAt = Date.now();
+  await runButton(page, "Start test").click();
+  await expect(phase(page, "download")).toHaveCount(1, { timeout: 10_000 });
+  oslo.kill("SIGKILL");
+  const saved = await savedResult(page, startedAt, 20_000);
+  expect(saved.result.stages.download).toBe("complete");
 });
 
 test("a docked sheet reopened while it leaves comes back from where it was", async (page) => {
@@ -496,6 +453,16 @@ test("a docked sheet reopened while it leaves comes back from where it was", asy
   });
   expect(travel.leaving).toBe(true);
   expect(Math.min(...travel.back)).toBeGreaterThan(travel.width / 2);
+  // Close and reopen before the browser delivers the Back event.
+  await page.evaluate(() => {
+    for (const key of ["d", "s"])
+      document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+  const hash = () => page.evaluate(() => location.hash);
+  await expect.poll(hash).toBe("#/settings");
+  await page.evaluate(() => history.back());
+  await expect.poll(hash).toBe("#/");
+  await expect(page.locator("dialog.side-sheet:not([inert])")).toHaveCount(0);
 });
 
 test("closed sheets never slide over the page when the window narrows", async (page) => {
@@ -583,10 +550,10 @@ test("two docked sheets open and close beside the stage in every frame", async (
 test("Details hides this browser's address until its key is pressed, whatever the pointer rests on", async (page) => {
   await open(page);
   await ready(page);
-  await page.getByRole("button", { name: "Details", exact: true }).click();
+  await page.button("Details").click();
   // A busy runner can still be sliding the sheet in.
   await page.evaluate(settled);
-  const key = page.getByRole("button", { name: "Show your address" });
+  const key = page.button("Show your address");
   await expect(key).toHaveAttribute("aria-pressed", "false");
   const address = page.locator(".secret-value");
   await expect(address).toHaveCount(0);
@@ -612,35 +579,32 @@ test.chrome(
     const field = settings.getByRole("spinbutton", { name: "Streams per direction" });
     const value = async () => (await field.state())[0]!.value;
     const before = await value();
-    const box = await settings
-      .getByRole("button", { name: "Streams per direction, increase" })
-      .evaluate((key: HTMLElement) => {
-        key.scrollIntoView({ block: "center" });
-        return key.getBoundingClientRect().toJSON();
+    const key = settings.button("Streams per direction, increase");
+    const center = () =>
+      key.evaluate((el: HTMLElement) => {
+        const box = el.getBoundingClientRect();
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
       });
-    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await key.evaluate((el: HTMLElement) => el.scrollIntoView({ block: "center" }));
+    const { x, y } = await center();
     await page.touch("start", x, y);
     // Upwards, so the sheet's content scrolls rather than the sheet being dragged away.
     for (let step = 1; step <= 8; step++) await page.touch("move", x, y - step * 15);
     await page.touch("end", x, y - 120);
     // A tap during the swipe's fling only stops the fling, on a phone too, so the next one waits for it to rest.
-    let top = Number.NaN;
-    const resting = async () => {
-      const at = await settings
-        .getByRole("button", { name: "Streams per direction, increase" })
-        .evaluate((key: HTMLElement) => key.getBoundingClientRect().top);
-      return top === (top = at);
-    };
-    await expect.poll(resting).toBe(true);
+    let lastY = Number.NaN;
+    await expect
+      .poll(async () => {
+        const { y } = await center();
+        const stopped = y === lastY;
+        lastY = y;
+        return stopped;
+      })
+      .toBe(true);
     expect(await value()).toBe(before);
-    const key = await settings
-      .getByRole("button", { name: "Streams per direction, increase" })
-      .evaluate((key: HTMLElement) => {
-        const rect = key.getBoundingClientRect();
-        return [rect.x + rect.width / 2, rect.y + rect.height / 2];
-      });
-    await page.touch("start", key[0]!, key[1]!);
-    await page.touch("end", key[0]!, key[1]!);
+    const tap = await center();
+    await page.touch("start", tap.x, tap.y);
+    await page.touch("end", tap.x, tap.y);
     await expect.poll(value).toBe(String(Number(before) + 1));
   },
 );

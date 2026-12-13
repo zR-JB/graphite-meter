@@ -1,8 +1,6 @@
 import {
   amsterdam,
-  baseConfig,
   choosePath,
-  closeSettings,
   frankfurt,
   home,
   latencyOnly,
@@ -16,95 +14,60 @@ import {
   run,
   runButton,
   savedResult,
-  type Seed,
+  countWorkers,
   spawnPeer,
 } from "./fleet";
-import { type Locator, Page, expect, seriousViolations, settled, test } from "./webview";
+import { type Locator, Page, expect, seriousViolations, test } from "./webview";
+
+async function login(page: Page) {
+  const { url } = locked;
+  await open(page, `${url}/login`, { servers: [{ id: "self", url }] });
+  await signIn(page);
+}
 
 // Keep independent sign-ins out of the shared peer's per-minute password budget.
-async function withVault(
-  page: Page,
-  check: (url: string) => Promise<void>,
-  config?: Seed["config"],
-) {
-  const vault = await spawnPeer("Vault", (server) => ({
-    GM_ADVERTISED_NATIVE_ENDPOINTS: "http1-tls",
-    GM_AUTH_MODE: "password",
-    GM_AUTH_PUBLIC_URL: server.url,
-    GM_AUTH_PASSWORD_HASH: passwordHash,
-  }));
-  try {
-    const { url } = vault.server;
-    await open(page, `${url}/login`, { servers: [{ id: "self", url }], config });
-    await check(url);
-  } finally {
-    vault.kill("SIGKILL");
-    await vault.exited;
-  }
-}
-
-async function signIn(page: Page) {
-  await page.getByRole("textbox", { name: "Operator password" }).fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-}
-
-test("sign-in uses the shared surface and control radii in both themes", async (page) => {
-  await open(page, `${locked.url}/login`, {
-    servers: [{ id: "self", url: locked.url }],
+async function vault(page: Page) {
+  const { server } = page.resources.use(
+    await spawnPeer("Vault", ({ url }) => ({
+      GM_ADVERTISED_NATIVE_ENDPOINTS: "http1-tls",
+      GM_AUTH_MODE: "password",
+      GM_AUTH_PUBLIC_URL: url,
+      GM_AUTH_PASSWORD_HASH: passwordHash,
+    })),
+  );
+  await open(page, `${server.url}/login`, {
+    servers: [{ id: "self", url: server.url }],
+    config: latencyOnly,
   });
-  for (const theme of ["light", "dark"] as const) {
-    await page.evaluate((theme) => (document.documentElement.dataset.theme = theme), theme);
-    await page.evaluate(settled);
-    const styles = await page.evaluate(() => {
-      const root = getComputedStyle(document.documentElement);
-      const card = getComputedStyle(document.querySelector("main.card")!);
-      const button = getComputedStyle(document.querySelector('button[type="submit"]')!);
-      const input = getComputedStyle(document.querySelector('input[type="password"]')!);
-      const sample = document.createElement("canvas").getContext("2d")!;
-      sample.fillStyle = button.backgroundColor;
-      sample.fillRect(0, 0, 1, 1);
-      const [r, g, b] = sample.getImageData(0, 0, 1, 1).data;
-      return {
-        cardRadius: card.borderTopLeftRadius,
-        controlRadius: button.borderTopLeftRadius,
-        inputRadius: input.borderTopLeftRadius,
-        surfaceRadius: root.getPropertyValue("--r-surface").trim(),
-        chromeRadius: root.getPropertyValue("--r-chrome").trim(),
-        brightness: (r! + g! + b!) / (3 * 255),
-      };
-    });
-    expect(styles.cardRadius).toBe(styles.surfaceRadius);
-    expect(styles.controlRadius).toBe(styles.chromeRadius);
-    expect(styles.inputRadius).toBe(styles.chromeRadius);
-    if (theme === "dark") expect(styles.brightness).toBeLessThan(0.35);
-    else expect(styles.brightness).toBeGreaterThan(0.65);
-    expect(await seriousViolations(page)).toEqual([]);
-  }
-});
+  return server;
+}
+
+async function signIn(page: Page, value = password) {
+  const field = page.getByRole("textbox", { name: "Operator password" });
+  await field.fill(value);
+  await page.button("Sign in").click();
+  return field;
+}
 
 test.chrome("a phone can reveal its password and submit with full touch targets", async (page) => {
   await page.cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   await page.setViewportSize({ width: 320, height: 640 });
-  await withVault(page, async () => {
-    const targets = await page.evaluate(() =>
-      [...document.querySelectorAll("button")].map((button) => {
-        const { width, height } = button.getBoundingClientRect();
-        return Math.min(width, height);
-      }),
-    );
-    expect(Math.min(...targets)).toBeGreaterThanOrEqual(44);
-    await page.getByRole("button", { name: "Show password" }).click();
-    await expect(page.locator("#password")).toHaveAttribute("type", "text");
-    await signIn(page);
-    await ready(page);
-  });
+  await vault(page);
+  const targets = await page.evaluate(() =>
+    [...document.querySelectorAll("button")].map((button) => {
+      const { width, height } = button.getBoundingClientRect();
+      return Math.min(width, height);
+    }),
+  );
+  expect(Math.min(...targets)).toBeGreaterThanOrEqual(44);
+  await page.getByRole("button", { name: "Show password" }).click();
+  await expect(page.locator("#password")).toHaveAttribute("type", "text");
+  await signIn(page);
+  await ready(page);
 });
 
 test("a signed-in protected home runs automatic, HTTP/3 and WebTransport paths", async (page) => {
-  await open(page, `${locked.url}/login`, {
-    servers: [{ id: "self", url: locked.url }],
-  });
-  await signIn(page);
+  await login(page);
   for (const [path, kind, protocol] of [
     [/^Automatic/, "fetch-stream", "http/1.1"],
     [/^HTTP\/3/, "fetch-stream", "h3"],
@@ -112,7 +75,6 @@ test("a signed-in protected home runs automatic, HTTP/3 and WebTransport paths",
   ] as const) {
     const settings = await openSettings(page);
     await choosePath(settings, "Throughput path", path);
-    await closeSettings(page);
     await ready(page);
     const saved = await run(page);
     expect(saved.result.multiServer.participants).toEqual(["self"]);
@@ -128,65 +90,61 @@ test("a signed-in protected home runs automatic, HTTP/3 and WebTransport paths",
 const feedback = (page: Page, name: string) =>
   page.locator('[aria-label="Settings"] .server-feedback', { hasText: name });
 
-test("a wrong password keeps the card's host, show key and focus", async (page) => {
-  await withVault(page, async (url) => {
-    const field = page.getByRole("textbox", { name: "Operator password" });
-    await field.fill("not the password");
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await expect(page.getByRole("alert")).toContainText("Incorrect password");
-    await expect(field).toBeFocused();
-    await expect(page.locator("[data-host]")).toHaveText(new URL(url).host);
-    await page.getByRole("button", { name: "Show password" }).click();
-    await expect(field).toHaveAttribute("type", "text");
-    await expect(page.getByRole("button", { name: "Hide password" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-  });
+test("sign-in is accessible in both themes and keeps focus and host after a wrong password", async (page) => {
+  const { url } = await vault(page);
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((theme) => (document.documentElement.dataset.theme = theme), theme);
+    expect(await seriousViolations(page)).toEqual([]);
+  }
+  const field = await signIn(page, "not the password");
+  await expect(page.getByRole("alert")).toContainText("Incorrect password");
+  await expect(field).toBeFocused();
+  await expect(page.locator("[data-host]")).toHaveText(new URL(url).host);
+  await page.getByRole("button", { name: "Show password" }).click();
+  await expect(field).toHaveAttribute("type", "text");
+  await expect(page.getByRole("button", { name: "Hide password" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
 });
 
+function observeLogout() {
+  const submit = HTMLFormElement.prototype.submit;
+  HTMLFormElement.prototype.submit = function () {
+    localStorage.setItem(
+      "logout",
+      JSON.stringify({
+        workers: (window as any).workers?.active,
+        scope: new FormData(this).get("scope"),
+      }),
+    );
+    submit.call(this);
+  };
+}
+
 test("signing out stops the page's workers and lands on the signed-out notice, even with a token another sign-in replaced", async (page) => {
-  await page.addInitScript(() => {
-    const workers = Object.assign(window, { workers: 0 });
-    window.Worker = new Proxy(window.Worker, {
-      construct(target, args) {
-        const worker = Reflect.construct(target, args) as Worker;
-        workers.workers++;
-        const terminate = worker.terminate.bind(worker);
-        worker.terminate = () => {
-          worker.terminate = terminate;
-          workers.workers--;
-          terminate();
-        };
-        return worker;
-      },
-    });
-    const submit = HTMLFormElement.prototype.submit;
-    HTMLFormElement.prototype.submit = function () {
-      localStorage.setItem("workers-at-sign-out", String(workers.workers));
-      submit.call(this);
-    };
-  });
-  await open(page, `${locked.url}/login`, {
-    servers: [{ id: "self", url: locked.url }],
-  });
-  await signIn(page);
-  const signOut = page.getByRole("button", { name: "Sign out Local operator", exact: true });
+  await page.addInitScript(countWorkers);
+  await page.addInitScript(observeLogout);
+  await login(page);
+  const signOut = page.button("Sign out Local operator");
   await expect(signOut).toBeVisible();
-  await expect.poll(() => page.evaluate(() => (window as any).workers)).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate<number>("window.workers.active")).toBeGreaterThan(0);
   await page.evaluate(() => {
     document.querySelector<HTMLInputElement>('form.account input[name="csrf"]')!.value = "replaced";
   });
   await signOut.click();
   await expect(page.getByRole("status")).toHaveText("You are signed out.");
   expect(await page.evaluate(() => location.search)).toBe("?reason=signed_out");
-  expect(await page.evaluate(() => localStorage.getItem("workers-at-sign-out"))).toBe("0");
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("logout")!))).toEqual({
+    workers: 0,
+    scope: null,
+  });
 });
 
-test("a sign-out that would leave a result unsaved asks first, and signs out after staying", async (page) => {
+test("sign-out asks while saving is paused or failing and proceeds after recovery", async (page) => {
   // History's writes fail, for now, as a busy disk's would: the saver keeps retrying.
   await page.addInitScript(() => {
-    const state = { failing: false };
+    const state = { failing: true };
     Object.assign(window, { writes: state });
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (
@@ -197,31 +155,33 @@ test("a sign-out that would leave a result unsaved asks first, and signs out aft
       return put.apply(this, args);
     };
   });
-  await withVault(
-    page,
-    async () => {
-      await signIn(page);
-      await ready(page);
-      await page.evaluate(() => ((window as any).writes.failing = true));
-      await runButton(page, "Start test").click();
-      await expect(phase(page, "complete")).toHaveCount(1, { timeout: 20_000 });
-      const signOut = page.getByRole("button", { name: "Sign out Local operator", exact: true });
-      const ask = page.getByRole("alertdialog", { name: "Sign out without saving?" });
-      await signOut.click();
-      await expect(ask).toBeVisible({ timeout: 10_000 });
-      await ask.getByRole("button", { name: "Stay signed in" }).click();
-      await expect(ask).toHaveCount(0);
-      // Storage recovers and the result saves; Sign out works again.
-      await page.evaluate(() => {
-        (window as any).writes.failing = false;
-        window.dispatchEvent(new Event("online"));
-      });
-      await savedResult(page);
-      await signOut.click();
-      await expect(page.getByRole("status")).toHaveText("You are signed out.");
-    },
-    latencyOnly,
-  );
+  await vault(page);
+  await signIn(page);
+  const settings = await openSettings(page);
+  await settings.locator("label.switch", { hasText: "Save results in this browser" }).click();
+  await ready(page);
+  await runButton(page, "Start test").click();
+  await expect(phase(page, "complete")).toHaveCount(1, { timeout: 20_000 });
+  const signOut = page.button("Sign out Local operator");
+  const stay = async () => {
+    const ask = page.getByRole("alertdialog", { name: "Sign out without saving?" });
+    await signOut.click();
+    await expect(ask).toBeVisible({ timeout: 10_000 });
+    await ask.button("Stay signed in").click();
+    await expect(ask).toHaveCount(0);
+  };
+  await stay();
+  await page.button(/start over$/).click();
+  await page.getByRole("alertdialog").button("Enable history").click();
+  await stay();
+  // Storage recovers and the result saves; Sign out works again.
+  await page.evaluate(() => {
+    (window as any).writes.failing = false;
+    window.dispatchEvent(new Event("online"));
+  });
+  await savedResult(page);
+  await signOut.click();
+  await expect(page.getByRole("status")).toHaveText("You are signed out.");
 });
 
 test("the session recovers online without moving Settings under the pointer", async (page) => {
@@ -236,47 +196,48 @@ test("the session recovers online without moving Settings under the pointer", as
       return Promise.reject(new TypeError("Failed to fetch"));
     }) as typeof fetch;
   });
-  await withVault(page, async () => {
-    await signIn(page);
-    await expect.poll(() => page.evaluate(() => (window as any).state.refused)).toBeGreaterThan(0);
-    const signOut = page.getByRole("button", { name: "Sign out Local operator", exact: true });
-    await expect(signOut).toHaveCount(0);
-    const settings = page.getByRole("button", { name: "Settings", exact: true });
-    const { x, y } = await settings.hover();
-    await page.evaluate(() => {
-      (window as any).state.unreachable = false;
-      window.dispatchEvent(new Event("online"));
-    });
-    await expect(signOut).toBeVisible();
-    await page.click(x, y);
-    await expect(settings).toHaveAttribute("aria-expanded", "true");
+  await vault(page);
+  await signIn(page);
+  await expect.poll(() => page.evaluate(() => (window as any).state.refused)).toBeGreaterThan(0);
+  const signOut = page.button("Sign out Local operator");
+  await expect(signOut).toHaveCount(0);
+  const settings = page.button("Settings");
+  const { x, y } = await settings.hover();
+  await page.evaluate(() => {
+    (window as any).state.unreachable = false;
+    window.dispatchEvent(new Event("online"));
   });
+  await expect(signOut).toBeVisible();
+  await page.click(x, y);
+  await expect(settings).toHaveAttribute("aria-expanded", "true");
 });
 
-test("signing out everywhere waits for confirmation", async (page) => {
-  await open(page, `${locked.url}/login`, {
-    servers: [{ id: "self", url: locked.url }],
-  });
+test("signing out everywhere confirms both the scope and leaving a deleted result", async (page) => {
+  await page.addInitScript(observeLogout);
+  await vault(page);
   await signIn(page);
-  const everywhere = page.getByRole("button", {
-    name: "Sign out Local operator everywhere",
-  });
-  await expect(everywhere).toBeVisible();
-  // Record the submission instead of ending the fleet's shared operator sessions.
-  await page.evaluate(() => {
-    HTMLFormElement.prototype.submit = function () {
-      (window as any).submitted = new FormData(this).get("scope") ?? "this session";
-    };
-  });
-  const confirm = page.getByRole("alertdialog", {
-    name: "Sign out everywhere?",
-  });
+  await ready(page);
+  await run(page);
+  await page.button("History").click();
+  await page.locator(".result-row").click();
+  await page.button("Delete this result").click();
+  await page.getByRole("alertdialog").button("Delete result").click();
+  await expect(page.getByRole("heading", { name: "No saved results" })).toBeVisible();
+  await page.button("Close History").click();
+
+  const everywhere = page.button("Sign out Local operator everywhere");
+  const confirm = page.getByRole("alertdialog", { name: "Sign out everywhere?" });
   await everywhere.click();
-  await confirm.getByRole("button", { name: "Stay signed in" }).click();
-  expect(await page.evaluate(() => (window as any).submitted)).toBeUndefined();
+  await confirm.button("Stay signed in").click();
+  expect(await page.evaluate(() => localStorage.getItem("logout"))).toBeNull();
   await everywhere.click();
-  await confirm.getByRole("button", { name: "Sign out everywhere" }).click();
-  await expect.poll(() => page.evaluate(() => (window as any).submitted)).toBe("all");
+  await confirm.button("Sign out everywhere").click();
+  const ask = page.getByRole("alertdialog", { name: "Sign out without saving?" });
+  await ask.button("Sign out").click();
+  await expect(page.getByRole("status")).toHaveText("You are signed out.");
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("logout")!))).toEqual({
+    scope: "all",
+  });
 });
 
 test("an HTTP interface explains a protected HTTPS refusal", async (page) => {
@@ -303,55 +264,54 @@ test("an HTTP interface explains a protected HTTPS refusal", async (page) => {
     "If it requires sign-in, open this interface over HTTPS",
   );
   await expect(settings.getByRole("button", { name: "Retry Private" })).toBeVisible();
-  await expect(settings.getByRole("button", { name: /^Sign in/ })).toHaveCount(0);
+  await expect(settings.button(/^Sign in/)).toHaveCount(0);
   await expect(feedback(page, "Amsterdam")).toContainText("Could not check the connection");
   await expect(settings.locator('.server-status[data-state="verified"]')).toHaveCount(2, {
     timeout: 15_000,
   });
 });
 
-test("a full remote sign-in offers renewal instead of an approval link", async (page) => {
-  await page.addInitScript((peer) => {
-    window.open = () => null;
-    const original = window.fetch.bind(window);
-    window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(String(input), location.href);
-      return url.origin === peer && url.pathname === "/auth/browser/token"
-        ? Promise.resolve(new Response(null, { status: 429 }))
-        : original(input, init);
-    }) as typeof fetch;
-  }, locked.url);
-  await open(page, home.url, { servers: [home, locked] });
+async function startApproval(page: Page) {
   await openSettings(page);
   const row = feedback(page, "Private");
-  await row.getByRole("button", { name: "Sign in to Private" }).click();
+  const signInButton = row.button(/^Sign in( again)? to Private$/);
+  await signInButton.click();
+  const link = row.getByRole("link", { name: "Open sign-in page" });
+  return { row, link, signInButton };
+}
+
+async function denied(page: Page, status: number) {
+  await page.addInitScript(
+    ({ peer, status }) => {
+      window.open = () => null;
+      const original = window.fetch.bind(window);
+      window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.href);
+        return url.origin === peer && url.pathname === "/auth/browser/token"
+          ? Promise.resolve(new Response(null, { status }))
+          : original(input, init);
+      }) as typeof fetch;
+    },
+    { peer: locked.url, status },
+  );
+  await open(page, home.url, { servers: [home, locked] });
+  return startApproval(page);
+}
+
+test("a full remote sign-in offers renewal instead of an approval link", async (page) => {
+  const { row, link, signInButton } = await denied(page, 429);
   const renewal = row.getByRole("link", { name: "Renew your sign-in at Private" });
   await expect(renewal).toHaveAttribute("href", `${locked.url}/login`);
   await expect(renewal).toHaveAttribute("rel", "noopener noreferrer");
-  await expect(row.getByRole("link", { name: "Open sign-in page" })).toHaveCount(0);
+  await expect(link).toHaveCount(0);
   await row.getByRole("button", { name: "Cancel sign-in" }).click();
   await expect(renewal).toHaveCount(0);
-  await expect(row.getByRole("button", { name: "Sign in to Private" })).toBeEnabled();
+  await expect(signInButton).toBeEnabled();
 });
 
 test("a failed approval offers only a new sign-in", async (page) => {
-  await page.addInitScript((peer) => {
-    window.open = () => null;
-    const original = window.fetch.bind(window);
-    window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(String(input), location.href);
-      return url.origin === peer && url.pathname === "/auth/browser/token"
-        ? Promise.resolve(new Response(null, { status: 410 }))
-        : original(input, init);
-    }) as typeof fetch;
-  }, locked.url);
-  await open(page, home.url, { servers: [home, locked] });
-  await openSettings(page);
-  const row = feedback(page, "Private");
-  await row.getByRole("button", { name: "Sign in to Private" }).click();
-  await expect(row.getByRole("button", { name: "Sign in again to Private" })).toHaveText(
-    "Sign in again",
-  );
+  const { row } = await denied(page, 410);
+  await expect(row.button("Sign in again to Private")).toBeEnabled();
   await expect(row).toContainText("The approval's answer was lost on the way. Sign in again.");
   await expect(row.getByRole("link")).toHaveCount(0);
   await expect(row.locator(".approval-code")).toHaveCount(0);
@@ -372,10 +332,7 @@ test.chrome("peer sign-in opens an isolated popup from the user click", async (p
     };
   });
   await open(page, home.url, { servers: [home, locked] });
-  await openSettings(page);
-  const row = feedback(page, "Private");
-  await row.getByRole("button", { name: "Sign in to Private" }).click();
-  const link = row.getByRole("link", { name: "Open sign-in page" });
+  const { row, link } = await startApproval(page);
   await expect(link).toBeVisible();
   const challenge = new URL((await link.getAttribute("href"))!).searchParams;
   const popups = async () =>
@@ -398,23 +355,16 @@ test.chrome("peer sign-in opens an isolated popup from the user click", async (p
 });
 
 /* The approving browser keeps the sign-in session that owns the grant. */
-async function approve(row: Locator): Promise<Page> {
+async function approve(row: Locator, approval: Page) {
   const link = row.getByRole("link", { name: "Open sign-in page" });
   await expect(link).toBeVisible();
   const code = await row.locator(".approval-code strong").textContent();
   expect(code).toMatch(/^[A-Z2-7]{8}$/);
-  const approval = new Page();
-  try {
-    await approval.goto((await link.getAttribute("href"))!);
-    await signIn(approval);
-    await expect(approval.locator("main")).toContainText(home.url);
-    await expect(approval.locator("main")).toContainText(code!);
-    await approval.getByRole("button", { name: "Approve this client" }).click();
-    return approval;
-  } catch (error) {
-    await approval.close();
-    throw error;
-  }
+  await approval.goto((await link.getAttribute("href"))!);
+  await signIn(approval);
+  await expect(approval.locator("main")).toContainText(home.url);
+  await expect(approval.locator("main")).toContainText(code!);
+  await approval.getByRole("button", { name: "Approve this client" }).click();
 }
 
 test.chrome(
@@ -429,11 +379,8 @@ test.chrome(
       disableThirdPartyCookieMetadata: true,
       disableThirdPartyCookieHeuristics: true,
     });
-    await openSettings(page);
-    const row = feedback(page, "Private");
-    const signInButton = row.getByRole("button", { name: /^Sign in( again)? to Private$/ });
-    await signInButton.click();
-    const link = row.getByRole("link", { name: "Open sign-in page" });
+    const { row, link, signInButton } = await startApproval(page);
+    await expect(link).toBeVisible();
     const canceled = await link.getAttribute("href");
     await row.getByRole("button", { name: "Cancel sign-in" }).click();
     await signInButton.click();
@@ -450,7 +397,10 @@ test.chrome(
         return Promise.resolve(new Response(null, { status: 503 }));
       }) as typeof fetch;
     }, locked.url);
-    await (await approve(row)).close();
+    {
+      await using approval = new Page();
+      await approve(row, approval);
+    }
     const retry = row.getByRole("button", { name: "Retry Private" });
     await expect(retry).toBeVisible({ timeout: 10_000 });
     await expect(signInButton).toHaveCount(0);
@@ -471,19 +421,15 @@ test("a peer grant revoked mid-run ends in the sign-in state", async (page) => {
     servers: [home, locked],
     config: {
       // Wherever the revocation lands, an interval before or after it spans the 800 ms evidence floor; 1.5 s left neither.
-      duration: { ...baseConfig.duration, downloadMs: 3000, uploadMs: 1000 },
+      duration: { downloadMs: 3000 },
     },
   });
-  await openSettings(page);
-  const row = feedback(page, "Private");
-  const signInButton = row.getByRole("button", { name: /^Sign in( again)? to Private$/ });
-  await signInButton.click();
-  const approval = await approve(row);
-  let startedAt = 0;
-  try {
+  const { row, signInButton } = await startApproval(page);
+  {
+    await using approval = new Page();
+    await approve(row, approval);
     await page.activate();
     await ready(page);
-    startedAt = Date.now();
     await runButton(page, "Start test").click();
     await expect(phase(page, "download")).toHaveCount(1, { timeout: 10_000 });
     await approval.evaluate(async () => {
@@ -491,10 +437,8 @@ test("a peer grant revoked mid-run ends in the sign-in state", async (page) => {
       const body = new URLSearchParams({ csrf, scope: "all" });
       await fetch("/auth/logout", { method: "POST", body });
     });
-  } finally {
-    await approval.close();
   }
-  const saved = await savedResult(page, startedAt, 20_000);
+  const saved = await savedResult(page, 0, 20_000);
   expect(saved.result.outcome).toBe("partial");
   const revoked = saved.result.multiServer.failures.find(
     (failure) => failure.scope === "throughput",

@@ -1,6 +1,5 @@
 // The Test servers checklist and what stands in its way, with each server's Retry or Sign in.
 import type { App } from "../../app/app";
-import type { Approval } from "../../engine/net/servers";
 import { MAX_SELECTED } from "../../engine/types";
 import type { CatalogEntry } from "../../protocol/documents";
 import { For, Show } from "../../lib/dom";
@@ -8,7 +7,7 @@ import { computed, onCleanup, signal, type Read } from "../../lib/signal";
 import { fmtMs } from "../../view/format";
 import { preflightNote, READINESS, serverLabel, TIP } from "../../view/words";
 import { announceChanges } from "../kit/announce";
-import { clip, tip } from "../kit/tip";
+import { tip } from "../kit/tip";
 
 export function ServerSelection(props: { app: App; locked: Read<boolean> }): Node {
   const { servers } = props.app;
@@ -16,11 +15,11 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
   const entries = computed(() => servers.catalog()?.servers ?? []);
   const retrying = signal<ReadonlySet<string>>(new Set());
   const rows = new Map<string, HTMLLabelElement>();
-  /** One server's view, which keeps its identity while another server's changes. */
-  const viewOf = (id: string) => computed(() => servers.views().get(id));
-  /** As its discovery names it, else as the catalog does. */
-  const identity = (entry: Read<CatalogEntry>, view: ReturnType<typeof viewOf>) =>
-    computed(() => view()?.server ?? entry());
+  const row = (entry: Read<CatalogEntry>) => {
+    const { id } = entry.peek();
+    const view = computed(() => servers.views().get(id));
+    return { id, view, server: computed(() => view()?.server ?? entry()) };
+  };
 
   // The list states a sign-in, and with several servers a failure; a single failed server's paths speak for it.
   const problems = computed(() => {
@@ -60,9 +59,7 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
   }
 
   const choice = (entry: Read<CatalogEntry>) => {
-    const { id } = entry.peek();
-    const view = viewOf(id);
-    const server = identity(entry, view);
+    const { id, view, server } = row(entry);
     const checked = computed(() => servers.upcoming().includes(id));
     const readiness = computed(() => view()?.readiness);
     const status = computed(() => {
@@ -108,14 +105,13 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
           aria-describedby={() => (preflight() ? "settings-preflight-note" : undefined)}
           onchange={(event) => {
             // The row shows what the selection keeps.
-            event.currentTarget.checked = checked.peek();
             const selected = servers.upcoming.peek();
-            servers.apply(
-              checked.peek() ? selected.filter((each) => each !== id) : [...selected, id],
-            );
+            const active = checked.peek();
+            event.currentTarget.checked = active;
+            servers.apply(active ? selected.filter((each) => each !== id) : [...selected, id]);
           }}
         />
-        <span class="server-name" ref={clip()}>
+        <span class="server-name">
           {() => server().name}
           {() =>
             serverLabel(server()) === server().name ? null : <small>{server().location}</small>
@@ -143,13 +139,11 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
   };
 
   const problem = (entry: Read<CatalogEntry>) => {
-    const { id } = entry.peek();
-    const view = viewOf(id);
-    const server = identity(entry, view);
+    const { id, view, server } = row(entry);
     const name = () => server().name;
     const pending = computed(() => retrying().has(id));
     const signIn = computed(() => view()?.readiness === "sign-in");
-    const approval = computed((): Exclude<Approval, { state: "idle" }> | null => {
+    const approval = computed(() => {
       const current = servers.approval();
       return current.state !== "idle" && current.id === id ? current : null;
     });
@@ -157,8 +151,14 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
       const state = approval()?.state;
       return state === "preparing" || state === "waiting";
     });
-    const renew = computed(() => approval()?.state === "renew");
-    const failed = computed(() => approval()?.state === "failed");
+    const renew = () => approval()?.state === "renew";
+    const failed = () => approval()?.state === "failed";
+    const login = () => signIn() || renew();
+    const action = computed(() => {
+      if (!login()) return pending() ? READINESS.checking.label : "Retry";
+      if (waiting()) return "Waiting for approval…";
+      return failed() ? "Sign in again" : "Sign in";
+    });
     const message = computed(() =>
       pending()
         ? `Checking ${name()}…`
@@ -184,85 +184,63 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
             return <span class="enter">{message}</span>;
           }}
         </p>
-        {() =>
-          signIn() || renew() ? (
-            <button
-              class="btn"
-              type="button"
-              disabled={() => locked() || waiting()}
-              aria-label={() =>
-                waiting()
-                  ? `Waiting for approval from ${name()}`
-                  : `Sign in${failed() ? " again" : ""} to ${name()}`
-              }
-              // The sign-in window must open within this click.
-              onclick={() => servers.signIn(id)}
-            >
-              {() => (waiting() ? "Waiting for approval…" : failed() ? "Sign in again" : "Sign in")}
+        <button
+          class="btn"
+          type="button"
+          disabled={() => locked() || waiting()}
+          aria-disabled={() => (pending() ? "true" : undefined)}
+          aria-busy={() => (pending() ? "true" : undefined)}
+          aria-label={() =>
+            waiting()
+              ? `Waiting for approval from ${name()}`
+              : `${action()}${login() ? " to" : ""} ${name()}`
+          }
+          onclick={(event) => {
+            if (login()) servers.signIn(id);
+            else void retry(id, event.currentTarget);
+          }}
+        >
+          {action}
+        </button>
+        {() => {
+          const flow = approval();
+          if (!flow || flow.state === "failed" || flow.state === "preparing") return null;
+          if (flow.state === "waiting")
+            return (
+              <p class="approval-code">
+                Compare this code with the sign-in page: <strong>{flow.code}</strong> Approve only
+                if both codes match.
+              </p>
+            );
+          return (
+            <p>
+              <a href={flow.renewUrl} target="_blank" rel="noopener noreferrer">
+                Renew your sign-in at {name}
+              </a>
+              .{flow.state === "renew" ? " A sign-in here lasts only as long as that one." : ""}{" "}
+              Renewing signs out the other clients that sign-in approved. Then choose Sign in again
+              here.
+            </p>
+          );
+        }}
+        <Show when={() => approval() && !failed()}>
+          {() => (
+            <button class="btn" type="button" onclick={() => servers.cancelSignIn()}>
+              Cancel sign-in
             </button>
-          ) : (
-            <button
-              class="btn"
-              type="button"
-              disabled={locked}
-              aria-disabled={() => String(pending())}
-              aria-busy={() => String(pending())}
-              aria-label={() => `${pending() ? READINESS.checking.label : "Retry"} ${name()}`}
-              onclick={(event) => void retry(id, event.currentTarget)}
-            >
-              {() => (pending() ? READINESS.checking.label : "Retry")}
-            </button>
-          )
-        }
-        <Show when={approval}>
-          {(flow) => [
-            () => {
-              const current = flow();
-              if (current.state === "limit" || current.state === "renew")
-                return (
-                  <p>
-                    <a href={current.renewUrl} target="_blank" rel="noopener noreferrer">
-                      Renew your sign-in at {name}
-                    </a>
-                    .
-                    {current.state === "renew"
-                      ? " A sign-in here lasts only as long as that one."
-                      : ""}{" "}
-                    Renewing signs out the other clients that sign-in approved. Then choose Sign in
-                    again here.
-                  </p>
-                );
-              return (
-                current.state === "waiting" && (
-                  <p class="approval-code">
-                    Compare this code with the sign-in page: <strong>{current.code}</strong> Approve
-                    only if both codes match.
-                  </p>
-                )
-              );
-            },
-            // A failed approval's challenge is spent: only a new sign-in helps.
-            () =>
-              !failed() && (
-                <button class="btn" type="button" onclick={() => servers.cancelSignIn()}>
-                  Cancel sign-in
-                </button>
-              ),
-            () => {
-              const current = flow();
-              return (
-                current.state === "waiting" && (
-                  <p>
-                    <a href={current.url} target="_blank" rel="noopener noreferrer">
-                      Open sign-in page
-                    </a>{" "}
-                    if no window opened, then return here.
-                  </p>
-                )
-              );
-            },
-          ]}
+          )}
         </Show>
+        {() => {
+          const flow = approval();
+          return flow?.state === "waiting" ? (
+            <p>
+              <a href={flow.url} target="_blank" rel="noopener noreferrer">
+                Open sign-in page
+              </a>{" "}
+              if no window opened, then return here.
+            </p>
+          ) : null;
+        }}
       </div>
     );
   };
@@ -273,7 +251,7 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
         {() => (
           <div class="servers">
             <div class="list-label">
-              <span id="settings-servers-label" ref={tip(() => TIP.testServers)}>
+              <span id="settings-servers-label" ref={tip(TIP.testServers)}>
                 Test servers
               </span>
               <small>{() => `${servers.upcoming().length} selected, up to ${MAX_SELECTED}`}</small>

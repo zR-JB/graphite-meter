@@ -1,4 +1,4 @@
-import type { ThroughputSample } from "../../app/series";
+import type { PlotRate } from "../../app/series";
 import type { LatencyBucket } from "../../engine/measure/buckets";
 import type { TransferStage } from "../../engine/run/schedule";
 import { Lane } from "./strip-model";
@@ -6,12 +6,12 @@ import { Lane } from "./strip-model";
 export const COLUMN_MS = 250;
 const BASELINE = 8;
 const COLUMNS = 24 + BASELINE;
-const STEP = 0.9;
+export const STEP = 0.9;
 export const travelFrames = [-2, -1, 0, 1].map((n) => ({ transform: `scaleX(${STEP ** n})` }));
 const inward = Array.from({ length: COLUMNS }, (_, i) => 320 * STEP ** (COLUMNS - i - 1));
 const outward = inward.map((x) => 320 - x);
 
-const point = (x: number, y: number) => `${x.toFixed(1)} ${y.toFixed(1)}`;
+type Segment = [number, number] | [number, number, number, number, number, number];
 
 export class Contour {
   #lane = new Lane();
@@ -19,7 +19,7 @@ export class Contour {
   #lines = new Float64Array(COLUMNS);
 
   rate(
-    samples: readonly ThroughputSample[],
+    samples: readonly PlotRate[],
     stage: TransferStage,
     direction: "download" | "upload",
     end: number,
@@ -80,25 +80,30 @@ export class Contour {
       const mean = count ? total / count : value;
       values[i] = 52 * Math.tanh((gain * (mean - value)) / (mean + value + floor || 1));
     }
-    let path = "";
+    const path: Segment[] = [];
+    let connected = false;
     for (let i = BASELINE; i < COLUMNS; i++) {
       const x = travel[i]!;
       const y = values[i]!;
       if (!Number.isFinite(y)) continue;
       const prev = values[i - 1]!;
       if (i === BASELINE || !Number.isFinite(prev) || lines[i] !== lines[i - 1]) {
-        path += `M${point(x, y)}`;
+        path.push([x, y]);
         continue;
       }
       const left = travel[i - 1]!;
       const next = values[i + 1]!;
-      path += `C${point((2 * left + x) / 3, (2 * prev + y) / 3)} `;
-      path += `${point((left + 2 * x) / 3, (prev + 2 * y) / 3)} `;
-      path +=
-        Number.isFinite(next) && lines[i] === lines[i + 1]
-          ? point((left + 4 * x + travel[i + 1]!) / 6, (prev + 4 * y + next) / 6)
-          : point(x, y);
+      const joined = Number.isFinite(next) && lines[i] === lines[i + 1];
+      path.push([
+        (2 * left + x) / 3,
+        (2 * prev + y) / 3,
+        (left + 2 * x) / 3,
+        (prev + 2 * y) / 3,
+        joined ? (left + 4 * x + travel[i + 1]!) / 6 : x,
+        joined ? (prev + 4 * y + next) / 6 : y,
+      ]);
+      connected = true;
     }
-    return path.includes("C") ? { path, lo, hi, time, interval, step: STEP } : null;
+    return connected ? { path, lo, hi, time, interval } : null;
   }
 }

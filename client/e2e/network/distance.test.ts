@@ -16,31 +16,24 @@ for (const [name, target, patch] of paths)
   test(
     `T4: four servers at 10 to 160 ms RTT measure every stage of cold and repeated ${name} runs`,
     async (page) => {
-      const fleet = await shapedFleet([10, 40, 90, 160].map((rtt) => link(rtt, 100)));
-      try {
-        await openApp(
-          page,
-          fleet,
-          runConfig(target, {
-            // Latency over WebSocket keeps Firefox's WebTransport lockout, which T0 and T1 cover, out of distance.
-            transports: { throughputTarget: target, latencyTarget: "transport:websocket" },
-            duration: {
-              warmupMs: 500,
-              latencyMs: 1000,
-              downloadMs: 2000,
-              uploadMs: 3000,
-              bidirectionalMs: 3000,
-            },
-            ...patch,
-          }),
-        );
-        const runs = [await attempt(page, fleet), await attempt(page, fleet)];
-        for (const run of runs)
-          expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
-        checkBudget(runs);
-      } finally {
-        await fleet.close();
-      }
+      await using fleet = await shapedFleet([10, 40, 90, 160].map((rtt) => link(rtt, 100)));
+      await openApp(
+        page,
+        fleet,
+        runConfig(target, {
+          // Latency over WebSocket keeps Firefox's WebTransport lockout, which T0 and T1 cover, out of distance.
+          transports: { latencyTarget: "transport:websocket" },
+          duration: {
+            warmupMs: 500,
+            latencyMs: 1000,
+            downloadMs: 2000,
+          },
+          ...patch,
+        }),
+      );
+      const runs = [await attempt(page, fleet), await attempt(page, fleet)];
+      for (const run of runs) expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
+      checkBudget(runs);
     },
     { timeout: 300_000 },
   );

@@ -29,17 +29,13 @@ import { RunButton, StageTrack } from "./chips";
 import { LENS } from "./copy";
 import { Dial } from "./dial";
 import { LatencyProfile } from "./lanes";
-import { liveOf, type Live } from "./live";
+import type { Live } from "./live";
 import { measure } from "./paint";
 
 export function GaugePanel(props: { app: App; shell: Shell }): Node {
   const { app } = props;
-  const live = liveOf(app);
+  const { live, away } = props.shell;
   const { run } = app;
-  const away = computed(() => {
-    const route = props.shell.route();
-    return route.kind !== "app" || route.workspace.kind !== "measurement";
-  });
   const section = (
     <section
       class="gauge-panel"
@@ -47,8 +43,8 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
       data-stage={() => (run.running() ? (run.stage() ?? undefined) : undefined)}
     />
   ) as HTMLElement;
-  const sizes = measure({ section });
-  const width = computed(() => sizes.section().width);
+  const size = measure(section);
+  const width = computed(() => size().width);
   // A phone on its side sets the dial beside the lanes and controls too; stacked, the ring alone would fill its height.
   const { short } = props.shell.layout;
   const phone = media(`(width < 560px), ${SHORT_SCREEN}`);
@@ -129,7 +125,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
             class="record results"
             inert={ready}
             data-flip="record"
-            data-rates-only={() => (live.loadedLatency() ? undefined : "")}
+            data-rates-only={() => (live.shownPlan().loadedLatency ? undefined : "")}
           >
             <ResultCards stages={stages} app={app} live={live} away={resting} />
           </div>

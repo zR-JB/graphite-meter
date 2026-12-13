@@ -1,9 +1,7 @@
 // What the run says outside the instrument: the status strip, the toast and the connection dot.
 import type { App } from "../../app/app";
 import type { LatencyBucket } from "../../engine/measure/buckets";
-import { needsPings } from "../../engine/net/streams";
-import { type Cause, movedBytes } from "../../engine/run/result";
-import { activities } from "../../engine/run/schedule";
+import type { Cause } from "../../engine/run/result";
 import { Show } from "../../lib/dom";
 import { handoff } from "../../lib/motion";
 import { computed, effect, onCleanup, signal, untrack } from "../../lib/signal";
@@ -21,14 +19,13 @@ import { tip } from "../kit/tip";
 import type { Shell } from "../shell/api";
 import { causePlace } from "./cards-model";
 import { TOAST } from "./copy";
-import { liveOf } from "./live";
 import { Figure, painter, setText } from "./paint";
 
 /** The status strip; each figure's cell is as wide as its longest value, so counting never moves its neighbors. */
 export function StatusBar(props: { app: App; shell: Shell }): Node {
   const { app } = props;
   const { run } = app;
-  const live = liveOf(app);
+  const { live } = props.shell;
   const label = handoff(
     () => statusLabel(live.preparation(), run.phase(), run.result()),
     (word) => word,
@@ -36,12 +33,6 @@ export function StatusBar(props: { app: App; shell: Shell }): Node {
   const refused = computed(
     () => live.preparation() === "blocked" || live.preparation() === "failed",
   );
-  const bytes = computed(() => {
-    const result = run.result();
-    if (result) return movedBytes(result.multiServer);
-    run.throughputVersion();
-    return run.throughput.at(-1)?.bytesCumulative ?? 0;
-  });
   const recovering = computed(() => run.running() && run.stall() !== null);
   const left = handoff(
     () => ({ show: run.running() && live.budget() > 0, recovering: recovering() }),
@@ -52,7 +43,7 @@ export function StatusBar(props: { app: App; shell: Shell }): Node {
   const remaining = new Figure("readout", 7);
   const moved = new Figure("readout", 7);
   const recoveringText = document.createTextNode("");
-  effect(() => moved.set(fmtBytes(bytes(), app.preferences.unitBase())));
+  effect(() => moved.set(fmtBytes(run.bytes(), app.preferences.unitBase())));
   const wake = painter(
     (now) => {
       // A stopped run keeps the time it showed when it stopped.
@@ -273,7 +264,7 @@ function connectionQuality(
 export function ConnectivityIndicator(props: { app: App; shell: Shell }): Node {
   const { app } = props;
   const { run, servers } = app;
-  const live = liveOf(app);
+  const { live } = props.shell;
   const state = computed<Connectivity>(() => {
     const running = run.running();
     const selection = servers.selectionState();
@@ -300,10 +291,7 @@ export function ConnectivityIndicator(props: { app: App; shell: Shell }): Node {
     }
     if (run.stall()) return "recovering";
     const stage = run.stage();
-    const plan = run.plan();
-    const activity =
-      stage && plan ? activities(plan).find((each) => each.stage === stage) : undefined;
-    return activity && needsPings(activity)
+    return stage && live.latencyStages().includes(stage)
       ? connectionQuality(live.buckets(), run.shownAt() + run.progress().elapsedMs)
       : "connected";
   });

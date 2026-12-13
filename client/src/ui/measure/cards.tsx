@@ -1,18 +1,21 @@
 import type { App } from "../../app/app";
 import type { Plots } from "../../app/history/plots";
-import { directions } from "../../engine/measure/aggregate";
+import type { Direction } from "../../engine/types";
 import type { Grid, RunResult } from "../../engine/run/result";
-import { STAGES, type Stage, type TransferStage } from "../../engine/run/schedule";
+import { STAGES, type Stage } from "../../engine/run/schedule";
 import { For, Show } from "../../lib/dom";
 import { computed, effect, signal, untrack, type Read } from "../../lib/signal";
 import { fmtMs, fmtSpeed, MISSING, rateUnit, toRateUnit, type RateUnits } from "../../view/format";
-import { latencyCeilingMs, replyTrackMs } from "../../view/scales";
-import { STAGE, TIP, type StageState, type Word } from "../../view/words";
+import { replyTrackMs } from "../../view/scales";
+import { STAGE, TIP, type Word } from "../../view/words";
 import { announce } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { tipGroup } from "../kit/rove";
 import { clip, term, tip } from "../kit/tip";
 import {
+  blankCard,
+  FACTS,
+  runningStage,
   cardLine,
   changeLine,
   gridView,
@@ -26,17 +29,10 @@ import {
   type GridView,
   type LiveEvidence,
 } from "./cards-model";
-import { CARDS, GRID } from "./copy";
+import { CARDS, FACT, GRID } from "./copy";
 import type { Live } from "./live";
-import { Figure, painter, setText } from "./paint";
-import { StageGraph, type Head } from "./strip";
-
-interface Figures {
-  num: Figure;
-  down: Figure;
-  up: Figure;
-  combined: Figure | null;
-}
+import { Figure, painter } from "./paint";
+import { StageGraph, type Cursor } from "./strip";
 
 /** One stage's card. The headline is re-made, rising in, when the lens shows another server. */
 function Card(props: {
@@ -45,62 +41,47 @@ function Card(props: {
   /** The speed changes the stage's servers confirmed, said after any reason. */
   change: Read<ReturnType<typeof changeLine>>;
   lens: Read<string>;
-  strip?: () => Node | null;
+  strip: () => Node | null;
   ratesOnly?: boolean;
-}): {
-  element: HTMLElement;
-  figures: Figures;
-} {
-  const { card } = props;
+}) {
+  const { card, strip, reason, change } = props;
   const stage = card.peek().stage;
-  const figures: Figures = {
-    num: new Figure("headline-figure"),
-    down: new Figure("headline-figure"),
-    up: new Figure("headline-figure"),
-    combined: null,
-  };
-  const texts = {
-    num: document.createTextNode(""),
-    down: document.createTextNode(""),
-    up: document.createTextNode(""),
-  };
+  const first = new Figure("headline-figure");
+  const second =
+    stage === "bidirectional"
+      ? {
+          up: new Figure("headline-figure"),
+          combined: new Figure("fact-figure"),
+        }
+      : null;
   const status = computed(() => card().status);
-  const quiet = computed(() => card().quiet);
   const live = computed(() => card().live);
-  const figure = computed(() => card().figure);
-  const down = computed(() => card().pair?.down ?? MISSING);
-  const up = computed(() => card().pair?.up ?? MISSING);
-  const pair = computed(() => !!card().pair && !quiet());
-  const unit = computed(() => (quiet() ? "" : card().unit));
-  const spoken = computed(() => card().spoken ?? "");
-  // A figure waiting for its value is a soft dash, like every dash that waits.
-  const waiting = computed(() => figure() === MISSING && !live() && !pair());
-  effect(() => setText(texts.num, figure()));
-  effect(() => setText(texts.down, down()));
-  effect(() => setText(texts.up, up()));
-  // While its stage runs the frame clock writes the figures.
-  const painted = computed(() => live() !== null);
-  const lane = (dir: "download" | "upload", text: Text, box: Figure) => (
+  const pair = computed(() => !!card().pair);
+  const unit = computed(() => card().unit);
+  const spoken = computed(() => card().spoken);
+  const headlineClass = computed(() => {
+    const { quiet, warming, figure } = card();
+    const waiting = figure === MISSING && !live() && !pair();
+    return `headline enter${quiet ? " quiet" : ""}${waiting ? " waiting" : ""}${warming ? " warming" : ""}`;
+  });
+  const lane = (dir: "download" | "upload", box: Figure) => (
     <span class="pair" data-tone={dir}>
       <span class="arrow" aria-hidden="true">
         {dir === "download" ? "↓" : "↑"}
       </span>
       <span class="sr-only">{STAGE[dir].short}</span>
-      <span class="num">{() => (painted() ? box.box : text)}</span>
+      <span class="num">
+        {() => (live() ? box.box : card().pair?.[dir === "download" ? "down" : "up"])}
+      </span>
     </span>
   );
   const headline = () => (
-    <span
-      class={() =>
-        `headline enter${quiet() ? " quiet" : ""}${waiting() ? " waiting" : ""}${card().warming ? " warming" : ""}`
-      }
-      aria-hidden={() => (spoken() ? "true" : undefined)}
-    >
+    <span class={headlineClass} aria-hidden={() => (spoken() ? "true" : undefined)}>
       {() =>
         pair() ? (
-          [lane("download", texts.down, figures.down), lane("upload", texts.up, figures.up)]
+          [lane("download", first), lane("upload", second!.up)]
         ) : (
-          <span class="num">{() => (painted() ? figures.num.box : texts.num)}</span>
+          <span class="num">{() => (live() ? first.box : card().figure)}</span>
         )
       }
       {() => unit() && <span class="unit">{unit}</span>}
@@ -108,36 +89,27 @@ function Card(props: {
   );
   const word = computed(() => card().word);
   // A running bidirectional stage's combined rate is painted on the frame clock.
-  const facts = card.peek().facts.map((fact, index) => {
-    const value = computed(() => card().facts[index]?.value ?? MISSING);
-    const combined = computed(() => fact.key === "combined" && live() === "pair");
-    const shown = new Figure("fact-figure");
-    if (fact.key === "combined") figures.combined = shown;
+  const facts = FACTS[stage].map((key) => {
+    const value = computed(() => card().facts[key] ?? MISSING);
+    const painted = () => key === "combined" && live() === "pair";
+    const shown = key === "combined" ? second!.combined : new Figure("fact-figure");
     effect(() => {
-      if (!combined()) shown.set(value());
+      if (!painted()) shown.set(value());
     });
+    const help = stage === "latency" && key === "stability" ? TIP.latencyStability : FACT[key].tip;
     return (
       <div>
-        <dt ref={tip(computed(() => card().facts[index]?.tip ?? ""))}>{fact.label}</dt>
-        <dd class={() => (value() === MISSING && !combined() ? "quiet" : undefined)}>
-          {shown.box}
-        </dd>
+        <dt ref={tip(help)}>{FACT[key].label}</dt>
+        <dd class={() => (value() === MISSING && !painted() ? "quiet" : undefined)}>{shown.box}</dd>
       </div>
     );
   });
-  const unknown = computed(() => card().facts.every((fact) => fact.value === MISSING));
-  // The line: a failure's reason, which a card never reached keeps too, and speed changes, else the wire rate, else
-  // latency's jitter.
-  const { reason, change } = props;
-  const wire = computed(() => card().wire?.value ?? "");
-  const overhead = computed(() => card().wire?.overhead ?? "");
-  const wireTip = computed(() => card().wire?.tip ?? "");
-  const jitter = computed(() => (quiet() ? "" : (card().jitter ?? "")));
-  const noData = computed(() => (quiet() ? "" : (card().noData ?? "")));
-  const line = computed(() =>
-    reason() ? "reason" : change() ? "change" : wire() ? "wire" : jitter() ? "jitter" : null,
+  const unknown = computed(() =>
+    FACTS[stage].every((key) => (card().facts[key] ?? MISSING) === MISSING),
   );
-  const strip = props.strip ?? (() => null);
+  const jitter = computed(() => card().jitter);
+  const noData = computed(() => card().noData);
+  const wire = computed(() => (reason() || change() ? null : card().wire));
   const element = (
     <article
       ref={tipGroup}
@@ -168,41 +140,41 @@ function Card(props: {
         }}
       </span>
       <span class="line">
-        {() => {
-          const kind = line();
-          const changed = () => (
-            <span class="change" ref={term(() => change()?.tip ?? "")}>
-              {() => change()?.label}
+        <Show when={reason}>
+          {() => (
+            <span class="reason" ref={clip()}>
+              {reason}
             </span>
-          );
-          if (kind === "reason")
-            return [
-              <span class="reason" ref={clip()}>
-                {reason}
-              </span>,
-              <Show when={change}>{changed}</Show>,
-            ];
-          if (kind === "change") return changed();
-          if (kind === "wire")
-            return (
-              <span class="wire">
-                <span class="label" ref={term(wireTip)}>
-                  {CARDS.wire}
-                </span>{" "}
-                <span class="rate">{wire}</span> <span class="delta">{overhead}</span>
-              </span>
-            );
-          if (kind === "jitter")
-            return (
-              <span class="wire">
-                <span class="label" ref={term(() => TIP.jitter)}>
-                  {CARDS.jitter}
-                </span>{" "}
-                {jitter}
-              </span>
-            );
-          return null;
-        }}
+          )}
+        </Show>
+        <Show when={change}>
+          {(shown) => (
+            <span class="change" ref={term(() => shown().tip)}>
+              {() => shown().label}
+            </span>
+          )}
+        </Show>
+        <Show when={wire}>
+          {(shown) => (
+            <span class="wire">
+              <span class="label" ref={term(() => shown().tip)}>
+                {CARDS.wire}
+              </span>{" "}
+              <span class="rate">{() => shown().value}</span>{" "}
+              <span class="delta">{() => shown().overhead}</span>
+            </span>
+          )}
+        </Show>
+        <Show when={() => !reason() && !change() && jitter()}>
+          {() => (
+            <span class="wire">
+              <span class="label" ref={term(TIP.jitter)}>
+                {CARDS.jitter}
+              </span>{" "}
+              {jitter}
+            </span>
+          )}
+        </Show>
       </span>
       {() =>
         strip() && (
@@ -216,7 +188,7 @@ function Card(props: {
         <Show when={noData}>
           {() => (
             <div>
-              <dt ref={tip(() => TIP.noData)}>{CARDS.noData}</dt>
+              <dt ref={tip(TIP.noData)}>{CARDS.noData}</dt>
               <dd>{noData}</dd>
             </div>
           )}
@@ -227,7 +199,7 @@ function Card(props: {
       </span>
     </article>
   ) as HTMLElement;
-  return { element, figures };
+  return { element, first, second, glided: live };
 }
 
 function Summary(props: {
@@ -274,7 +246,7 @@ function ServerComparison(props: { view: Read<GridView> }): Node {
     items.length > 0 && (
       <ul class="causes">
         {items.map((note) => (
-          <li ref={tip(() => note.tip)}>
+          <li ref={tip(note.tip)}>
             <span class="status-dot inline" data-tone={note.tone} />
             <span>{note.text}</span>
           </li>
@@ -353,7 +325,7 @@ function ServerComparison(props: { view: Read<GridView> }): Node {
                       <td
                         class={cell.measured ? undefined : "word"}
                         aria-label={cell.measured ? undefined : cell.tip}
-                        ref={cell.tip ? tip(() => cell.tip) : undefined}
+                        ref={cell.tip ? tip(cell.tip) : undefined}
                       >
                         <span>
                           {dot(cell.word)}
@@ -375,17 +347,6 @@ function ServerComparison(props: { view: Read<GridView> }): Node {
   );
 }
 
-/** The cards of a stage no server's result holds: not reached, or off for the run. */
-const NONE: LiveEvidence = {
-  own: false,
-  lost: false,
-  spoken: null,
-  held: null,
-  idle: null,
-  bytes: 0,
-  shape: null,
-};
-
 /** A saved result's cards as History shows them; `lens` "" shows every server together. */
 export function ResultSummary(props: {
   result: RunResult;
@@ -397,7 +358,7 @@ export function ResultSummary(props: {
   showWire: () => boolean;
 }): Node {
   const { lens, result, table, plots } = props;
-  const cursor = signal<{ stage: Stage; elapsedMs: number } | null>(null);
+  const cursor: Cursor = signal(null);
   const away = computed(() => !!lens());
   const loadedTop = replyTrackMs(
     Object.values(plots).flatMap((plot) => plot.buckets.map((b) => b.maxRttMs)),
@@ -405,26 +366,18 @@ export function ResultSummary(props: {
   const strip = (stage: Stage) => {
     const plot = plots[stage];
     if (!plot) return () => null;
-    const top =
-      stage === "latency" ? latencyCeilingMs(plot.buckets.map((b) => b.maxRttMs)) : loadedTop;
     const graph = StageGraph({
       stage,
       cursor,
       away,
-      dirs: stage === "latency" ? [] : directions(stage),
       samples: () => plot.samples,
       buckets: () => plot.buckets,
-      own: () => 0,
       start: () => 0,
       span: () => plot.span,
       ceiling: props.ceiling,
-      latencyTop: () => top,
+      latencyTop: () => loadedTop,
       baseline: () => result.latencyByStage.latency?.p50Ms ?? null,
       units: props.units,
-      live: () => false,
-      head: () => false,
-      active: () => false,
-      label: stage === "latency" ? CARDS.idleOverTime : CARDS.overTime(STAGE[stage].label),
     });
     return () => (away() ? null : graph);
   };
@@ -448,7 +401,7 @@ export function ResultSummary(props: {
         const status = evidence().status[stage];
         return settled(status)
           ? settledCard(stage, status, evidence(), props.units(), props.showWire())
-          : liveCard(stage, "unreached", NONE, props.units());
+          : blankCard(stage, "unreached");
       }),
       strip: strip(stage),
       ratesOnly: !plots[stage]?.buckets.length,
@@ -459,8 +412,6 @@ export function ResultSummary(props: {
   return <Summary stages={stages} card={card} />;
 }
 
-const RUNNING_STATES = new Set<StageState>(["warmup", "running", "recovering"]);
-
 /** The live console's cards: settled stages from the results, the running one on the frame clock, the rest waiting. */
 export function ResultCards(props: {
   app: App;
@@ -470,34 +421,32 @@ export function ResultCards(props: {
 }): Node {
   const { app, live } = props;
   const { run } = app;
-  const units = live.rateUnits;
-  const details = run.details;
-  const { lens } = live;
-  const { evidence } = live;
-  const plan = computed(() => run.plan() ?? app.preferences.config());
-
-  /** What a stage that has not settled shows, read from the run only while it runs or after it stopped. */
-  const liveEvidence = (stage: Stage, state: StageState): LiveEvidence => {
-    const running = RUNNING_STATES.has(state);
-    const idle = live.idle();
-    const none = { ...NONE, idle };
-    if (!running && state !== "stopped") return none;
+  const { lens, evidence, rateUnits: units } = live;
+  const rateAt = (dir: Direction, now: number) => {
+    const sample = run.live.peek();
+    const rate = dir === "down" ? sample?.down : (sample?.bridgedUp ?? sample?.up);
+    return rate == null ? null : live[dir].at(now);
+  };
+  const liveEvidence = (stage: Stage): LiveEvidence => {
     if (stage === "latency") {
-      const replies = live.replies();
+      const idle = live.idle();
+      const { lost, rttMs } = live.replies();
       return {
-        ...none,
-        // Its warmup's replies read too, muted, as a transfer warmup's rate does.
-        own: running && run.stage() === "latency" && (replies.lost || replies.rttMs !== null),
-        lost: replies.lost,
-        spoken: replies.rttMs,
+        own: run.stage() === stage && (lost || rttMs !== null),
+        lost,
+        spoken: rttMs,
         held: idle?.p50Ms ?? null,
+        idle,
+        bytes: 0,
+        shape: null,
       };
     }
-    const trace = live.stageSamples()[stage as TransferStage];
+    const trace = live.stageSamples()[stage];
     const sample = run.live();
     return {
-      ...none,
-      own: running && live.rateStage() === stage,
+      own: live.rateStage() === stage,
+      lost: false,
+      idle: null,
       spoken:
         stage !== "bidirectional" && sample?.stage === stage
           ? (sample.down ?? sample.bridgedUp ?? sample.up)
@@ -513,95 +462,55 @@ export function ResultCards(props: {
   );
   const baseline = computed(() => live.idle()?.p50Ms ?? null);
   // All strips start at their measured phase, even when the first reply or rate arrives later.
-  const stageTiming = (stage: Stage) => {
-    const bucketKey = computed(() => live.bucketKeys()[stage] ?? 0);
-    const buckets = () => (live.focus(), bucketKey(), untrack(live.buckets));
-    const own = computed(() => {
-      if (stage === "latency") return 0;
-      const series = live.stageSamples()[stage];
-      return series ? `${series.count}:${series.first}:${series.last}` : "";
-    });
-    const start = computed(() => {
-      const at = run.origins()[stage];
-      if (at !== undefined) return at;
-      own();
-      return stage === "latency"
-        ? (buckets().find((bucket) => bucket.phase === stage)?.startT ?? 0)
-        : (live.stageSamples.peek()[stage]?.first ?? 0);
-    });
+  const cursor: Cursor = signal(null);
+  const strip = (stage: Stage) => {
+    const bucketVersion = computed(() => live.bucketVersion(stage));
+    const buckets = () => (live.focus(), bucketVersion(), untrack(live.buckets));
+    const version = computed(() => (stage === "latency" ? 0 : live.stageSamples()[stage]?.version));
+    const start = computed(
+      () =>
+        run.origins()[stage] ??
+        (stage === "latency"
+          ? buckets().find((bucket) => bucket.phase === stage)?.startT
+          : live.stageSamples()[stage]?.first) ??
+        0,
+    );
     const span = computed(() => {
-      own();
       const end =
         stage === "latency"
           ? buckets().findLast((bucket) => bucket.phase === stage)?.endT
-          : live.stageSamples.peek()[stage]?.last;
+          : live.stageSamples()[stage]?.last;
       const state = live.states()[stage];
-      const waiting = RUNNING_STATES.has(state) || state === "upcoming";
-      return Math.max((end ?? 0) - start(), waiting ? plan().duration[`${stage}Ms`] : 0);
+      const waiting = runningStage(state) || state === "upcoming";
+      return Math.max((end ?? 0) - start(), waiting ? live.shownPlan().duration[`${stage}Ms`] : 0);
     });
-    return { start, span, own, buckets, away: props.away, cursor };
-  };
-  const cursor = signal<{ stage: Stage; elapsedMs: number } | null>(null);
-  const timings = {
-    latency: stageTiming("latency"),
-    download: stageTiming("download"),
-    upload: stageTiming("upload"),
-    bidirectional: stageTiming("bidirectional"),
-  };
-  const strip = (stage: Stage): (() => Node | null) => {
-    const timing = timings[stage];
-    if (stage === "latency") {
-      const graph = StageGraph({
-        stage,
-        dirs: [],
-        samples: () => run.throughput,
-        ...timing,
-        ceiling,
-        latencyTop: computed(() =>
-          latencyCeilingMs(
-            timing
-              .buckets()
-              .filter((bucket) => bucket.phase === stage)
-              .map((bucket) => bucket.maxRttMs ?? bucket.medianRttMs),
-          ),
-        ),
-        baseline,
-        units,
-        live: () => false,
-        head: () => false,
-        active: live.active,
-        label: CARDS.idleOverTime,
-      });
-      return () => (!lens() || lens() === live.focus() ? graph : null);
-    }
-    const transfer = stage as TransferStage;
-    const dirs = directions(transfer);
-    const running = computed(
-      () => RUNNING_STATES.has(live.states()[stage]) && live.rateStage() === transfer,
-    );
-    const head = (now: number, into: Head) => {
-      into.t = run.shownAt.peek() + live.phaseClock.at(now);
-      dirs.forEach((dir, index) => {
-        into.values[index] = (dir === "down" ? live.down : live.up).at(now);
-      });
-      return true;
-    };
+    const visible = computed(() => !lens() || (stage === "latency" && lens() === live.focus()));
     const graph = StageGraph({
       stage,
-      dirs,
-      samples: () => run.throughput,
-      ...timing,
+      cursor,
+      buckets,
+      start,
+      span,
       ceiling,
       latencyTop,
       baseline,
       units,
-      live: running,
-      head,
-      active: live.active,
-      label: CARDS.overTime(STAGE[stage].label),
+      away: computed(() => props.away() || !visible()),
+      samples: () => (version(), run.throughput),
+      head:
+        stage === "latency"
+          ? undefined
+          : {
+              running: computed(() => {
+                if (!runningStage(live.states()[stage]) || live.rateStage() !== stage) return false;
+                const sample = run.live();
+                return sample?.down != null || sample?.up != null;
+              }),
+              time: (now) => run.shownAt.peek() + live.phaseClock.at(now),
+              rate: rateAt,
+            },
     });
-    // A server shown alone has no series of its own.
-    return () => (lens() ? null : graph);
+    return () => (visible() ? graph : null);
   };
 
   const card = (stage: Stage) => {
@@ -610,65 +519,64 @@ export function ResultCards(props: {
       const now = state();
       return settled(now)
         ? settledCard(stage, now, evidence(), units(), app.preferences.showWireEstimates())
-        : liveCard(stage, now, liveEvidence(stage, now), units());
+        : runningStage(now) || now === "stopped"
+          ? liveCard(stage, now, liveEvidence(stage), units())
+          : blankCard(stage, now);
     });
-    const { element, figures } = Card({
+    const { element, first, second, glided } = Card({
       card: view,
       reason: computed(() => live.reason(stage)),
       change: computed(() =>
-        settled(evidence().status[stage]) ? changeLine(details(), stage, lens(), units()) : null,
+        settled(evidence().status[stage])
+          ? changeLine(run.details(), stage, lens(), units())
+          : null,
       ),
       lens,
       strip: strip(stage),
     });
     // The running card's figures follow the frame clock; a figure is written only when what it shows changes.
-    const glided = computed(() => view().live);
-    let first: number | null = Number.NaN;
-    let second: number | null = Number.NaN;
-    const draw = (now: number) => {
-      const shown = glided.peek();
-      if (!shown) return false;
-      const page = units.peek();
-      const tier = page.tier ?? 0;
-      if (shown === "rtt") {
-        const ms = live.rtt.at(now);
-        if (ms !== first) {
-          first = ms;
-          figures.num.set(fmtMs(ms));
-        }
-        return live.active(now);
-      }
-      const down = toRateUnit(live.down.at(now), page, tier);
-      const up = toRateUnit(live.up.at(now), page, tier);
-      if (shown === "rate") {
-        const rate = down + up;
-        if (rate !== first) {
-          first = rate;
-          figures.num.set(fmtSpeed(rate));
-        }
-      } else {
-        const sample = run.live.peek();
-        const a = sample?.down == null ? null : down;
-        const b = (sample?.bridgedUp ?? sample?.up) == null ? null : up;
-        if (a !== first || b !== second) {
-          first = a;
-          second = b;
-          figures.down.set(a === null ? MISSING : fmtSpeed(a));
-          figures.up.set(b === null ? MISSING : fmtSpeed(b));
-          figures.combined?.set(
-            a === null || b === null ? MISSING : `${fmtSpeed(a + b)} ${rateUnit(page, tier)}`,
-          );
-        }
-      }
-      return live.active(now);
-    };
-    const wake = painter(draw, props.away, live.beat);
     effect(() => {
-      if (!glided()) return;
-      units();
-      run.running();
-      first = Number.NaN;
-      wake();
+      const shown = glided();
+      if (!shown) return;
+      const page = units();
+      const tier = page.tier ?? 0;
+      const unit = rateUnit(page, tier);
+      const rateText = (rate: number | null) =>
+        rate === null ? MISSING : fmtSpeed(toRateUnit(rate, page, tier));
+      const glide = shown === "rtt" ? live.rtt : stage === "upload" ? live.up : live.down;
+      let previous: number | null = Number.NaN;
+      let lastUp: number | null = Number.NaN;
+      const wake = painter(
+        (now) => {
+          if (shown !== "pair") {
+            const value = glide.at(now);
+            if (value !== previous) first.set(shown === "rtt" ? fmtMs(value) : rateText(value));
+            previous = value;
+            return value !== glide.target;
+          }
+          const down = rateAt("down", now);
+          const up = rateAt("up", now);
+          if (down !== previous || up !== lastUp) {
+            first.set(rateText(down));
+            second!.up.set(rateText(up));
+            second!.combined.set(
+              down === null || up === null ? MISSING : `${rateText(down + up)} ${unit}`,
+            );
+            previous = down;
+            lastUp = up;
+          }
+          return (
+            (down !== null && down !== live.down.target) || (up !== null && up !== live.up.target)
+          );
+        },
+        props.away,
+        live.beat,
+      );
+      effect(() => {
+        if (shown === "rtt") live.replies();
+        else run.live();
+        wake();
+      });
     });
     effect(() => element.toggleAttribute("data-current", live.plotStage() === stage));
     return element;

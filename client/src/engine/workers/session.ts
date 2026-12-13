@@ -1,13 +1,11 @@
 // One WebTransport session per direction (api/wire.md#webtransport-routes); it finalizes an upload when it stops.
-import { release } from "../../protocol/documents";
 import type { EndReport, FeedRecord, SessionCommand, SessionReport } from "../../protocol/messages";
 import { ByteReports, countBytes, randomBlock } from "../lanes/bytes";
 import { abortable } from "../run/clock";
-import { CLOSE_GRACE_MS, ESTABLISH_MS, lost, refusal, sessionClosed } from "../lanes/endings";
-import { FINAL_GRACE_MS, readRecords } from "../lanes/records";
+import { CLOSE_GRACE_MS, ESTABLISH_MS, lost, sessionClosed } from "../lanes/endings";
+import { feedFailure, finalize, readRecords } from "../lanes/records";
 
 type Dial = Extract<SessionCommand, { type: "download" | "upload" }>;
-type Upload = Extract<SessionCommand, { type: "upload" }>;
 
 /** A datagram loop settled within one microtask checkpoint would outrun the task carrying its own stop. */
 const YIELD_MS = 4;
@@ -22,27 +20,19 @@ const UNESTABLISHED: EndReport = {
 
 const ignore = () => {};
 let session: Session | null = null;
-const counter = (): ByteReports => {
-  const counted = new ByteReports(
-    (bytes, epoch, edges) =>
-      reports === counted && postMessage({ type: "bytes", bytes, epoch, edges }),
+const counter = () =>
+  new ByteReports((bytes, measured, edges) =>
+    postMessage({ type: "bytes", bytes, measured, edges } satisfies SessionReport),
   );
-  return counted;
-};
 let reports = counter();
 
 self.onmessage = (event: MessageEvent<SessionCommand>) => {
   if (event.source !== null) return;
   const { data } = event;
-  if (data.type === "measure") {
-    reports.measure(data.epoch, data.at - performance.timeOrigin);
-    reports.edgesFrom(data.at - performance.timeOrigin);
-  } else if (data.type === "flush") postMessage(reports.flushed(data.at));
+  if (data.type === "measure") return reports.measure(data.at - performance.timeOrigin);
+  if (data.type === "flush") postMessage(reports.flushed(data.at));
   else if (data.type === "stop") void stop();
-  else {
-    session?.silence();
-    session = new Session(data);
-  }
+  else session = new Session(data);
 };
 
 async function stop(): Promise<void> {
@@ -64,59 +54,44 @@ const taskTurn = () =>
 
 class Session {
   #state: "dialing" | "open" | "stopping" | "ended" = "dialing";
-  /** The transport exists, so a dial that ends now failed its handshake. */
-  #handshaking = false;
-  #stopping: Promise<void> | null = null;
   /** Aborting closes the transport and ends the dial. */
   readonly #closed = new AbortController();
   /** The feed's terminal record, or the end of its grace. */
-  readonly #completed = Promise.withResolvers<void>();
-  readonly #gone = Promise.withResolvers<void>();
-  #silent = false;
+  readonly #completed = new AbortController();
+  #gone?: Promise<void>;
   #grace: ReturnType<typeof setTimeout> | undefined;
-  readonly #post = (report: SessionReport) => this.#silent || postMessage(report);
-  readonly reports = reports;
-
-  silence(): void {
-    this.#silent = true;
-  }
+  readonly #post = (report: SessionReport) => this.#closed.signal.aborted || postMessage(report);
 
   constructor(readonly command: Dial) {
-    if (command.type === "download") this.reports.measure(command.epoch);
     void this.#dial().catch(this.#broken);
   }
 
   /** Stops moving bytes; an upload id is finalized regardless, and only an open session waits for the terminal record. */
-  stop(): Promise<void> {
-    return (this.#stopping ??= this.#stop());
-  }
-
-  async #stop(): Promise<void> {
+  async stop(): Promise<void> {
     const open = this.#state === "open";
     // A dial abandoned before it opened failed its handshake, as Chrome counts it.
-    if (this.#state === "dialing" && this.#handshaking)
-      this.#post({ type: "handshake", opened: false });
+    if (this.#state === "dialing" && this.#gone) this.#post({ type: "handshake", opened: false });
     if (open || this.#state === "dialing") this.#state = "stopping";
-    this.reports.flush();
+    reports.flush();
     if (!open) this.#closed.abort();
-    if (this.command.type === "upload") await this.#finalize(this.command.finalize, open);
+    if (this.command.type === "upload") {
+      const { url, request } = this.command.finalize;
+      await finalize(
+        (signal) => fetch(url, { ...request, method: "DELETE", cache: "no-store", signal }),
+        open ? this.#completed.signal : null,
+      );
+    }
     this.#closed.abort();
-    if (!this.#handshaking) this.#gone.resolve();
-    await Promise.race([
-      this.#gone.promise,
-      new Promise((done) => setTimeout(done, CLOSE_GRACE_MS)),
-    ]);
-    this.#silent = true;
+    if (this.#gone) await abortable(this.#gone, AbortSignal.timeout(CLOSE_GRACE_MS)).catch(ignore);
   }
 
   /** The first ending is the session's; the rest are its echoes. */
   #end(report: EndReport): void {
     clearTimeout(this.#grace);
     if (this.#state !== "dialing" && this.#state !== "open") return;
-    if (this.#state === "dialing" && this.#handshaking)
-      this.#post({ type: "handshake", opened: false });
+    if (this.#state === "dialing" && this.#gone) this.#post({ type: "handshake", opened: false });
     this.#state = "ended";
-    this.reports.flush();
+    reports.flush();
     this.#post(report);
     this.#closed.abort();
   }
@@ -130,28 +105,17 @@ class Session {
 
   async #dial(): Promise<void> {
     const { command } = this;
-    const expired = AbortSignal.timeout(ESTABLISH_MS);
-    const budget = AbortSignal.any([this.#closed.signal, expired]);
-    let transport: WebTransport;
-    try {
-      transport = new WebTransport(command.url, {
-        congestionControl: "throughput",
-      });
-    } catch (error) {
-      return this.#broken(error);
-    }
-    this.#handshaking = true;
+    const transport = new WebTransport(command.url, { congestionControl: "throughput" });
+    const budget = AbortSignal.any([this.#closed.signal, AbortSignal.timeout(ESTABLISH_MS)]);
     this.#closed.signal.addEventListener("abort", () => {
       try {
         transport.close();
       } catch {}
     });
-    transport.closed
-      .then(
-        ({ closeCode }) => this.#end(endOf(closeCode)),
-        () => this.#end(endOf(undefined)),
-      )
-      .finally(this.#gone.resolve);
+    this.#gone = transport.closed.then(
+      ({ closeCode }) => this.#end(endOf(closeCode)),
+      () => this.#end(endOf(undefined)),
+    );
     try {
       // A black-holed handshake can leave `ready` and `closed` pending, so the budget ends the dial.
       await abortable(transport.ready, budget);
@@ -161,54 +125,37 @@ class Session {
     if (this.#state !== "dialing") return;
     this.#state = "open";
     this.#post({ type: "handshake", opened: true });
-    if (command.type === "upload") return this.#upload(transport, command);
-    void (command.datagrams ? this.#readDatagrams(transport) : this.#acceptStreams(transport));
-  }
-
-  /** Each server-opened stream is one sized request, replaced when exhausted. */
-  async #acceptStreams(transport: WebTransport): Promise<void> {
-    try {
-      const incoming = transport.incomingUnidirectionalStreams.getReader();
-      for (let next = await incoming.read(); !next.done; next = await incoming.read())
-        countBytes(next.value, this.reports.count).catch(this.#broken);
-    } catch (error) {
-      this.#broken(error);
-    }
-  }
-
-  /** Every datagram is counted with its own clock reading, so a cutoff knows which side each fell on. */
-  async #readDatagrams(transport: WebTransport): Promise<void> {
-    try {
+    if (command.type === "download" && command.datagrams) {
       const reader = transport.datagrams.readable.getReader();
       let yielded = performance.now();
       for (let next = await reader.read(); !next.done; next = await reader.read()) {
+        if (this.#state !== "open") return;
         const now = performance.now();
-        this.reports.count(next.value.byteLength, now);
+        reports.count(next.value.byteLength, now);
         if (now - yielded < YIELD_MS) continue;
         await taskTurn();
         yielded = performance.now();
       }
-    } catch (error) {
-      this.#broken(error);
+      return this.#broken("webtransport datagrams closed");
     }
-  }
-
-  #upload(transport: WebTransport, { datagrams, streams }: Upload): void {
-    // The feed is read first, so the server reports before the first byte.
-    void this.#relay(transport);
-    const block = randomBlock();
-    if (datagrams) void this.#sendDatagrams(transport, block);
-    else for (let i = 0; i < streams; i++) void this.#writeStream(transport, block);
-  }
-
-  /** The first server-opened stream is the feed; a later one carries a refusal for a lane. */
-  async #relay(transport: WebTransport): Promise<void> {
-    try {
-      const incoming = transport.incomingUnidirectionalStreams.getReader();
-      for (let next = await incoming.read(); !next.done; next = await incoming.read())
-        void this.#follow(next.value);
-    } catch (error) {
-      this.#broken(error);
+    const incoming = transport.incomingUnidirectionalStreams.getReader();
+    const count = (bytes: number) => {
+      if (this.#state === "open") reports.count(bytes);
+    };
+    let next = incoming.read();
+    if (command.type === "upload") {
+      const block = randomBlock();
+      const lanes = command.datagrams ? 1 : command.streams;
+      for (let i = 0; i < lanes; i++)
+        this.#write(transport, block, command.datagrams).catch(this.#broken);
+    }
+    while (!this.#closed.signal.aborted) {
+      const { done, value } = await next;
+      if (done) return this.#broken("webtransport streams closed");
+      if (this.#closed.signal.aborted) return;
+      const read = command.type === "upload" ? this.#follow(value) : countBytes(value, count);
+      read.catch(this.#broken);
+      next = incoming.read();
     }
   }
 
@@ -232,102 +179,50 @@ class Session {
       held = record;
       timer ??= setTimeout(() => send(null), RECORD_MS - since);
     };
+    let last: Awaited<ReturnType<typeof readRecords>>;
     try {
-      let last: Awaited<ReturnType<typeof readRecords>>;
-      try {
-        last = await readRecords(stream, relay);
-      } finally {
-        if (held) send(null);
-      }
-      if (last?.type === "complete") return this.#completed.resolve();
-      this.#end({
-        type: "ended",
-        ending: last
-          ? refusal(null, last.code, last.message || "upload progress error")
-          : lost("upload progress stream ended early"),
-      });
-    } catch (error) {
-      this.#broken(error);
+      last = await readRecords(stream, relay);
+    } finally {
+      if (held) send(null);
     }
+    if (last?.type === "complete") return this.#completed.abort();
+    this.#end({ type: "ended", ending: feedFailure(last) });
   }
 
-  async #writeStream(transport: WebTransport, block: Uint8Array<ArrayBuffer>): Promise<void> {
-    /** 256 KiB slices keep Chromium's Mojo DataPipe filled continuously instead of draining on 4 MiB turns. */
-    const WT_CHUNK_BYTES = 256 * 1024;
-    try {
-      const writer = (await transport.createUnidirectionalStream()).getWriter();
-      let yielded = performance.now();
-      let unclocked = 0;
-      let offset = 0;
-      while (this.#state === "open") {
-        await writer.ready;
-        if (this.#state !== "open") break;
-        const end = Math.min(block.byteLength, offset + WT_CHUNK_BYTES);
-        writer.write(block.subarray(offset, end)).catch(this.#broken);
-        offset = end >= block.byteLength ? 0 : end;
-        if (++unclocked < CLOCK_EVERY) continue;
-        unclocked = 0;
-        if (performance.now() - yielded < YIELD_MS) continue;
-        await taskTurn();
-        yielded = performance.now();
-      }
-      // A stop ends the stream with its FIN.
-      await writer.close();
-    } catch (error) {
-      this.#broken(error);
-    }
-  }
-
-  async #sendDatagrams(transport: WebTransport, block: Uint8Array<ArrayBuffer>): Promise<void> {
-    const { datagrams } = transport;
-    try {
-      const writer = datagrams.writable.getWriter();
-      let payload: Uint8Array<ArrayBuffer> | null = null;
-      let yielded = performance.now();
-      let unclocked = 0;
-      while (this.#state === "open") {
-        // The path MTU estimate can shrink and an oversized datagram drops silently, so the size is read again after each yield.
-        if (!payload) {
-          const size = Math.min(block.length, datagrams.maxDatagramSize);
-          if (!size)
-            return this.#end({
-              type: "ended",
-              ending: lost("webtransport datagram size collapsed"),
-            });
-          payload = block.subarray(0, size);
-        }
-        await writer.ready;
+  async #write(
+    transport: WebTransport,
+    block: Uint8Array<ArrayBuffer>,
+    datagrams: boolean,
+  ): Promise<void> {
+    const writer = datagrams
+      ? transport.datagrams.writable.getWriter()
+      : (await transport.createUnidirectionalStream()).getWriter();
+    let yielded = performance.now();
+    let unclocked = 0;
+    let offset = 0;
+    let payload: Uint8Array<ArrayBuffer> | undefined;
+    while (this.#state === "open") {
+      await writer.ready;
+      if (this.#state !== "open") break;
+      if (datagrams) {
+        // The path MTU can shrink, so refresh the payload after each yield.
+        payload ??= block.subarray(0, transport.datagrams.maxDatagramSize);
+        if (!payload.length)
+          return this.#end({ type: "ended", ending: lost("webtransport datagram size collapsed") });
         writer.write(payload).catch(ignore);
-        if (++unclocked < CLOCK_EVERY) continue;
-        unclocked = 0;
-        if (performance.now() - yielded < YIELD_MS) continue;
-        await taskTurn();
-        yielded = performance.now();
-        payload = null;
+      } else {
+        const end = offset + 256 * 1024;
+        writer.write(block.subarray(offset, end)).catch(this.#broken);
+        offset = end >= block.length ? 0 : end;
       }
-    } catch (error) {
-      this.#broken(error);
+      if (++unclocked < CLOCK_EVERY) continue;
+      unclocked = 0;
+      if (performance.now() - yielded < YIELD_MS) continue;
+      await taskTurn();
+      yielded = performance.now();
+      payload = undefined;
     }
-  }
-
-  /** One DELETE ends the upload id; the server then drains the lanes and sends its terminal record. */
-  async #finalize({ url, request }: Upload["finalize"], feeding: boolean): Promise<void> {
-    try {
-      const signal = AbortSignal.timeout(FINAL_GRACE_MS);
-      const response = await fetch(url, {
-        ...request,
-        method: "DELETE",
-        cache: "no-store",
-        signal,
-      });
-      release(response);
-      if (!response.ok || !feeding) return;
-    } catch {
-      return;
-    }
-    const timer = setTimeout(this.#completed.resolve, FINAL_GRACE_MS);
-    await this.#completed.promise;
-    clearTimeout(timer);
+    if (!datagrams) await writer.close();
   }
 }
 

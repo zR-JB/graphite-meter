@@ -12,7 +12,6 @@ import type {
   Discovery,
   HttpProtocol,
   LatencyTarget,
-  OriginTargets,
   Role,
   ServerIdentity,
   ThroughputTarget,
@@ -76,9 +75,6 @@ export const pathSummary = (discovery: Discovery | null, role: Role, target: Pat
       ? "No path matches this choice"
       : null;
 
-const origins = (discovery: Discovery, role: Role) =>
-  discovery[role] as ReadonlyMap<string, OriginTargets<Target>>;
-
 function unavailable(
   discovery: Discovery | null,
   role: Role,
@@ -138,24 +134,23 @@ export function choices(
     const view = servers[0] && views.get(servers[0].id);
     const known = view?.discovery ?? null;
     const observed = view?.[role].path?.target;
-    const targets = known
-      ? [...origins(known, role).values()]
-          .flatMap((entry) => entry.targets)
-          .filter(
-            (target) =>
-              target.transport !== "webtransport-datagram" || datagrams || target.id === selected,
-          )
-      : [];
-    const rows = [
-      ...groups
-        .filter(([value]) => value === "auto" || value === selected)
-        .map(([value, label]) => ({ value, label, group: value })),
-      ...targets.map((target) => ({
-        value: target.id,
-        label: describePath(known, role, observed?.id === target.id ? observed : target).label,
-        group: groupOf(target),
-      })),
-    ];
+    const rows = groups
+      .filter(([value]) => value === "auto" || value === selected)
+      .map(([value, label]) => ({ value, label, group: value }));
+    if (known) {
+      for (const { targets } of known[role].values()) {
+        for (const target of targets) {
+          if (target.transport === "webtransport-datagram" && !datagrams && target.id !== selected)
+            continue;
+          const shown = observed?.id === target.id ? observed : target;
+          rows.push({
+            value: target.id,
+            label: describePath(known, role, shown).label,
+            group: groupOf(target),
+          });
+        }
+      }
+    }
     // A saved exact path stays listed while its server is unchecked or unreachable.
     if (!rows.some((row) => row.value === selected))
       rows.push({ value: selected, label: "Selected origin", group: selected });

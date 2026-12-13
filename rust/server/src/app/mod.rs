@@ -14,7 +14,7 @@ use crate::{
     assets::{Asset, Assets},
     auth::Auth,
     config::{Config, ListenerKind},
-    engine::{Block, Meter, Uploads},
+    engine::{Block, Meter, UploadSink, Uploads},
     exchange::{EXCHANGE_BOUND, Exchange},
     lane::{Lane, Work},
     limits::{Budget, Hold, Pressure, Quotas},
@@ -107,6 +107,15 @@ impl Connection {
             retire: CancellationToken::new(),
         }
     }
+
+    fn log(&self, method: &Method, path: &str, status: u16) {
+        let (peer, endpoint) = (self.peer, self.endpoint);
+        log!(
+            Debug,
+            "request",
+            "{method} {path} from {peer} on {endpoint:?}: {status}"
+        );
+    }
 }
 
 type Admitted = Result<Outcome, Response<Body>>;
@@ -114,16 +123,15 @@ type Admitted = Result<Outcome, Response<Body>>;
 #[cfg(target_os = "linux")]
 pub(crate) struct FastUpload {
     pub(crate) lane: Lane,
-    pub(crate) sink: crate::engine::UploadSink,
+    pub(crate) sink: UploadSink,
     access: Option<finalize::Access>,
-    path: Option<String>,
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) struct FastDownload {
     pub(crate) lane: Lane,
     pub(crate) bytes: u64,
-    pub(crate) sendfile: crate::engine::download::Sendfile,
+    pub(crate) sendfile: Arc<crate::engine::download::Sendfile>,
     pub(crate) transfer: Option<Arc<crate::engine::Transfer>>,
     pub(crate) response: Response<Body>,
 }
@@ -206,11 +214,54 @@ impl App {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn download_sendfile(&self) -> Option<crate::engine::download::Sendfile> {
+    pub(crate) fn download_sendfile(&self) -> Option<Arc<crate::engine::download::Sendfile>> {
         self.block.sendfile()
     }
 
-    /// Runs the full gate, auth, admission, and upload-aggregate join for a plain HTTP/1.1 zero-copy upload.
+    #[cfg(target_os = "linux")]
+    fn log_fast(&self, connection: &Connection, request: &Request<Body>, answer: &Response<Body>) {
+        if self.connection_log.is_some() {
+            connection.log(
+                request.method(),
+                request.uri().path(),
+                answer.status().as_u16(),
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn fast_transfer<T>(
+        &self,
+        request: &Request<Body>,
+        connection: &Connection,
+        expected: Route,
+        exchange: Exchange,
+        start: impl FnOnce(Lane, &Peer) -> Result<T, Response<Body>>,
+    ) -> Result<(T, Option<finalize::Access>), Response<Body>> {
+        let deadline = exchange.deadline();
+        let refusal = |mut answer: Response<Body>| {
+            answer.body_mut().bound_by_default(deadline);
+            self.log_fast(connection, request, &answer);
+            answer
+        };
+        let (route, peer, access) = self.gate(request, connection).map_err(refusal)?;
+        let work = if connection.endpoint.bootstrap() {
+            Err(response::refusal(Refusal::WrongProtocol))
+        } else if route != Some(expected) {
+            Err(response::status(StatusCode::NOT_FOUND))
+        } else {
+            self.admit(&peer, connection, exchange, false)
+                .and_then(|lane| start(lane, &peer))
+        };
+        match work {
+            Ok(work) => Ok((work, access)),
+            Err(mut answer) => {
+                self.finalize(&mut answer, access.as_ref());
+                Err(refusal(answer))
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn admit_fast_upload(
         &self,
@@ -218,67 +269,16 @@ impl App {
         connection: &Connection,
         exchange: Exchange,
     ) -> Result<FastUpload, Response<Body>> {
-        let deadline = exchange.deadline();
-        let log_refusal = |method: &str, resp: &Response<Body>| {
-            if self.connection_log.is_some() {
-                let (peer, endpoint, status) =
-                    (connection.peer, connection.endpoint, resp.status().as_u16());
-                log!(
-                    Debug,
-                    "request",
-                    "{method} {} from {peer} on {endpoint:?}: {status}",
-                    request.uri().path()
-                );
-            }
-        };
-        let (route, peer) = match self.gate(request, connection) {
-            Ok(passed) => passed,
-            Err(mut answer) => {
-                answer.body_mut().bound_by_default(deadline);
-                log_refusal("POST", &answer);
-                return Err(answer);
-            }
-        };
-        let access = self.auth.access(route, peer.auth(), request.headers());
-        let fail = |mut resp: Response<Body>, access: Option<&finalize::Access>| {
-            self.finalize(&mut resp, access);
-            resp.body_mut().bound_by_default(deadline);
-            log_refusal("POST", &resp);
-            resp
-        };
-        if route != Some(Route::Upload) || connection.endpoint.bootstrap() {
-            let resp = if connection.endpoint.bootstrap() {
-                response::refusal(Refusal::WrongProtocol)
-            } else {
-                response::status(StatusCode::NOT_FOUND)
-            };
-            return Err(fail(resp, access.as_ref()));
-        }
-        let lane = match self.admit(&peer, connection, exchange, false) {
-            Ok(lane) => lane,
-            Err(resp) => return Err(fail(resp, access.as_ref())),
-        };
-        let id = query::get(request.uri().query(), "id").unwrap_or_default();
-        let transfer = self.uploads.meter().open();
-        let sink = match self
-            .uploads
-            .begin(&id, peer.owner().as_ref(), lane.clone(), transfer)
-        {
-            Ok(sink) => sink,
-            Err(refusal) => return Err(fail(response::refusal(refusal), access.as_ref())),
-        };
-        Ok(FastUpload {
-            lane,
-            sink,
-            access,
-            path: self
-                .connection_log
-                .is_some()
-                .then(|| request.uri().path().to_owned()),
-        })
+        let ((lane, sink), access) = self.fast_transfer(
+            request,
+            connection,
+            Route::Upload,
+            exchange,
+            |lane, peer| self.begin_upload(request, peer, lane),
+        )?;
+        Ok(FastUpload { lane, sink, access })
     }
 
-    /// Builds and finalizes the response for a completed fast upload; `None` aborts the connection and logs status `0`.
     #[cfg(target_os = "linux")]
     pub(crate) fn finish_fast_upload(
         &self,
@@ -286,40 +286,17 @@ impl App {
         connection: &Connection,
         ending: Option<LaneEnding>,
     ) -> Option<Response<Body>> {
-        let mut answer = match ending.map(|ending| (ending, ending.refusal())) {
-            Some((LaneEnding::Finished, _)) => {
-                response::json(format!("{{\"bytes\":{}}}", upload.sink.bytes()))
-            }
-            Some((_, Some(refusal))) => response::refusal(refusal),
-            Some((_, None)) | None => {
-                if let Some(path) = upload.path {
-                    let (peer, endpoint) = (connection.peer, connection.endpoint);
-                    log!(
-                        Debug,
-                        "request",
-                        "POST {path} from {peer} on {endpoint:?}: 0"
-                    );
-                }
-                return None;
-            }
-        };
-        self.finalize(&mut answer, upload.access.as_ref());
-        if let Some(path) = upload.path {
-            let (peer, endpoint, status) = (
-                connection.peer,
-                connection.endpoint,
-                answer.status().as_u16(),
-            );
-            log!(
-                Debug,
-                "request",
-                "POST {path} from {peer} on {endpoint:?}: {status}"
-            );
+        let mut answer = ending.and_then(|ending| upload_reply(ending, &upload.sink));
+        if let Some(response) = &mut answer {
+            self.finalize(response, upload.access.as_ref());
         }
-        Some(answer)
+        if self.connection_log.is_some() {
+            let status = answer.as_ref().map_or(0, |answer| answer.status().as_u16());
+            connection.log(&Method::POST, Route::Upload.path(), status);
+        }
+        answer
     }
 
-    /// Runs gate, auth, admission, and finalize for a plain HTTP/1.1 fixed-length zero-copy download.
     #[cfg(target_os = "linux")]
     pub(crate) fn admit_fast_download(
         &self,
@@ -338,64 +315,13 @@ impl App {
         let Some(sendfile) = self.block.sendfile() else {
             return Ok(None);
         };
-        let deadline = exchange.deadline();
-        let log_refusal = |method: &str, resp: &Response<Body>| {
-            if self.connection_log.is_some() {
-                let (peer, endpoint, status) =
-                    (connection.peer, connection.endpoint, resp.status().as_u16());
-                log!(
-                    Debug,
-                    "request",
-                    "{method} {} from {peer} on {endpoint:?}: {status}",
-                    request.uri().path()
-                );
-            }
-        };
-        let (route, peer) = match self.gate(request, connection) {
-            Ok(passed) => passed,
-            Err(mut answer) => {
-                answer.body_mut().bound_by_default(deadline);
-                log_refusal("GET", &answer);
-                return Err(answer);
-            }
-        };
-        let access = self.auth.access(route, peer.auth(), request.headers());
-        let fail = |mut resp: Response<Body>, access: Option<&finalize::Access>| {
-            self.finalize(&mut resp, access);
-            resp.body_mut().bound_by_default(deadline);
-            log_refusal("GET", &resp);
-            resp
-        };
-        if route != Some(Route::Download) || connection.endpoint.bootstrap() {
-            let resp = if connection.endpoint.bootstrap() {
-                response::refusal(Refusal::WrongProtocol)
-            } else {
-                response::status(StatusCode::NOT_FOUND)
-            };
-            return Err(fail(resp, access.as_ref()));
-        }
-        let lane = match self.admit(&peer, connection, exchange, false) {
-            Ok(lane) => lane,
-            Err(resp) => return Err(fail(resp, access.as_ref())),
-        };
-        let mut response = Response::new(Body::empty());
-        let headers = response.headers_mut();
-        headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/octet-stream"),
-        );
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(bytes));
+        let (lane, access) =
+            self.fast_transfer(request, connection, Route::Download, exchange, |lane, _| {
+                Ok(lane)
+            })?;
+        let mut response = response::download(Body::empty(), Some(bytes));
         self.finalize(&mut response, access.as_ref());
-        if self.connection_log.is_some() {
-            let (peer, endpoint) = (connection.peer, connection.endpoint);
-            log!(
-                Debug,
-                "request",
-                "GET {} from {peer} on {endpoint:?}: 200",
-                request.uri().path()
-            );
-        }
+        self.log_fast(connection, request, &response);
         let transfer = self.block.meter().open();
         Ok(Some(FastDownload {
             lane,
@@ -406,7 +332,6 @@ impl App {
         }))
     }
 
-    /// Runs gate, auth, and finalize for a plain HTTP/1.1 `HEAD /probe` without JSON allocation.
     #[cfg(target_os = "linux")]
     pub(crate) fn admit_fast_probe(
         &self,
@@ -415,40 +340,19 @@ impl App {
     ) -> Response<Body> {
         let mut response = match self.gate(request, connection) {
             Err(answer) => answer,
-            Ok((route, peer)) => {
-                let access = self.auth.access(route, peer.auth(), request.headers());
-                let mut resp = if route != Some(Route::Probe) {
+            Ok((route, peer, access)) => {
+                let mut answer = if route != Some(Route::Probe) {
                     response::status(StatusCode::NOT_FOUND)
                 } else if peer.address().source().is_none() {
                     response::ambiguous()
                 } else {
-                    let mut ok = Response::new(Body::empty());
-                    let headers = ok.headers_mut();
-                    headers.insert(
-                        header::CONTENT_TYPE,
-                        HeaderValue::from_static("application/json"),
-                    );
-                    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                    ok
+                    response::json(bytes::Bytes::new())
                 };
-                self.finalize(&mut resp, access.as_ref());
-                resp
+                self.finalize(&mut answer, access.as_ref());
+                answer
             }
         };
-        if self.connection_log.is_some() {
-            let (peer, endpoint, status) = (
-                connection.peer,
-                connection.endpoint,
-                response.status().as_u16(),
-            );
-            log!(
-                Debug,
-                "request",
-                "HEAD {} from {peer} on {endpoint:?}: {status}",
-                request.uri().path()
-            );
-        }
-        // `HEAD` carries no response body on the wire even on error responses.
+        self.log_fast(connection, request, &response);
         *response.body_mut() = Body::empty();
         response
     }
@@ -511,12 +415,7 @@ impl App {
             | Outcome::WebTransport(response, ..) => response.status().as_u16(),
             Outcome::Abort => 0,
         };
-        let (peer, endpoint) = (connection.peer, connection.endpoint);
-        log!(
-            Debug,
-            "request",
-            "{method} {path} from {peer} on {endpoint:?}: {status}"
-        );
+        connection.log(&method, &path, status);
         outcome
     }
 
@@ -529,9 +428,7 @@ impl App {
         let (version, deadline) = (request.version(), exchange.deadline());
         let mut response = match self.gate(&request, connection) {
             Err(answer) => answer,
-            Ok((route, peer)) => {
-                let access = self.auth.access(route, peer.auth(), request.headers());
-                let access = access.as_ref();
+            Ok((route, peer, access)) => {
                 let outcome = self
                     .dispatch(request, route, &peer, connection, exchange)
                     .await;
@@ -540,7 +437,7 @@ impl App {
                 | Outcome::WebSocket(response, ..)
                 | Outcome::WebTransport(response, ..) = &mut outcome
                 {
-                    self.finalize(response, access);
+                    self.finalize(response, access.as_ref());
                 }
                 let Outcome::Response(response) = outcome else {
                     return outcome;
@@ -748,17 +645,22 @@ impl App {
                 Body::download(source).with_lane(lane)
             }
         };
-        let mut response = Response::new(body);
-        let headers = response.headers_mut();
-        headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/octet-stream"),
-        );
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        if until.is_none() {
-            headers.insert(header::CONTENT_LENGTH, HeaderValue::from(bytes));
-        }
-        Ok(response)
+        Ok(response::download(body, until.is_none().then_some(bytes)))
+    }
+
+    fn begin_upload<B>(
+        &self,
+        request: &Request<B>,
+        peer: &Peer,
+        lane: Lane,
+    ) -> Result<(Lane, UploadSink), Response<Body>> {
+        let id = query::get(request.uri().query(), "id").unwrap_or_default();
+        let transfer = self.uploads.meter().open();
+        let sink = self
+            .uploads
+            .begin(&id, peer.owner().as_ref(), lane.clone(), transfer)
+            .map_err(response::refusal)?;
+        Ok((lane, sink))
     }
 
     /// Reads an upload into its aggregate until the body or the lane ends; every received byte counts.
@@ -770,15 +672,7 @@ impl App {
         exchange: Exchange,
     ) -> Admitted {
         let lane = self.admit(peer, connection, exchange, false)?;
-        let id = query::get(request.uri().query(), "id").unwrap_or_default();
-        let transfer = self.uploads.meter().open();
-        let mut sink = match self
-            .uploads
-            .begin(&id, peer.owner().as_ref(), lane.clone(), transfer)
-        {
-            Ok(sink) => sink,
-            Err(refusal) => return Err(response::refusal(refusal)),
-        };
+        let (lane, mut sink) = self.begin_upload(&request, peer, lane)?;
         let (mut body, mut ended) = (pin!(request.into_body()), pin!(lane.ended()));
         let ending = loop {
             let batch = tokio::select! {
@@ -794,13 +688,18 @@ impl App {
                 Some(End::Lane(ending)) => break ending,
             }
         };
-        let answer = match (ending, ending.refusal()) {
-            (LaneEnding::Finished, _) => response::json(format!("{{\"bytes\":{}}}", sink.bytes())),
-            (_, Some(refusal)) => response::refusal(refusal),
-            (_, None) => return Ok(Outcome::Abort),
+        let Some(answer) = upload_reply(ending, &sink) else {
+            return Ok(Outcome::Abort);
         };
         let deadline = Instant::now() + EXCHANGE_BOUND;
         Ok(Outcome::Response(answer.map(|body| body.until(deadline))))
+    }
+}
+
+fn upload_reply(ending: LaneEnding, sink: &UploadSink) -> Option<Response<Body>> {
+    match ending {
+        LaneEnding::Finished => Some(response::json(format!("{{\"bytes\":{}}}", sink.bytes()))),
+        _ => ending.refusal().map(response::refusal),
     }
 }
 

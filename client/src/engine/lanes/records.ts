@@ -1,4 +1,7 @@
 // Reads a receiver's feed (api/upload.md): JSON lines of at most 64 Ki UTF-16 units, blank lines as heartbeats.
+import { release } from "../../protocol/documents";
+import { abortable, delay } from "../run/clock";
+import { lost, refusal } from "./endings";
 import type { FeedRecord } from "../../protocol/messages";
 import { progressRecord, type ProgressRecord } from "../../protocol/progress";
 
@@ -7,6 +10,28 @@ const MAX_RECORD = 64 * 1024;
 export const FINAL_GRACE_MS = 1_000;
 
 type Terminal = Extract<ProgressRecord, { type: "complete" | "error" }>;
+
+export const feedFailure = (record: Extract<Terminal, { type: "error" }> | null) =>
+  record
+    ? refusal(null, record.code, record.message || "upload progress error")
+    : lost("progress stream closed");
+
+export async function finalize(
+  send: (signal: AbortSignal) => Promise<Response>,
+  terminal: AbortSignal | null,
+  closed?: AbortSignal,
+): Promise<void> {
+  const timeout = AbortSignal.timeout(FINAL_GRACE_MS);
+  const signal = closed ? AbortSignal.any([closed, timeout]) : timeout;
+  try {
+    const response = await abortable(send(signal), signal);
+    release(response);
+    if (response.ok && terminal)
+      await delay(FINAL_GRACE_MS, closed ? AbortSignal.any([closed, terminal]) : terminal);
+  } catch {
+    // Cleanup cannot change a closed measurement.
+  }
+}
 
 const oversized = () => new Error("upload progress record exceeds 64 Ki characters");
 

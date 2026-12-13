@@ -7,7 +7,7 @@ import {
   idleBucket,
   SERIES_LIMIT,
   ThroughputSeries,
-  type ThroughputSample,
+  type PlotRate,
 } from "./series";
 
 const bucket = (
@@ -76,7 +76,9 @@ test("a fold keeps the success-weighted median and the worst tail, and a later r
     timeoutCount: 1,
   });
   series.upsert(bucket(20_000, 30));
+  const before = series.versions.latency!;
   series.upsert(bucket(20_000, 35));
+  expect(series.versions.latency).toBeGreaterThan(before);
   expect(series.buckets).toHaveLength(2);
   expect(series.buckets[0]).toMatchObject({
     medianRttMs: 40,
@@ -154,11 +156,10 @@ test("three hours of bidirectional samples keep the budget, exact Peak and Stabi
     const second = (seconds[Math.floor(t / 1000)] ??= { sum: 0, ticks: 0 });
     second.ticks++;
     for (const dir of ["down", "up"] as const) {
-      const sample: ThroughputSample = {
+      const sample: PlotRate = {
         t,
         // A slow swell under noise, so columns differ and a misplaced sample would show.
         bytesPerSec: 1e8 * (1 + 0.5 * Math.sin(t / 600_000)) * (0.8 + 0.4 * noise()),
-        bytesCumulative: t,
         dir,
         stage: "bidirectional",
         continuityId: 0,
@@ -188,7 +189,7 @@ test("three hours of bidirectional samples keep the budget, exact Peak and Stabi
     Math.sqrt(rates.reduce((sum, rate) => sum + (rate - mean) ** 2, 0) / rates.length) / mean;
   expect(shape.peak).toBeCloseTo(Math.max(...rates), 3);
   expect(shape.stability!).toBeCloseTo((1 - cv) * 100, 9);
-  expect([trace.first, trace.last, trace.count]).toEqual([0, spanMs - 60, count]);
+  expect([trace.first, trace.last]).toEqual([0, spanMs - 60]);
 });
 
 test("a fold never averages a recovery with what failed before it", () => {
@@ -200,7 +201,6 @@ test("a fold never averages a recovery with what failed before it", () => {
       t0: t,
       t1: t,
       bytesPerSec: t < recovery - 3_000 ? 1_000 : t < recovery ? 0 : 1_000,
-      bytesCumulative: t,
       dir: "down",
       stage: "download",
       continuityId: +(t >= recovery),

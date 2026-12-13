@@ -48,7 +48,7 @@ const H2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(20);
 const FIXED_READ_BYTES: usize = 256 << 10;
 pub(super) const TRANSFER_BYTES: u64 = 64 << 30;
 /// How long a server that stopped reading an upload may take to show its answer.
-const EARLY_ANSWER: Duration = Duration::from_secs(1);
+pub(super) const EARLY_ANSWER: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadBuffer {

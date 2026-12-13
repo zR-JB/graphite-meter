@@ -8,6 +8,7 @@ import {
   fakeNet,
   granted,
   h,
+  http1,
   MARKER,
   page,
   preflight,
@@ -69,23 +70,19 @@ async function load(
 }
 
 const PEER = "https://peer.example";
+const pair = {
+  servers: [...HOME.servers, { id: "peer", url: PEER, name: "Peer" }],
+  defaultSelection: ["self", "peer"],
+};
 
 /** Home and a peer that refuses requests without its grant, loaded; `token` answers the grant exchange. */
 const withPeer = (token: Answer) =>
   load((url, init) => {
-    if (url.pathname === "/servers")
-      return {
-        body: {
-          servers: [...HOME.servers, { id: "peer", url: PEER, name: "Peer" }],
-          defaultSelection: ["self", "peer"],
-        },
-      };
+    if (url.pathname === "/servers") return { body: pair };
     if (url.pathname === "/auth/browser/token") return token;
     if (url.origin === PEER && !new Headers(init.headers).has("Authorization"))
       return { status: 403, headers: MARKER };
-    return url.pathname === "/preflight"
-      ? { body: preflight([h(".", "http1")], [ws(".")]) }
-      : { body: PROBE, hop: "http/1.1" };
+    return http1(url);
   });
 const GRANT = { token: "t".repeat(43), remainingMs: 3_600_000, maximumLifetimeMs: 28_800_000 };
 
@@ -139,78 +136,60 @@ test("Start runs on what its checks verified however long they take, and never f
   });
 });
 
-test("Start takes each lease to the run's ceilings, and a server without room leaves at capacity before measuring", async () => {
-  const asked: unknown[] = [];
-  let room = true;
+test("Start reuses verified paths but tests admission against the run’s ceilings", async () => {
+  let refusal: Answer | undefined;
   const { prepare } = await load(
-    (url) =>
-      url.pathname === "/servers"
-        ? { body: HOME }
-        : url.pathname === "/preflight"
-          ? { body: preflight([h(".", "http1")], [ws(".")]) }
-          : { body: PROBE, hop: "http/1.1" },
+    (url) => (url.pathname === "/servers" ? { body: HOME } : http1(url)),
     {},
-    (_, init) => {
-      asked.push(init.body && JSON.parse(String(init.body)));
-      const busy = { status: 503, headers: { "Graphite-Meter-Refusal": "server-capacity" } };
-      return room || JSON.parse(String(init.body)).measurements === 1 ? granted(init) : busy;
-    },
-  );
-  // Start proves the paths again, which its bus's reply takes a moment for.
-  const settled = async () => {
-    const started = prepare();
-    await net!.advance(1_000);
-    return started;
-  };
-  expect(await settled()).toEqual({ servers: ["self"], failures: [] });
-  // Four lanes a direction, an upload's feed and finalize, beside the bus; one id for the upload stage.
-  expect(asked.at(-1)).toEqual({ measurements: 7, sessions: 0, uploads: 1 });
-  room = false;
-  expect(await settled()).toEqual({
-    servers: [],
-    failures: [
-      {
-        server: { id: "self", url: page.origin, name: "Meter" },
-        scope: "throughput",
-        reason: "server-capacity",
-        message: "Server at capacity",
-      },
-    ],
-  });
-});
-
-test("Start reuses recent paths and still checks admission", async () => {
-  let room = true;
-  const { prepare } = await load(
-    (url) =>
-      url.pathname === "/servers"
-        ? { body: HOME }
-        : url.pathname === "/preflight"
-          ? { body: preflight([h(".", "http1")], [ws(".")]) }
-          : { body: PROBE, hop: "http/1.1" },
-    {},
-    (_, init) =>
-      room ? granted(init) : { status: 429, headers: { "Graphite-Meter-Refusal": "client-limit" } },
+    (_, init) => refusal ?? granted(init),
   );
   const probes = net!.sent("/probe").length;
-  const started = prepare();
+  const ready = prepare();
   await net!.advance(1_000);
-  const ready = await started;
-  expect(ready).toEqual({ servers: ["self"], failures: [] });
+  expect(await ready).toEqual({ servers: ["self"], failures: [] });
   expect(net!.sent("/probe").length).toBe(probes);
-  room = false;
-  const refused = prepare();
-  await net!.advance(1_000);
-  expect(await refused).toEqual({
-    servers: [],
-    failures: [
-      {
-        server: { id: "self", url: page.origin, name: "Meter" },
-        scope: "throughput",
-        reason: "client-limit",
-        message: "Limit reached for your address or sign-in",
-      },
-    ],
+  const lease = net!.requests.findLast(({ url }) => url.pathname === "/lease");
+  expect(JSON.parse(String(lease?.init.body))).toEqual({
+    measurements: 7,
+    sessions: 0,
+    uploads: 1,
+  });
+  for (const [status, reason] of [
+    [503, "server-capacity"],
+    [429, "client-limit"],
+  ] as const) {
+    refusal = { status, headers: { "Graphite-Meter-Refusal": reason } };
+    const refused = prepare();
+    await net!.advance(1_000);
+    expect(await refused).toMatchObject({
+      servers: [],
+      failures: [{ server: { id: "self" }, scope: "throughput", reason }],
+    });
+  }
+});
+
+test("a peer using its entire check budget leaves time for healthy servers to obtain admission", async () => {
+  let slow = false;
+  const { active, prepare } = await load(
+    (url) => {
+      if (url.pathname === "/servers") return { body: pair };
+      if (!slow || url.hostname !== "peer.example") return http1(url);
+      if (url.pathname !== "/preflight") return "hang";
+      // The old head remains advertised while its fresh check and the fallbacks hang.
+      const alternatives = Array.from({ length: 5 }, (_, i) => h(`${PEER}:${8443 + i}`, "http1"));
+      return { body: preflight([h(".", "http1"), ...alternatives], [ws(".")]), afterMs: 4_000 };
+    },
+    {},
+    (_, init) => ({ ...granted(init), afterMs: slow ? 1_000 : 0 }),
+  );
+  active.set(false);
+  await net!.advance(120_001);
+  slow = true;
+  const starting = prepare();
+  await net!.advance(20_001);
+  expect(await starting).toMatchObject({
+    servers: ["self"],
+    failures: [{ server: { id: "peer" }, scope: "throughput", reason: "timeout" }],
   });
 });
 
@@ -252,9 +231,7 @@ test("a selection made while a test starts or runs waits for it to go", async ()
       ? {
           body: { ...HOME, servers: [...HOME.servers, { id: "other", url: other, name: "Other" }] },
         }
-      : url.pathname === "/preflight"
-        ? { body: preflight([h(".", "http1")], [ws(".")]) }
-        : { body: PROBE, hop: "http/1.1" },
+      : http1(url),
   );
   batch(() => {
     active.set(false);

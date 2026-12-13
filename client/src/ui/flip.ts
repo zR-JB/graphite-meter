@@ -71,16 +71,18 @@ function boxes(only?: readonly string[]) {
 }
 
 /** Applies `update` and moves what it moved; `only` names the keys that move, and a nested flip is part of the outer one. */
-export function flip(update: () => void, only?: readonly string[]): void {
+export function flip<T>(update: () => T, only?: readonly string[]): T {
   if (flipping) return update();
   const play = prepareFlip(only);
   flipping = true;
+  let result: T;
   try {
-    update();
+    result = update();
   } finally {
     flipping = false;
   }
   play?.();
+  return result;
 }
 
 export function prepareFlip(only?: readonly string[]): (() => void) | undefined {

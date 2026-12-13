@@ -1,6 +1,6 @@
 // One latency bus's probing, whatever carries it (docs/MEASUREMENTS.md#latency-probing), all on one timer.
 import type { ProbeReport } from "../../protocol/messages";
-import { ping, pong } from "../../protocol/wire";
+import { pong } from "../../protocol/wire";
 import { RttEstimator } from "../measure/latency";
 import { GAP_MS } from "../run/clock";
 import type { ProbeOutcome } from "../types";
@@ -22,12 +22,11 @@ interface ProberClock {
   disarm(): void;
 }
 
-/** The connection side: a dial is answered by opened(), closed() or signIn(), and may lapse() first; only the owner dials again. */
+type Cancel = (timedOut: boolean) => void;
+
 interface ProberIO {
-  dial(): void;
   /** Sends on the open connection; throws or rejects when the browser could not send. */
-  send(text: string): void | Promise<void>;
-  hangUp(): void;
+  send(id: number): void | Promise<void> | Cancel;
   post(report: ProbeReport): void;
 }
 
@@ -36,6 +35,7 @@ interface Probe {
   deadline: number;
   /** A datagram's write resolves later; one still unconfirmed at its deadline never left, so it cannot time out. */
   confirmed: boolean;
+  cancel?: Cancel;
   /** Warmup probes never enter a population. */
   measured: boolean;
   /** When its window ended: a later outcome resolves it outside the window. */
@@ -50,7 +50,6 @@ export class Prober {
   readonly #graveyard = new Map<number, number>();
   readonly #rtt = new RttEstimator();
   #pace: { intervalMs: number | null; maxInFlight: number };
-  #nextId = 0;
   /** The latest probe: a reply-driven chain steps when it resolves. */
   #head = -1;
   #sentAt = -Infinity;
@@ -60,12 +59,8 @@ export class Prober {
   #flushAt = Infinity;
   #stalled = false;
   #replied = false;
-  #measuring = false;
-  /** A latency warmup reads replies before its window. */
-  #warming = false;
-  /** A window ended and its probes in flight have yet to resolve. */
-  #draining = false;
-  #stopId = 0;
+  #window: "idle" | "warm" | "measuring" = "idle";
+  #stopId: number | null = null;
   #timerAt = Infinity;
 
   constructor(
@@ -74,10 +69,6 @@ export class Prober {
     readonly io: ProberIO,
   ) {
     this.#pace = { intervalMs, maxInFlight };
-  }
-
-  start(): void {
-    this.io.dial();
   }
 
   opened(): void {
@@ -96,7 +87,7 @@ export class Prober {
     if (this.#state === "open") this.#state = "connecting";
     const now = this.clock.now();
     // A deadline that passed before the gap stays a timeout; the others are unfinished, never timeouts.
-    this.#sweep(now);
+    if (now - this.#timerAt <= GAP_MS) this.#sweep(now);
     this.#interrupt();
     // Once per outage, until replies flow again; a shutdown always, as it ends the server's stage.
     if (!this.#stalled || stopped) this.io.post({ type: "stalled", detail, stopped });
@@ -122,14 +113,13 @@ export class Prober {
     if (this.#state === "stopped") return;
     this.#interrupt();
     this.io.post({ type: "sign-in" });
-    this.#finish();
+    this.#state = "stopped";
+    this.clock.disarm();
   }
 
   /** A message from the server, read at `at` before it was parsed. */
   frame(text: string, at: number): void {
     if (this.#state !== "open") return;
-    // A timer this late means the worker or its page froze; a reply that reached it is read only after the freeze.
-    if (at - this.#timerAt > GAP_MS) this.wake();
     const reply = pong(text);
     if (!reply) return;
     this.resolve(reply.id, at, reply.handlingNs !== null ? reply.handlingNs / 1e6 : null);
@@ -138,6 +128,7 @@ export class Prober {
   /** Resolves probe `id` at `at`, optionally using a network-stack RTT measurement (e.g. Resource Timing). */
   resolve(id: number, at: number, handlingMs: number | null, rttOverrideMs?: number): void {
     if (this.#state !== "open") return;
+    if (at - this.#timerAt > GAP_MS) this.wake();
     const probe = this.#pending.get(id);
     if (!probe) {
       const sentAt = this.#graveyard.get(id);
@@ -154,27 +145,28 @@ export class Prober {
     // A reply at or after its deadline cannot erase the timeout.
     const late = at >= probe.deadline;
     const validHandling = handlingMs !== null && handlingMs <= rttMs ? handlingMs : null;
-    if (probe.measured)
-      this.#record(probe, late ? probe.deadline : at, late, late ? null : validHandling, rttMs);
-    else if (!late && this.#warming) this.#glance(rttMs, at);
+    if (probe.measured) {
+      if (late) this.#record(probe, true);
+      else this.#record(probe, false, at, rttMs, validHandling);
+    } else if (!late && this.#window === "warm") this.#batch(this.#unmeasured.push(rttMs));
     if (!late && this.#stalled) {
       this.#stalled = false;
       this.io.post({ type: "resumed" });
     }
-    this.#step(at, id === this.#head);
-    this.#settle(at);
+    const now = this.clock.now();
+    this.#step(now, id === this.#head);
+    this.#settle(now);
   }
 
   /** Replies before the window go out as unmeasured round trips until it opens or the bus parks. */
   warm(): void {
-    this.#warming = !this.#measuring;
+    if (this.#window === "idle") this.#window = "warm";
   }
 
   /** Outcomes count from now on; a fixed cadence probes the window's start at once. */
   measure(): void {
     if (this.#state === "stopped") return;
-    this.#measuring = true;
-    this.#warming = false;
+    this.#window = "measuring";
     if (this.#pace.intervalMs === null) return;
     this.#sentAt = -Infinity;
     const now = this.clock.now();
@@ -194,8 +186,7 @@ export class Prober {
     this.#stopId = id;
     if (this.#state === "stopped") return this.io.post({ type: "drained", id });
     const now = this.clock.now();
-    this.#measuring = this.#warming = false;
-    this.#draining = true;
+    this.#window = "idle";
     for (const probe of this.#pending.values())
       if (probe.measured) probe.cutoff = Math.min(probe.cutoff, now);
     this.#settle(now);
@@ -210,8 +201,7 @@ export class Prober {
     if (now - due > GAP_MS) this.#interrupt();
     this.#sweep(now);
     if (now >= this.#flushAt) this.#flush();
-    if (this.#pace.intervalMs !== null) this.#step(now, false);
-    else if (now >= this.#backupAt) this.#step(now, true);
+    this.#step(now, now >= this.#backupAt);
     this.#settle(now);
   }
 
@@ -225,16 +215,7 @@ export class Prober {
       this.#backupAt = Infinity;
     } else if (now < this.#sentAt + intervalMs) return;
     if (this.#state !== "open" || this.#pending.size >= maxInFlight) return;
-    const sentAt = this.#send();
-    if (intervalMs === null) this.#backupAt = sentAt + this.#backupMs();
-  }
-
-  #send(): number {
-    const id = this.#nextId;
-    // The window is tiny next to 2^32, so a wrapped id never matches a pending one.
-    this.#nextId = (id + 1) >>> 0;
-    this.#head = id;
-    const text = ping(id);
+    const id = (this.#head = (this.#head + 1) >>> 0);
     // Stamp immediately before sending so prior sweep/flush/parse work is excluded from RTT.
     const sentAt = this.clock.now();
     this.#sentAt = sentAt;
@@ -242,38 +223,42 @@ export class Prober {
       sentAt,
       deadline: sentAt + this.#rtt.deadlineMs(),
       confirmed: false,
-      measured: this.#measuring,
+      measured: this.#window === "measuring",
       cutoff: Infinity,
     };
     this.#pending.set(id, probe);
+    if (intervalMs === null) this.#backup(sentAt);
     try {
-      const sent = this.io.send(text);
-      if (!sent) probe.confirmed = true;
-      else
+      const sent = this.io.send(id);
+      if (sent && typeof sent !== "function")
         sent.then(
-          () => this.#confirmed(id, probe),
-          () => this.#failed(id, probe),
+          () => {
+            probe.confirmed = true;
+          },
+          () => this.failed(id),
         );
+      else {
+        probe.confirmed = true;
+        if (sent) probe.cancel = sent;
+      }
     } catch {
-      this.#failed(id, probe);
+      this.failed(id);
     }
-    return sentAt;
-  }
-
-  #confirmed(id: number, probe: Probe): void {
-    if (this.#pending.get(id) !== probe) return;
-    probe.confirmed = true;
-    this.#settle(this.clock.now());
   }
 
   /** A send the browser could not make is neither a timeout nor a step of the chain. */
-  #failed(id: number, probe: Probe): void {
-    if (this.#pending.get(id) !== probe) return;
+  failed(id: number): void {
+    const probe = this.#pending.get(id);
+    if (!probe) return;
     this.#pending.delete(id);
     if (probe.measured) {
       // The interruption follows the replies already observed, so no jitter pair spans it.
       this.#flush();
-      this.io.post({ type: "interrupted", count: 1, reason: "send-failed" });
+      this.io.post({
+        type: "interrupted",
+        sentAt: [this.clock.origin + probe.sentAt],
+        reason: "send-failed",
+      });
     }
     this.#settle(this.clock.now());
   }
@@ -282,118 +267,105 @@ export class Prober {
   #sweep(now: number): void {
     let evicted = false;
     let head = false;
-    let unsent = 0;
+    let unsent: number[] | undefined;
     for (const [id, probe] of this.#pending) {
       if (now < probe.deadline) continue;
       this.#pending.delete(id);
       if (!probe.confirmed) {
-        if (probe.measured) unsent++;
+        if (probe.measured) (unsent ??= []).push(this.clock.origin + probe.sentAt);
         evicted = head = true;
         continue;
       }
-      this.#graveyard.set(id, probe.sentAt);
+      if (probe.cancel) probe.cancel(true);
+      else this.#graveyard.set(id, probe.sentAt);
       if (this.#graveyard.size > GRAVEYARD_MAX)
         this.#graveyard.delete(this.#graveyard.keys().next().value!);
-      if (probe.measured) this.#record(probe, probe.deadline, true, null);
+      if (probe.measured) this.#record(probe, true);
       evicted = true;
       head ||= id === this.#head;
     }
     if (unsent) {
       this.#flush();
-      this.io.post({ type: "interrupted", count: unsent, reason: "send-failed" });
+      this.io.post({ type: "interrupted", sentAt: unsent, reason: "send-failed" });
     }
     // A timeout completes a chain step as a reply would; a write given up wakes a chain its full window put to sleep.
     if (evicted) this.#step(now, head);
   }
 
-  /** The RTO within 8 ms and 1 s, so a reply-driven chain covers a late reply well before its deadline. */
-  #backupMs(): number {
-    return this.#rtt.deadlineMs(BACKUP_FLOOR_MS, BACKUP_CEILING_MS);
-  }
-
   #record(
     probe: Probe,
-    observedAt: number,
     timedOut: boolean,
-    handlingMs: number | null,
+    observedAt = probe.deadline,
     rttMs = observedAt - probe.sentAt,
+    handlingMs: number | null = null,
   ): void {
-    this.#outbox.push({
-      rttMs,
-      timedOut,
-      handlingMs,
-      observedAt: this.clock.origin + observedAt,
-      inWindow: observedAt <= probe.cutoff,
-    });
-    if (this.#outbox.length >= BATCH_MAX) this.#flush();
-    else if (this.#flushAt === Infinity) this.#flushAt = this.clock.now() + FLUSH_MS;
+    this.#batch(
+      this.#outbox.push({
+        rttMs,
+        timedOut,
+        handlingMs,
+        sentAt: this.clock.origin + probe.sentAt,
+        observedAt: this.clock.origin + observedAt,
+        inWindow: observedAt <= probe.cutoff,
+      }),
+    );
   }
 
-  /** An unmeasured reply goes out with the next batch, for a warmup to read. */
-  #glance(rttMs: number, now: number): void {
-    this.#unmeasured.push(rttMs);
-    if (this.#unmeasured.length >= BATCH_MAX) this.#flush();
-    else if (this.#flushAt === Infinity) this.#flushAt = now + FLUSH_MS;
+  #batch(size: number): void {
+    if (size >= BATCH_MAX) this.#flush();
+    else if (this.#flushAt === Infinity) this.#flushAt = this.clock.now() + FLUSH_MS;
   }
 
   #flush(): void {
     this.#flushAt = Infinity;
-    if (this.#unmeasured.length) this.io.post({ type: "unmeasured", rtts: this.#unmeasured });
-    this.#unmeasured = [];
+    if (this.#unmeasured.length) {
+      this.io.post({ type: "unmeasured", rtts: this.#unmeasured });
+      this.#unmeasured = [];
+    }
     if (!this.#outbox.length) return;
     this.io.post({ type: "outcomes", outcomes: this.#outbox });
     this.#outbox = [];
   }
 
   #interrupt(): void {
-    let count = 0;
-    for (const probe of this.#pending.values()) if (probe.measured) count++;
+    const sentAt: number[] = [];
+    for (const probe of this.#pending.values()) {
+      probe.cancel?.(false);
+      if (probe.measured) sentAt.push(this.clock.origin + probe.sentAt);
+    }
     this.#pending.clear();
     this.#flush();
-    if (count) this.io.post({ type: "interrupted", count, reason: "unresolved" });
+    if (sentAt.length) this.io.post({ type: "interrupted", sentAt, reason: "unresolved" });
   }
 
-  #finish(): void {
-    this.#state = "stopped";
-    this.#timerAt = Infinity;
-    this.clock.disarm();
-    this.#flush();
-    this.io.hangUp();
+  #backup(now: number): void {
+    this.#backupAt = now + this.#rtt.deadlineMs(BACKUP_FLOOR_MS, BACKUP_CEILING_MS);
   }
 
-  #drained(now: number): void {
-    this.#sweep(now);
-    this.#flush();
-    this.#draining = false;
-    this.io.post({ type: "drained", id: this.#stopId });
-  }
-
-  /** Ends a finished drain, or arms the timer for the earliest thing due, rounded up: browsers clamp nested early re-arms. */
   #settle(now: number): void {
     if (this.#state === "stopped") return;
-    let drainAt = Infinity;
-    if (this.#draining) {
-      drainAt = -Infinity;
-      for (const probe of this.#pending.values())
-        if (probe.cutoff < Infinity) drainAt = Math.max(drainAt, probe.deadline);
-      if (now >= drainAt) {
-        this.#drained(now);
-        drainAt = Infinity;
-      }
+    let at = Infinity;
+    let pending = false;
+    for (const probe of this.#pending.values()) {
+      at = Math.min(at, probe.deadline);
+      pending ||= probe.cutoff < Infinity;
     }
-    let at = Math.min(this.#flushAt, drainAt);
-    for (const probe of this.#pending.values()) at = Math.min(at, probe.deadline);
+    if (!pending && this.#stopId !== null) {
+      this.#flush();
+      this.io.post({ type: "drained", id: this.#stopId });
+      this.#stopId = null;
+    }
+    at = Math.min(at, this.#flushAt);
     const { intervalMs, maxInFlight } = this.#pace;
-    // A backup due while the window is full puts the chain to sleep; a full cadence waits for a free slot.
-    if (this.#state === "open")
-      at = Math.min(
-        at,
-        intervalMs === null
-          ? this.#backupAt
-          : this.#pending.size < maxInFlight
-            ? this.#sentAt + intervalMs
-            : Infinity,
-      );
+    if (this.#state === "open") {
+      const room = this.#pending.size < maxInFlight;
+      if (intervalMs === null) {
+        // A send failure or freeze can remove the head after a full window slept through its backup.
+        if (room && this.#backupAt === Infinity && !this.#pending.has(this.#head))
+          this.#backup(now);
+        at = Math.min(at, this.#backupAt);
+      } else if (room) at = Math.min(at, this.#sentAt + intervalMs);
+    }
     if (at >= this.#timerAt) return;
     this.#timerAt = at;
     this.clock.arm(Math.max(0, Math.ceil(at - now)));

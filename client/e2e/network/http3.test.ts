@@ -16,26 +16,22 @@ import { expect, test } from "../webview";
 test(
   "T3: HTTP/3 runs started 20 s after the check or the last run carry every lane over HTTP/3",
   async (page) => {
-    const fleet = await shapedFleet([link(100, 100)], { signIn: true });
-    try {
-      await openApp(page, fleet, runConfig("protocol:http3"));
-      const runs: Attempt[] = [];
-      for (let i = 0; i < 2; i++) {
-        await Bun.sleep(20_000);
-        runs.push(await attempt(page, fleet));
-      }
-      for (const run of runs) {
-        expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
-        expect(run.record!.result.multiServer.servers[0]!.throughput.browserProtocol).toBe("h3");
-        const { downloads, uploads, quicTransfers } = run.servers[0]!;
-        expect(downloads).toBeGreaterThan(0);
-        expect(uploads).toBeGreaterThan(0);
-        expect(quicTransfers).toBe(downloads + uploads);
-      }
-      checkBudget(runs);
-    } finally {
-      await fleet.close();
+    await using fleet = await shapedFleet([link(100, 100)], { signIn: true });
+    await openApp(page, fleet, runConfig("protocol:http3"));
+    const runs: Attempt[] = [];
+    for (let i = 0; i < 2; i++) {
+      await Bun.sleep(20_000);
+      runs.push(await attempt(page, fleet));
     }
+    for (const run of runs) {
+      expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
+      expect(run.record!.result.multiServer.servers[0]!.throughput.browserProtocol).toBe("h3");
+      const { downloads, uploads, quicTransfers } = run.servers[0]!;
+      expect(downloads).toBeGreaterThan(0);
+      expect(uploads).toBeGreaterThan(0);
+      expect(quicTransfers).toBe(downloads + uploads);
+    }
+    checkBudget(runs);
   },
   { timeout: 120_000 },
 );
@@ -44,32 +40,23 @@ test(
 test.chrome(
   "T8: an HTTP/3 upload after the download fills 0.9 of a 20 ms link",
   async (page) => {
-    const fleet = await shapedFleet([link(20, 200)], { signIn: true });
-    try {
-      await openApp(
-        page,
-        fleet,
-        runConfig("protocol:http3", {
-          stages: { latency: false, download: true, upload: true, bidirectional: false },
-          duration: {
-            warmupMs: 800,
-            latencyMs: 2000,
-            downloadMs: 5000,
-            uploadMs: 5000,
-            bidirectionalMs: 5000,
-          },
-        }),
-      );
-      const run = await attempt(page, fleet);
-      checkBudget([run]);
-      expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
-      const { download, upload } = run.record!.result.multiServer.servers[0]!;
-      expect(upload!.reportedBytesPerSec).toBeGreaterThanOrEqual(
-        0.9 * download!.reportedBytesPerSec,
-      );
-    } finally {
-      await fleet.close();
-    }
+    await using fleet = await shapedFleet([link(20, 200)], { signIn: true });
+    await openApp(
+      page,
+      fleet,
+      runConfig("protocol:http3", {
+        stages: { latency: false },
+        duration: {
+          downloadMs: 5000,
+          uploadMs: 5000,
+        },
+      }),
+    );
+    const run = await attempt(page, fleet);
+    checkBudget([run]);
+    expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
+    const { download, upload } = run.record!.result.multiServer.servers[0]!;
+    expect(upload!.reportedBytesPerSec).toBeGreaterThanOrEqual(0.9 * download!.reportedBytesPerSec);
   },
   { timeout: 120_000 },
 );

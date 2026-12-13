@@ -1,7 +1,6 @@
 // Chooses one server among several, as the lens over results, the server Details inspects or the History detail's.
 import type { Servers } from "../../engine/net/servers";
 import { For } from "../../lib/dom";
-import { effect } from "../../lib/signal";
 import { serverLabel } from "../../view/words";
 import { Icon } from "./icon";
 import { tip } from "./tip";
@@ -39,6 +38,11 @@ export function ServerScope(props: {
     <select
       class={props.quiet ? "server-scope quiet" : "server-scope"}
       aria-label={props.label}
+      value={() => {
+        // The options must update before the selection.
+        props.servers();
+        return props.value();
+      }}
       ref={props.issues && tip(props.issues)}
       disabled={props.disabled}
       onchange={(event) => props.onChange(event.currentTarget.value)}
@@ -58,12 +62,7 @@ export function ServerScope(props: {
         )}
       </For>
     </select>
-  ) as HTMLSelectElement;
-  // The value is set after the rows' own update, so the chosen option exists.
-  effect(() => {
-    props.servers();
-    select.value = props.value();
-  });
+  );
   return props.quiet ? (
     <span class="lens">
       <span class="lens-mark">

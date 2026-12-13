@@ -20,23 +20,35 @@ export const release = (response: Response) => response.body?.cancel().catch(() 
 export const signInMarker = (response: Response) =>
   response.status === 403 && response.headers.get("Graphite-Meter-Auth") === "required";
 
-/** One JSON document of at most `maxBytes` (64 KiB by default) of strict UTF-8, counted as it streams; the body is always released. */
-export async function readJSON(response: Response, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
-  if (!response.body) throw new DecodeError("the response has no body");
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
+// Drain upload answers without retaining them. Only documents keep their chunks.
+export async function readBody(
+  response: Response,
+  chunks?: Uint8Array[],
+  maxBytes = MAX_BODY_BYTES,
+): Promise<number | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return 0;
   let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
-      if ((size += value.byteLength) > maxBytes) throw new DecodeError("the response is too large");
-      chunks.push(value);
+      if (done) return size;
+      if ((size += value.byteLength) > maxBytes) {
+        reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks?.push(value);
     }
   } finally {
-    reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+}
+
+export async function readJSON(response: Response, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
+  if (!response.body) throw new DecodeError("the response has no body");
+  const chunks: Uint8Array[] = [];
+  const size = await readBody(response, chunks, maxBytes);
+  if (size === null) throw new DecodeError("the response is too large");
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) bytes.set(chunk, (offset += chunk.byteLength) - chunk.byteLength);

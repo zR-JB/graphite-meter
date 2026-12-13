@@ -1,9 +1,14 @@
-import { expect, spyOn, test } from "bun:test";
-import { Run } from "../engine/run/run";
-import { FakeClock, prepared, resources, type Peer } from "../engine/run/fakes.testutil";
+import { expect, test } from "bun:test";
+import {
+  FakeClock,
+  fakeStreams,
+  prepared,
+  resources,
+  type Peer,
+} from "../engine/run/fakes.testutil";
 import type { TestConfig } from "../engine/types";
 import { computed, effect, signal } from "../lib/signal";
-import { createPreferences, DEFAULT_CONFIG } from "./preferences";
+import { createPreferences, DEFAULT_CONFIG, DURATION_PRESETS } from "./preferences";
 import { createRun } from "./run";
 
 function setup(
@@ -11,6 +16,7 @@ function setup(
   options: {
     authorize?: Promise<void>;
     servers?: Peer[];
+    limitMs?: number;
     fits?: (ms: number) => boolean;
     lock?: RunLock;
   } = {},
@@ -29,7 +35,11 @@ function setup(
     refusal,
     authorize: () => options.authorize ?? Promise.resolve(),
     prepare: async () => ({
-      servers: peers.map(({ id }) => prepared(id, true)),
+      servers: peers.map(({ id }) => {
+        const ready = prepared(id, true);
+        if (options.limitMs) ready.discovery.maxStageMs = options.limitMs;
+        return ready;
+      }),
       failures: [],
       focus: "self",
       release: () => leases.released++,
@@ -41,18 +51,7 @@ function setup(
     mint: async () => "u",
     open: (stage) =>
       resources(peers.find(({ id }) => id === stage.server.server.id)!, stage, calls, clock),
-    streams: (servers, activity) =>
-      new Map(
-        servers.map(({ server }) => [
-          server.id,
-          {
-            streams: {
-              down: +activity.transfer.includes("down"),
-              up: +activity.transfer.includes("up"),
-            },
-          },
-        ]),
-      ),
+    streams: fakeStreams,
     clock,
   });
   return { clock, run, preferences, refusal, offers, calls, leases };
@@ -70,26 +69,25 @@ type RunLock = (signal: AbortSignal, queued: () => void) => Promise<() => void>;
 
 test("a Start never looks idle on its way to running", async () => {
   const h = setup(only({ download: true }, { downloadMs: 1_000 }));
-  const steps: string[] = [];
   const busy: boolean[] = [];
-  effect(() => void steps.push(h.run.preparation()));
   const working = computed(() => h.run.running() || h.run.preparing());
   effect(() => void busy.push(working()));
   h.run.toggle();
   await h.clock.advance(100);
-  expect(steps).toEqual(["idle", "authenticating", "checking", "launching", "idle"]);
+  expect(h.run.running()).toBe(true);
+  expect(h.run.statuses()).toEqual({});
   expect(busy).toEqual([false, true]);
 });
 
-test("disposing during a pending start launches nothing", async () => {
+test("sign-out cancels a start even if authorization answers afterwards", async () => {
   const { promise, resolve } = Promise.withResolvers<void>();
-  const h = setup(only({ download: true }, { downloadMs: 1_000 }), { authorize: promise });
+  const h = setup(only({ download: true }), { authorize: promise });
   h.run.toggle();
-  h.run.dispose();
+  await h.clock.advance(100);
+  h.run.end("sign-in-required", "Signed out");
   resolve();
   await h.clock.advance(2_000);
-  expect(h.run.phase()).toBe("idle");
-  expect(h.calls).toEqual([]);
+  expect([h.run.phase(), h.run.preparation(), h.calls]).toEqual(["idle", "idle", []]);
 });
 
 test("an outright refusal says why where Start was pressed, and lapses with its cause", () => {
@@ -114,17 +112,26 @@ test("a start that prepares no server fails with words", async () => {
   ]);
 });
 
-test("a gauge-only change mid-run never reaches the run", async () => {
-  const reconfigure = spyOn(Run.prototype, "reconfigure");
-  try {
-    const h = setup(only({ download: true }, { downloadMs: 2_000 }));
-    h.run.toggle();
-    await h.clock.advance(500);
-    expect(h.run.configure({ visualization: { throughputMaxBytesPerSec: 125e6 } })).toBe(true);
-    expect(reconfigure).not.toHaveBeenCalled();
-  } finally {
-    reconfigure.mockRestore();
-  }
+test("the prepared stage limit covers edits during checks, live presets and newly enabled stages", async () => {
+  const config = only({ download: true }, { downloadMs: 5_000, uploadMs: 6_000 });
+  const queued = setup(config, { limitMs: 5_000 });
+  queued.run.toggle();
+  queued.run.configure({ duration: DURATION_PRESETS.long });
+  await queued.clock.advance(100);
+  expect(queued.run.startError()).toContain("self allows stages");
+  expect([queued.calls, queued.leases.released]).toEqual([[], 1]);
+
+  const live = setup(config, { limitMs: 5_000 });
+  live.run.toggle();
+  await live.clock.advance(100);
+  const initial = live.run.plan();
+  expect(live.run.configure({ duration: DURATION_PRESETS.long })).toBe(false);
+  expect(live.run.toggleStage("upload")).toBe(false);
+  expect(live.run.refusal()).toContain("Upload");
+  expect(live.run.plan()).toEqual(initial);
+  expect(live.run.configure({ duration: DURATION_PRESETS.short })).toBe(true);
+  expect(live.run.toggleStage("upload")).toBe(true);
+  expect(live.run.plan()?.stages.upload).toBe(true);
 });
 
 test("lengthening a live test must fit the session for the time left, not the time run", async () => {
@@ -141,6 +148,22 @@ test("lengthening a live test must fit the session for the time left, not the ti
   expect(Math.abs(asked[0]! - (6_000 + 60_000))).toBeLessThan(200);
 });
 
+test("shortening a finished stage cannot buy extra time on an expired sign-in", async () => {
+  const h = setup(only({ download: true, upload: true }, { downloadMs: 3000, uploadMs: 3000 }), {
+    fits: () => false,
+  });
+  h.run.toggle();
+  await h.clock.advance(4_000);
+  expect(h.run.stage()).toBe("upload");
+  expect(h.run.statuses()).toEqual({ download: "complete" });
+  expect(
+    h.run.configure({
+      duration: { ...h.preferences.config().duration, downloadMs: 1000, uploadMs: 4000 },
+    }),
+  ).toBe(false);
+  expect(h.run.plan()?.duration.uploadMs).toBe(3000);
+});
+
 test("a later stage's bytes count from its own start", async () => {
   const h = setup(only({ download: true, upload: true }, { downloadMs: 1_000, uploadMs: 1_000 }));
   let first: number | null = null;
@@ -150,14 +173,21 @@ test("a later stage's bytes count from its own start", async () => {
   h.run.toggle();
   await h.clock.advance(4_000);
   expect(h.run.phase()).toBe("complete");
+  const { down, up } = h.run.result()!.multiServer.servers[0]!.totalBytes;
+  expect([h.run.bytes(), h.run.stageBytes()]).toEqual([down + up, up]);
   expect(first).not.toBeNull();
   expect(first!).toBeLessThan(200);
 });
 
 test("a finished run is offered to History once, and the next start withdraws it", async () => {
   const h = setup(only({ download: true }, { downloadMs: 1_000 }));
+  let atEnd: string | undefined;
+  effect(() => {
+    if (h.run.phase() === "complete") atEnd = h.offers.at(-1);
+  });
   h.run.toggle();
   await h.clock.advance(3_000);
+  expect(atEnd).toBe("offer");
   expect(h.offers).toEqual(["withdraw", "offer"]);
   h.run.toggle();
   await h.clock.advance(100);

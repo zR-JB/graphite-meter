@@ -4,7 +4,7 @@ import type { Shell } from "../shell/api";
 import { planned, type Stage } from "../../engine/run/schedule";
 import { For, Show } from "../../lib/dom";
 import { handoff, reducedMotion } from "../../lib/motion";
-import { computed, effect, onCleanup, untrack, type Read } from "../../lib/signal";
+import { computed, effect, onCleanup, type Read } from "../../lib/signal";
 import {
   compactTime,
   fmtDuration,
@@ -14,48 +14,23 @@ import {
   fmtStageTime,
 } from "../../view/format";
 import {
-  chipTag,
   compactStage,
   stageControls,
   NEXT_RUN,
   PHASE,
   STAGE,
   STAGE_STATE,
-  TAGGED,
   TIP,
-  type StageState,
-  type Tone,
 } from "../../view/words";
 import { flip } from "../flip";
 import { announceChanges } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { Roll } from "../kit/roll";
 import { clip, tip } from "../kit/tip";
+import { settled, runningStage } from "./cards-model";
 import { CHIPS } from "./copy";
 import type { Live } from "./live";
 import { Figure, painter } from "./paint";
-
-/** How a chip looks: off, waiting, or the stage's state in the shown run. */
-type Look =
-  "off" | "pending" | "warmup" | "active" | "recovering" | "complete" | "partial" | "failed";
-const LOOK: Record<StageState, Look> = {
-  skipped: "pending",
-  upcoming: "pending",
-  unreached: "pending",
-  stopped: "pending",
-  warmup: "warmup",
-  running: "active",
-  recovering: "recovering",
-  complete: "complete",
-  partial: "partial",
-  failed: "failed",
-};
-const RUNNING_LOOKS = new Set<Look>(["warmup", "active", "recovering"]);
-const SETTLED_WORD: Partial<Record<Look, string>> = {
-  complete: STAGE_STATE.complete.label,
-  partial: STAGE_STATE.partial.label,
-  failed: STAGE_STATE.failed.label,
-};
 
 export function StageTrack(props: {
   app: App;
@@ -105,50 +80,44 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
   const selected = computed(() => planned(config(), stage));
   const locked = computed(() => !run.canToggle(stage));
   const last = computed(() => !run.running() && run.onlyStage(stage));
-  // A stage the next run includes but the shown run did not run waits for the next run.
-  const nextRun = computed(() => selected() && state() === "skipped" && run.plan() !== null);
-  const look = computed<Look>(() => (selected() ? LOOK[state()] : "off"));
-  const tag = computed(() =>
-    !selected() && run.plan() !== null && state() !== "skipped"
-      ? CHIPS.offNext
-      : chipTag(state(), selected(), nextRun()),
-  );
-  // Why a locked chip cannot change; a settled one says nothing more than its check or tag.
+  const look = computed(() => {
+    if (!selected()) return "off";
+    const current = state();
+    if (current === "running") return "active";
+    return settled(current) || runningStage(current) ? current : "pending";
+  });
   const reason = computed(() => {
-    if (tag() !== null) return tag();
-    if (!locked() || last() || look() === "complete") return null;
-    if (run.stage() === stage && RUNNING_LOOKS.has(look())) return STAGE_STATE[state()].label;
-    return STAGE_STATE.upcoming.label;
+    const current = state();
+    if (!selected())
+      return run.plan() && current !== "skipped" ? CHIPS.offNext : STAGE_STATE.skipped.label;
+    if (current === "skipped" && run.plan()) return NEXT_RUN.label;
+    if (settled(current) || current === "stopped" || current === "unreached")
+      return STAGE_STATE[current].label;
+    if (!locked() || last()) return null;
+    return run.stage() === stage && runningStage(current)
+      ? STAGE_STATE[current].label
+      : STAGE_STATE.upcoming.label;
   });
   const timed = computed(() => look() === "active" && live.budget() > 0);
-  const lengthMs = computed(
-    () => (run.running() ? (run.plan() ?? config()) : config()).duration[`${stage}Ms`],
-  );
+  const duration = computed(() => (run.running() ? live.shownPlan() : config()).duration);
+  const lengthMs = computed(() => duration()[`${stage}Ms`]);
   const length = computed(() => compactTime(fmtStageTime(lengthMs())));
   const end = handoff(
     () => {
-      const now = look();
-      if (now === "off")
-        return { key: now, check: false, text: CHIPS.off, time: false, tone: null };
-      if (now === "complete" && run.running())
-        return { key: `${now}:check`, check: true, text: "", time: false, tone: null };
-      if (timed()) return { key: `${now}:live`, check: false, text: "", time: true, tone: null };
-      // A new length rolls in place; only another kind of tag hands off.
-      if ((!run.running() && now === "complete") || (now === "pending" && !TAGGED.has(state())))
-        return { key: `${now}:length`, check: false, text: length(), time: true, tone: null };
-      const tone: Tone | null =
-        now === "partial" || now === "recovering" ? "warn" : now === "failed" ? "err" : null;
-      return {
-        key: `${now}:${reason() ?? ""}`,
-        check: false,
-        text: reason() ?? "",
-        time: false,
-        tone,
-      };
+      if (!selected()) return "off";
+      if (timed()) return "live";
+      const current = state();
+      if (current === "complete") return run.running() ? "check" : "length";
+      return runningStage(current) ||
+        current === "partial" ||
+        current === "failed" ||
+        current === "unreached" ||
+        current === "stopped"
+        ? current
+        : "length";
     },
-    (view) => view.key,
+    (kind) => kind,
   );
-  const endKey = computed(() => end.shown().key);
 
   const value = computed(() => {
     if (stage === "latency") {
@@ -168,10 +137,10 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
   });
 
   const tipText = computed(() => {
-    const settled = SETTLED_WORD[look()];
-    if (settled)
+    const current = state();
+    if (selected() && settled(current))
       return [
-        `${STAGE[stage].label} · ${settled}`,
+        `${STAGE[stage].label} · ${STAGE_STATE[current].label}`,
         value(),
         live.reason(stage),
         last() && TIP.lastStage,
@@ -180,12 +149,17 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
         .join("\n");
     if (last()) return TIP.lastStage;
     if (!locked()) return run.phase() === "idle" ? CHIPS.purpose[stage] : "";
-    if (RUNNING_LOOKS.has(look())) return CHIPS.lockedRunning;
+    if (selected() && runningStage(current)) return CHIPS.lockedRunning;
     const starting = run.preparing() || run.phase() === "connecting";
     return look() === "pending" && starting ? CHIPS.lockedStarting : CHIPS.lockedUntilEnd;
   });
 
-  const fill = (<span class="chip-fill" />) as HTMLElement;
+  const fill = (
+    <span
+      class={() => (timed() ? "chip-fill is-live" : "chip-fill")}
+      data-tone={() => (look() === "recovering" ? "warn" : undefined)}
+    />
+  ) as HTMLElement;
   const lead = (<span class="chip-lead" />) as HTMLElement;
   const bar = (
     <span class="chip-bar" aria-hidden="true">
@@ -195,9 +169,8 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
   ) as HTMLElement;
   // The warmup's share of the stage as planned; a stage without one fills the whole bar.
   const leadShare = computed(() => {
-    const { duration } = run.plan() ?? config();
-    const warmup = duration.warmupMs;
-    return warmup > 0 ? warmup / (warmup + duration[`${stage}Ms`]) : 0;
+    const warmup = duration().warmupMs;
+    return warmup > 0 ? warmup / (warmup + lengthMs()) : 0;
   });
   effect(() => {
     const share = leadShare();
@@ -205,19 +178,6 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
   });
   const full = new Figure("full");
   const short = new Figure("short");
-  effect(() => {
-    const now = look();
-    fill.dataset.tone = now === "recovering" ? "warn" : stage;
-    fill.className = [
-      "chip-fill",
-      now === "failed" && "is-failed",
-      now === "partial" && "is-partial",
-      now === "recovering" && "is-stalled",
-      timed() && "is-live",
-    ]
-      .filter(Boolean)
-      .join(" ");
-  });
   // The bar: its warmup's lead, then its window's progress; a stopped stage keeps the share it reached, a settled one is full.
   const stopped = computed(() => state() === "stopped" && run.stage() === stage);
   const warming = computed(() => look() === "warmup" || (stopped() && live.endedIn() === "warmup"));
@@ -233,16 +193,16 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
     const length = live.budget.peek();
     const clock = live.phaseClock.at(now);
     const share = length > 0 ? Math.min(1, clock / length) : 0;
-    const settled = looks === "failed" || looks === "complete" || looks === "partial";
+    const done = selected.peek() && settled(state.peek());
     // Reduced motion draws the warmup's lead at its length, without the fill.
     const lit = warming.peek()
       ? reducedMotion.peek() && looks === "warmup" && length > 0
         ? 1
         : share
-      : settled || clocked.peek()
+      : done || clocked.peek()
         ? 1
         : 0;
-    const next = settled ? 1 : clocked.peek() && !warming.peek() ? share : 0;
+    const next = done ? 1 : clocked.peek() && !warming.peek() ? share : 0;
     // Plain transforms, not custom properties: Chrome then restyles each from its previous style.
     if (!(Math.abs(lit - warmed) < 5e-4)) lead.style.transform = `scaleX(${(warmed = lit)})`;
     if (!(Math.abs(next - progress) < 5e-4))
@@ -266,7 +226,6 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
     tenths = Number.NaN;
     wake();
   });
-  effect(() => lead.classList.toggle("is-live", look() === "warmup"));
 
   const button = (
     <button
@@ -276,7 +235,7 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
       role="switch"
       aria-checked={() => (selected() ? "true" : "false")}
       aria-label={() => {
-        const why = reason() ?? (look() === "complete" ? STAGE_STATE.complete.label : null);
+        const why = reason();
         return `${STAGE[stage].label} stage${why ? ` (${why})` : ""}`;
       }}
       aria-disabled={() => (locked() ? "true" : "false")}
@@ -299,37 +258,32 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
                 ]
               : STAGE[stage].label}
         </span>
-        <Show
-          when={() => end.shown().check}
-          fallback={() => (
-            <Show when={() => end.shown().text || end.shown().key.endsWith(":live")}>
-              {() => (
-                <span
-                  class={() =>
-                    `chip-tag handoff${end.shown().time ? " time" : " caps"}${end.out() ? " handoff-out" : ""}`
-                  }
-                  data-tone={() => end.shown().tone ?? undefined}
-                >
-                  {() => {
-                    const key = endKey();
-                    if (key.endsWith(":live")) return [full.box, short.box];
-                    if (key.endsWith(":length")) return <Roll text={length} rank={lengthMs} />;
-                    return untrack(() => end.shown().text);
-                  }}
-                </span>
-              )}
-            </Show>
-          )}
-        >
-          {() => (
+        {() => {
+          const kind = end.shown();
+          const style = (base: string) => () => `${base} handoff${end.out() ? " handoff-out" : ""}`;
+          if (kind === "check")
+            return (
+              <span class={style("chip-check")}>
+                <Icon name="check" />
+                <span class="chip-reading">{() => value() || STAGE_STATE.complete.label}</span>
+              </span>
+            );
+          if (kind === "live" || kind === "length")
+            return (
+              <span class={style("chip-tag time")}>
+                {kind === "live" ? [full.box, short.box] : <Roll text={length} rank={lengthMs} />}
+              </span>
+            );
+          const word = kind === "off" ? { label: CHIPS.off, tone: null } : STAGE_STATE[kind];
+          return (
             <span
-              class={() => (end.out() ? "chip-check handoff handoff-out" : "chip-check handoff")}
+              class={style("chip-tag caps")}
+              data-tone={word.tone === "neutral" ? undefined : (word.tone ?? undefined)}
             >
-              <Icon name="check" />
-              <span class="chip-reading">{() => value() || STAGE_STATE.complete.label}</span>
+              {word.label}
             </span>
-          )}
-        </Show>
+          );
+        }}
       </span>
       {bar}
     </button>

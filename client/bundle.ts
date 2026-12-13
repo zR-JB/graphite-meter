@@ -1,7 +1,9 @@
 // The app's bundles, shared by the build and the screenshot pipeline: the workers first, so the app can name them.
 import type { BunPlugin } from "bun";
-import { readdir } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
+
+const workerNames = ["clock", "lane", "session", "probe"] as const;
+export type WorkerName = (typeof workerNames)[number];
 
 export interface Facts {
   profile: "dev" | "prod";
@@ -23,20 +25,20 @@ export async function bundles(
   } as const;
   const asset = (path: string) => `/${relative(outdir, path).split(sep).join("/")}`;
   const workerDir = join(import.meta.dir, "src/engine/workers");
-  const workerSources = (await readdir(workerDir))
-    .filter((name) => name.endsWith(".ts") && !/\.test\.ts$|\.testutil\.ts$/.test(name))
-    .map((name) => join(workerDir, name));
+  const workerSources = workerNames.map((name) => join(workerDir, `${name}.ts`));
   const workers = await Bun.build({ ...options, entrypoints: workerSources });
-  const define: Record<string, string> = {
+  const urls: Record<string, string> = {};
+  for (const output of workers.outputs)
+    if (output.kind === "entry-point")
+      urls[basename(output.path).replace(/-[^-]+\.js$/, "")] = asset(output.path);
+  for (const name of workerNames) if (!urls[name]) throw new Error(`Missing worker ${name}`);
+  const define = {
+    WORKERS: JSON.stringify(urls),
     "BUILD.profile": JSON.stringify(profile),
     "BUILD.version": JSON.stringify(version),
     "BUILD.revision": JSON.stringify(revision),
     "BUILD.clientVersion": JSON.stringify(version ? `v${version}` : revision),
   };
-  for (const output of workers.outputs.filter((each) => each.kind === "entry-point"))
-    define[`WORKERS.${basename(output.path).replace(/-[^-]+\.js$/, "")}`] = JSON.stringify(
-      asset(output.path),
-    );
   // Fonts keep their names under fonts/: the sign-in pages load two of them before the app exists.
   const app = await Bun.build({
     ...options,

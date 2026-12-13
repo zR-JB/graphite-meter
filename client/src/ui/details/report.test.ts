@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { diagnosticReport, hostKind } from "./report";
+import { diagnosticReport } from "./report";
 
 test("the report keeps every field but names no server, address or secret", () => {
   const report = diagnosticReport({
@@ -18,11 +18,12 @@ test("the report keeps every field but names no server, address or secret", () =
             discovery: { server: { name: "Frankfurt Edge" }, futureField: 42 },
             throughput: new Map([["https://meter.example.net:8443", { blocked: null }]]),
             paths: {
+              Authorization: "Bearer private",
               credentials: { kind: "grant", token: "secret-grant" },
               probe: { clientIp: "2001:db8::7", clientIpVersion: 6 },
             },
             message:
-              "Sign in to Frankfurt at https://meter.example.net:8443/ws/ping?lease=gml_secret123 (gml_raw456)",
+              "Sign in to Frankfurt at HTTPS://operator:password@meter.example.net:8443/ws/ping?lease=gml_secret123 (gml_raw456-)",
           },
         ],
       ]),
@@ -32,6 +33,8 @@ test("the report keeps every field but names no server, address or secret", () =
   });
   for (const secret of [
     "secret-grant",
+    "operator",
+    "password",
     "gml_secret123",
     "gml_raw456",
     "2001:db8::7",
@@ -54,19 +57,27 @@ test("the report keeps every field but names no server, address or secret", () =
   expect(parsed.error).toBe("client-address refused by server-1");
 });
 
-test("hosts are described by their kind", () => {
-  const hosts = [
-    ["localhost", "loopback"],
-    ["127.0.0.1", "loopback IPv4"],
-    ["[::1]", "loopback IPv6"],
-    ["10.1.2.3", "private IPv4"],
-    ["172.20.0.1", "private IPv4"],
-    ["100.64.0.9", "private IPv4"],
-    ["8.8.8.8", "public IPv4"],
-    ["[fd00::1]", "private IPv6"],
-    ["[2a00::1]", "public IPv6"],
-    ["nas.local", "local name"],
-    ["meter.example.net", "name"],
-  ];
-  for (const [host, kind] of hosts) expect(hostKind(host!), host).toBe(kind!);
+test("the report distinguishes local and public networks without the deployment addresses", () => {
+  const hosts = {
+    localhost: "loopback",
+    "127.0.0.1": "loopback IPv4",
+    "[::1]": "loopback IPv6",
+    "10.1.2.3": "private IPv4",
+    "172.20.0.1": "private IPv4",
+    "100.64.0.9": "private IPv4",
+    "8.8.8.8": "public IPv4",
+    "[fd00::1]": "private IPv6",
+    "[2a00::1]": "public IPv6",
+    "nas.local": "local name",
+    "meter.example.net": "name",
+  };
+  const urls = Object.keys(hosts).map((host) => `http://${host}`);
+  const report = diagnosticReport({
+    page: "http://localhost",
+    servers: [],
+    clientIps: [],
+    state: { urls },
+  });
+  for (const url of urls) expect(report).not.toContain(url);
+  expect(Object.values(JSON.parse(report).hosts)).toEqual(Object.values(hosts));
 });

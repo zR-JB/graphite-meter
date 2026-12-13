@@ -1,6 +1,5 @@
 // One stage direction over fetch lanes, a worker each, or one WebTransport session worker that outlives its redials.
 import type {
-  Edges,
   FeedRecord,
   Flushed,
   LaneCommand,
@@ -11,7 +10,7 @@ import type {
 import type { Ending, WorkerPool } from "../types";
 import { delay, fromEpoch, pageClock } from "../run/clock";
 import { EDGE_MS } from "./bytes";
-import { CLOSE_GRACE_MS, lost, restartMs } from "./endings";
+import { CLOSE_GRACE_MS, lost } from "./endings";
 import { FINAL_GRACE_MS } from "./records";
 import { handshakes } from "../net/webtransport";
 
@@ -33,36 +32,27 @@ export interface CarrierHost {
   record(record: FeedRecord): void;
   /** A lane delivered for the first time since it opened. */
   delivered(): void;
-  /** Settles a lane's ending. Returns true when the lane should reopen, after `delayMs`. */
-  ended(
-    lane: number,
-    ending: Ending,
-    broken: boolean,
-    delayMs: number,
-    signal: AbortSignal,
-  ): Promise<boolean>;
+  ended(lane: number, ending: Ending, broken: boolean, signal: AbortSignal): Promise<boolean>;
 }
 
 export interface CarrierPlan {
   pool: WorkerPool;
-  worker: string;
+  worker: "session" | "lane";
   lanes: number;
-  session: boolean;
+  yieldable: boolean;
   /** Holds back the highest-index lane until `promote()` so upload readiness polling keeps an open HTTP/1.1 slot. */
   deferredLast?: boolean;
   /** Builds a (re)opening's command with credentials read afresh, or null once they ended. */
-  open(lane: number, epoch: number): LaneCommand | SessionCommand | null;
+  open(lane: number): LaneCommand | SessionCommand | null;
 }
 
 interface Lane {
   index: number;
   worker: Worker;
   opened: boolean;
-  parked: PromiseWithResolvers<void> | null;
   delivered: boolean;
   /** It delivered since the carrier opened, so a redial that does not open lost it rather than failing its path. */
   proven: boolean;
-  /** Download bytes of the current epoch passed on to the host. */
   counted: number;
   /** Bytes reported while the final flush awaits this lane's answer, which counts them itself. Null when none awaits. */
   held: number | null;
@@ -70,8 +60,8 @@ interface Lane {
   asked: ((answer: Flushed) => void)[];
   /** The lane answered the final flush, so what it counts later lies past the boundary. */
   cut: boolean;
-  /** The epoch's edge totals the lane reported that not every lane has passed yet; null before its first. */
-  edges: Edges | null;
+  /** Edge totals waiting for slower lanes. */
+  edges: number[];
   /** A session's WebTransport dial is out, so ending the worker now abandons it, which Chrome counts as a failure. */
   dialing: boolean;
   stopped: PromiseWithResolvers<boolean>;
@@ -79,18 +69,22 @@ interface Lane {
 
 export class Carrier {
   readonly #plan: CarrierPlan;
+  readonly #script: string;
   readonly #host: CarrierHost;
   readonly #lanes: Lane[] = [];
   /** No lane reopens once the carrier is stopping or released. */
   readonly #done = new AbortController();
   #released = false;
   #retiring: Promise<void> | null = null;
-  #epoch = 0;
+  #edge = 1;
+  #parking: PromiseWithResolvers<void> | null = null;
+  #parked: Lane | null = null;
   /** Page ms the measured window opened at, from which every lane takes its edge totals. */
   #opened: number | null = null;
 
   constructor(plan: CarrierPlan, host: CarrierHost) {
     this.#plan = plan;
+    this.#script = plan.worker === "session" ? WORKERS.session : WORKERS.lane;
     this.#host = host;
     try {
       this.#start(plan);
@@ -106,16 +100,15 @@ export class Carrier {
     for (let index = 0; index < plan.lanes; index++) {
       const lane: Lane = {
         index,
-        worker: plan.pool.take(plan.worker),
+        worker: plan.pool.take(this.#script),
         opened: false,
-        parked: null,
         delivered: false,
         proven: false,
         counted: 0,
         held: null,
         asked: [],
         cut: false,
-        edges: null,
+        edges: [],
         dialing: false,
         stopped: Promise.withResolvers(),
       };
@@ -124,7 +117,7 @@ export class Carrier {
       // Our workers report every ending they can, so an error event means one cannot run at all.
       lane.worker.onerror = ({ message }) => {
         // A worker that cannot run cannot acknowledge a stop either.
-        lane.parked?.resolve();
+        if (lane === this.#lanes.at(-1)) this.#parking?.resolve();
         lane.stopped.resolve(false);
         void this.#ended(lane, {
           reason: "connection-lost",
@@ -133,7 +126,7 @@ export class Carrier {
         });
       };
       this.#lanes.push(lane);
-      const defer = plan.deferredLast && plan.lanes > 1 && index === plan.lanes - 1;
+      const defer = plan.deferredLast && index === plan.lanes - 1;
       if (defer) continue;
       if (index) void delay(index * stagger, this.#done.signal).then(() => this.#open(lane));
       else {
@@ -145,56 +138,47 @@ export class Carrier {
 
   /** Opens a deferred yieldable lane once readiness completes. */
   promote(): void {
-    if (this.#done.signal.aborted || !this.#plan.deferredLast || this.#lanes.length <= 1) return;
+    if (this.#done.signal.aborted || !this.#plan.deferredLast) return;
     const last = this.#lanes.at(-1)!;
-    if (!last.opened && !last.parked) this.#open(last);
+    if (!last.opened) this.#open(last);
   }
 
   /** Parks the highest-index lane to free its HTTP/1.1 connection slot for control/checkpoints without disturbing the stage. */
   async parkLast(): Promise<void> {
-    if (this.#plan.session || this.#done.signal.aborted || this.#lanes.length <= 1) return;
+    if (!this.#plan.yieldable || this.#done.signal.aborted) return;
     const last = this.#lanes.at(-1)!;
-    if (last.parked) return last.parked.promise;
-    last.parked = Promise.withResolvers();
+    if (this.#parking) return this.#parking.promise;
+    this.#parking = Promise.withResolvers();
     if (last.opened) {
       last.worker.postMessage({ type: "park" } satisfies LaneCommand);
-      await this.#wait(last.parked, CLOSE_GRACE_MS);
-    } else last.parked.resolve();
+      await this.#wait(this.#parking, CLOSE_GRACE_MS);
+    } else this.#parking.resolve();
+    this.#parked = last;
     this.#flushEdges();
   }
 
   get ready(): boolean {
-    return this.#lanes.every((lane) => lane.delivered || lane.parked);
+    return this.#lanes.every((lane) => lane.delivered || this.#yielding(lane));
+  }
+
+  #yielding(lane: Lane): boolean {
+    return this.#parking !== null && lane === this.#lanes.at(-1);
   }
 
   /** Download bodies requested from now on end by epoch ms `until`. */
   ends(until: number): void {
-    if (this.#plan.session) return;
+    if (this.#plan.worker === "session") return;
     for (const { worker } of this.#lanes) worker.postMessage({ type: "until", until });
   }
 
-  /** Starts a new epoch at page time `at`: download bytes counted before it no longer count. */
   measure(at: number): void {
-    this.#epoch++;
     this.#opened = at;
     for (const lane of this.#lanes) {
       lane.counted = 0;
-      lane.edges = null;
-      this.#measure(lane);
+      lane.worker.postMessage({ type: "measure", at: performance.timeOrigin + at });
     }
   }
 
-  #measure(lane: Lane): void {
-    if (this.#opened !== null)
-      lane.worker.postMessage({
-        type: "measure",
-        epoch: this.#epoch,
-        at: performance.timeOrigin + this.#opened,
-      });
-  }
-
-  /** The epoch's download bytes every lane counted by `at`, or null when one does not answer in time or no longer keeps a
-   *  reading from then. */
   async countAt(at: number): Promise<number | null> {
     if (this.#done.signal.aborted) return null;
     let total = 0;
@@ -275,20 +259,21 @@ export class Carrier {
     const terminate = () => {
       for (const lane of waiting) lane.stopped.resolve(false);
     };
-    let cancel = this.#plan.session
-      ? pageClock.after(STOP_GRACE_MS, terminate)
-      : pageClock.after(DRAIN_MS, () => {
-          // A fetch lane still waiting for its body is cut, which it acknowledges at once.
-          for (const { worker } of waiting) worker.postMessage({ type: "stop" });
-          cancel = pageClock.after(CLOSE_GRACE_MS, terminate);
-        });
+    let cancel =
+      this.#plan.worker === "session"
+        ? pageClock.after(STOP_GRACE_MS, terminate)
+        : pageClock.after(DRAIN_MS, () => {
+            // A fetch lane still waiting for its body is cut, which it acknowledges at once.
+            for (const { worker } of waiting) worker.postMessage({ type: "stop" });
+            cancel = pageClock.after(CLOSE_GRACE_MS, terminate);
+          });
     await Promise.all(
       lanes.map(async (lane) => {
         const stopped = await lane.stopped.promise;
         waiting.delete(lane);
         const { worker } = lane;
         worker.onmessage = worker.onerror = null;
-        if (stopped) return this.#plan.pool.give(this.#plan.worker, worker);
+        if (stopped) return this.#plan.pool.give(this.#script, worker);
         if (lane.dialing) handshakes.failed();
         worker.terminate();
       }),
@@ -298,19 +283,17 @@ export class Carrier {
   }
 
   #open(lane: Lane): void {
-    if (this.#done.signal.aborted || lane.parked) return;
-    const command = this.#plan.open(lane.index, this.#epoch);
+    if (this.#done.signal.aborted || this.#yielding(lane)) return;
+    const command = this.#plan.open(lane.index);
     if (!command) return void this.release();
     lane.opened = true;
-    lane.dialing = this.#plan.session;
+    lane.dialing = this.#plan.worker === "session";
     lane.worker.postMessage(command);
-    // A lane opened in the window takes its edges from the window's opening.
-    this.#measure(lane);
   }
 
   #report(lane: Lane, report: LaneReport | SessionReport): void {
     if (report.type === "stopped") return lane.stopped.resolve(true);
-    if (report.type === "parked") return lane.parked?.resolve();
+    if (report.type === "parked") return this.#parking?.resolve();
     if (report.type === "handshake") {
       lane.dialing = false;
       return void (report.opened || handshakes.failed());
@@ -319,10 +302,13 @@ export class Carrier {
     switch (report.type) {
       case "bytes":
         this.#delivered(lane);
-        if (report.epoch !== this.#epoch || lane.cut) return;
+        if (report.measured !== (this.#opened !== null) || lane.cut) return;
         if (lane.held === null) this.#count(lane, report.bytes);
         else lane.held += report.bytes;
-        if (report.edges) this.#edges(lane, report.edges);
+        if (report.edges && lane !== this.#parked) {
+          for (const edge of report.edges) lane.edges.push(edge);
+          this.#flushEdges();
+        }
         return;
       case "posted":
         this.#delivered(lane);
@@ -333,43 +319,30 @@ export class Carrier {
       case "flushed":
         return lane.asked.shift()?.(report);
       case "ended":
-        if (lane.parked) return;
+        if (this.#yielding(lane)) return;
         return void this.#ended(lane, report.ending);
       case "broken":
-        if (lane.parked) return;
+        if (this.#yielding(lane)) return;
         return void this.#ended(lane, lost(report.detail), true);
     }
   }
 
   /** Passes on each edge once every active lane reported its total there; parked lanes contribute their frozen total. */
-  #edges(lane: Lane, edges: Edges): void {
-    if (lane.edges) lane.edges.totals.push(...edges.totals);
-    else lane.edges = edges;
-    this.#flushEdges();
-  }
-
   #flushEdges(): void {
-    const lanes = this.#lanes;
-    let from = Infinity;
-    let end = Infinity;
-    for (const { parked, edges } of lanes) {
-      if (parked) continue;
-      if (!edges?.totals.length) return;
-      from = Math.min(from, edges.first);
-      end = Math.min(end, edges.first + edges.totals.length);
+    let count = Infinity;
+    for (const lane of this.#lanes) {
+      if (lane === this.#parked) continue;
+      if (!lane.edges.length) return;
+      count = Math.min(count, lane.edges.length);
     }
-    for (let index = from; index < end; index++) {
+    if (!Number.isFinite(count)) return;
+    for (let i = 0; i < count; i++) {
       let total = 0;
-      for (const each of lanes) {
-        if (each.edges && each.edges.first === index && each.edges.totals.length > 0) {
-          total += each.edges.totals.shift()!;
-          each.edges.first++;
-        } else if (each.parked) {
-          total += each.counted;
-        }
-      }
+      for (const lane of this.#lanes) total += lane.edges[i] ?? lane.counted;
+      const index = this.#edge++;
       this.#host.edge(index, this.#opened! + index * EDGE_MS, total);
     }
+    for (const lane of this.#lanes) lane.edges.splice(0, count);
   }
 
   #count(lane: Lane, bytes: number): void {
@@ -390,7 +363,6 @@ export class Carrier {
     if (this.#done.signal.aborted) return;
     if (lane.proven && ending.reason === "path-failed" && ending.retry)
       ending = { ...ending, reason: "connection-lost" };
-    if (await this.#host.ended(lane.index, ending, broken, restartMs(ending), this.#done.signal))
-      this.#open(lane);
+    if (await this.#host.ended(lane.index, ending, broken, this.#done.signal)) this.#open(lane);
   }
 }

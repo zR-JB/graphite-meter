@@ -100,8 +100,7 @@ export function grantAuth(entry: CatalogEntry, grant: Grant, now: () => number):
   const issuer = new URL(entry.url).hostname;
   const authorization = { Authorization: `Bearer ${grant.token}` };
   let revoked = false;
-  const left = () => Math.min(grant.deadline - now(), grant.expires - Date.now());
-  const over = () => revoked || left() <= 0;
+  const left = () => (revoked ? 0 : Math.min(grant.deadline - now(), grant.expires - Date.now()));
   // A withdrawn grant first shows as a broken stream, and the grant's own request is then refused with the marker.
   const withdrawn = endedCheck(() =>
     fetch(`${entry.url}${ROUTES.probe}`, {
@@ -122,10 +121,13 @@ export function grantAuth(entry: CatalogEntry, grant: Grant, now: () => number):
       // The issuer accepts its grant only on its own hostname, never on an additional origin.
       if (target.hostname !== issuer)
         throw new CheckError("Measurement grants stay on their server's hostname", "impossible");
-      if (over()) throw new SignInRequired(identityOf(entry));
+      if (left() <= 0) throw new SignInRequired(identityOf(entry));
       return { headers: { ...authorization }, credentials: "omit", redirect: "error" };
     },
-    async (signal) => over() || (revoked ||= await withdrawn(signal)),
+    async (signal) => {
+      if (left() > 0 && (await withdrawn(signal))) revoked = true;
+      return left() <= 0;
+    },
     () => (revoked = true),
   );
 }

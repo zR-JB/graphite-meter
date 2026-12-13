@@ -7,7 +7,7 @@ import { activities } from "../../engine/run/schedule";
 import { ROLES, type Role } from "../../engine/types";
 import { For, Show } from "../../lib/dom";
 import { reducedMotion } from "../../lib/motion";
-import { computed, effect, onCleanup, signal, untrack } from "../../lib/signal";
+import { computed, effect, onCleanup, signal } from "../../lib/signal";
 import { fmtLatency, MISSING } from "../../view/format";
 import {
   CHECK_ROUND_TRIP,
@@ -24,7 +24,6 @@ import { tipGroup } from "../kit/rove";
 import { selectedServers, ServerScope } from "../kit/scope";
 import { term, tip } from "../kit/tip";
 import { serverIssues } from "../measure/cards-model";
-import { liveOf } from "../measure/live";
 import type { Shell } from "../shell/api";
 import { describePath, pathSummary, shownTarget } from "../settings/paths";
 import { capabilities, evidence, httpPaths, loadSummary } from "./facts";
@@ -44,7 +43,7 @@ const breakable = (address: string) =>
 
 export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
   const { servers, run } = app;
-  const live = liveOf(app);
+  const live = shell.live;
   // While a run exists, the servers it prepared; otherwise the selected ones.
   const listed = computed(() => {
     const prepared = run.prepared();
@@ -56,7 +55,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
   const inspected = signal<string | null>(null);
   effect(() => {
     followed();
-    untrack(() => inspected.set(null));
+    inspected.set(null);
   });
   const shown = computed(() => {
     const list = listed();
@@ -69,7 +68,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
   effect(() => {
     shell.shown("details");
     shownId();
-    untrack(() => revealed.set(false));
+    revealed.set(false);
   });
 
   const view = computed(() => {
@@ -83,12 +82,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
   // What Start prepared while its run is shown, so nothing a later check learns moves it; else the live checks.
   const facts = computed(() => {
     const frozen = prepared();
-    if (frozen)
-      return {
-        discovery: frozen.discovery,
-        throughput: frozen.throughput,
-        latency: frozen.latency,
-      };
+    if (frozen) return frozen;
     const current = view();
     return {
       discovery: current?.discovery ?? null,
@@ -96,11 +90,12 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
       latency: current?.latency.path ?? null,
     };
   });
-  const discovery = () => facts().discovery;
+  const discovery = computed(() => facts().discovery);
   /** The role's target: the prepared one, else what the server's checks resolve now. */
   const target = (role: Role) =>
     prepared() ? (facts()[role]?.target ?? null) : shownTarget(view(), role, app.page);
   const runConfig = computed(() => ({ ...app.preferences.config(), ...run.plan() }));
+  const schedule = computed(() => activities(runConfig()));
   const issues = computed(() => {
     const table = run.table();
     const id = shownId();
@@ -112,7 +107,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
 
   const latencyNeeded = computed(() => {
     const frozen = prepared();
-    return frozen ? frozen.latency !== null : activities(runConfig()).some(needsPings);
+    return frozen ? frozen.latency !== null : schedule().some(needsPings);
   });
   const status = (role: Role): Word =>
     mode() === "running"
@@ -125,9 +120,9 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
   // Before a path is proven, the words assume HTTP/1.1.
   const streams = computed(() => {
     const { discovery, throughput } = facts();
-    const server =
-      throughput && discovery ? { server: { id: "", name: "" }, discovery, throughput } : null;
-    return describeStreams(runConfig().transferStreams, activities(runConfig()), server);
+    const server = shown();
+    const plan = server && throughput && discovery ? { server, discovery, throughput } : null;
+    return describeStreams(runConfig().transferStreams, schedule(), plan);
   });
   const uploadFeed = () => {
     const shown = target("throughput");
@@ -161,30 +156,26 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
       ? null
       : loadSummary(facts().throughput?.probe.load),
   );
-  const supports = (items: string[] | null) =>
-    items === null ? ["Waiting for the server"] : items.length ? items : ["None advertised"];
-
-  const copied = signal<"" | "copied" | "failed">("");
+  const copied = signal<boolean | null>(null);
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(copiedTimer));
   // Everything the page holds about the servers and the run, read on demand.
   const report = () => {
     const views = servers.views.peek();
     const measured = run.details.peek();
-    const probes = [...views.values()].flatMap((each) => [
-      each.throughput.path?.probe,
-      each.latency.path?.probe,
-    ]);
+    const current = [...views.values()];
     const latencyServer = servers.latencyServer.peek();
     const { unitKind, unitBase, showWireEstimates, resultHistoryPreference } = app.preferences;
     return diagnosticReport({
       page: location.href,
       servers: [
         ...(servers.catalog.peek()?.servers ?? []),
-        ...[...views.values()].map((each) => each.server),
+        ...current.map((each) => each.server),
         ...(measured?.selection ?? []),
       ],
-      clientIps: [...new Set(probes.flatMap((probe) => probe?.clientIp ?? []))],
+      clientIps: current.flatMap((view) =>
+        ROLES.flatMap((role) => view[role].path?.probe.clientIp ?? []),
+      ),
       state: {
         client: {
           profile: BUILD.profile,
@@ -227,38 +218,49 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
   };
   // A plain-HTTP page has no Clipboard API: there the report is copied through a selection, within the press.
   async function copyReport(from: HTMLElement) {
-    clearTimeout(copiedTimer);
-    const text = report();
     let done: boolean;
     try {
-      if (navigator.clipboard) await navigator.clipboard.writeText(text);
-      done = !!navigator.clipboard || copyBySelection(text, from);
+      const text = report();
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(text);
+        done = true;
+      } else done = copyBySelection(text, from);
     } catch {
       done = false;
     }
-    copied.set(done ? "copied" : "failed");
-    copiedTimer = setTimeout(() => copied.set(""), COPIED_MS);
+    if (!from.isConnected) return;
+    clearTimeout(copiedTimer);
+    copied.set(done);
+    copiedTimer = setTimeout(() => copied.set(null), COPIED_MS);
     announce(done ? "Diagnostic report copied." : "Could not copy the diagnostic report.");
   }
 
   const fact = (
     label: string,
-    value: () => string,
-    explain?: () => string,
-    aside?: () => string,
+    value: string | (() => string),
+    explain?: (node: HTMLElement) => void,
+    aside?: string | (() => string),
   ) => (
     <div>
-      <dt ref={explain && tip(explain)}>{label}</dt>
+      <dt ref={explain}>{label}</dt>
       <dd>
         {value}
         {aside && <span class="aside">{aside}</span>}
       </dd>
     </div>
   );
-  const list = (label: string, items: () => string[]) => (
+  const list = (label: string, items: () => string[] | null) => (
     <div>
       <dt>{label}</dt>
-      <dd class="list">{() => items().map((item) => <span>{item}</span>)}</dd>
+      <dd class="list">
+        {() => {
+          const advertised = items();
+          if (!advertised) return "Waiting for the server";
+          return advertised.length
+            ? advertised.map((item) => <span>{item}</span>)
+            : "None advertised";
+        }}
+      </dd>
     </div>
   );
 
@@ -285,14 +287,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
           {fact("Name", () => shown()?.name ?? "Waiting for the server")}
           <Show when={shown}>{(server) => fact("Address", () => server().url)}</Show>
           <Show when={() => shown()?.location}>{(where) => fact("Location", where)}</Show>
-          <Show when={load}>
-            {(text) => (
-              <div>
-                <dt ref={term(() => TIP.serverLoad)}>Server load</dt>
-                <dd>{text}</dd>
-              </div>
-            )}
-          </Show>
+          <Show when={load}>{(text) => fact("Server load", text, term(TIP.serverLoad))}</Show>
         </dl>
         <For each={issues} by={(issue) => `${issue.reason}\t${issue.stages}`}>
           {(issue) => (
@@ -321,7 +316,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
             const measured = () => role === "throughput" || latencyNeeded();
             return (
               <div class="path" data-role={role}>
-                <dt ref={tip(() => PATH_TIP[role])}>{PATH[role]}</dt>
+                <dt ref={tip(PATH_TIP[role])}>{PATH[role]}</dt>
                 <dd>
                   <span>
                     {() => {
@@ -349,26 +344,25 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
               </div>
             );
           })}
-          <div>
-            <dt ref={term(() => TIP.pathEvidence)}>HTTP version</dt>
-            <dd>
-              {() => {
-                const path = facts().throughput;
-                return evidence(
-                  path?.browserProtocol ?? null,
-                  path?.probe.protocolNegotiated ?? null,
-                  unknown(),
-                );
-              }}
-            </dd>
-          </div>
+          {fact(
+            "HTTP version",
+            () => {
+              const path = facts().throughput;
+              return evidence(
+                path?.browserProtocol ?? null,
+                path?.probe.protocolNegotiated ?? null,
+                unknown(),
+              );
+            },
+            term(TIP.pathEvidence),
+          )}
           {fact(
             "Streams",
             () => streams().value,
-            () => TIP.forcedStreams,
+            tip(TIP.forcedStreams),
             () => streams().aside,
           )}
-          {fact("Upload progress", uploadFeed, () => TIP.uploadFeed)}
+          {fact("Upload progress", uploadFeed, tip(TIP.uploadFeed))}
           <Show when={latencyNeeded}>
             {() =>
               fact(
@@ -377,12 +371,12 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
                   const rttMs = facts().latency?.rttMs;
                   return rttMs == null ? unknown() : fmtLatency(rttMs);
                 },
-                () => TIP.pathCheckRoundTrip,
+                tip(TIP.pathCheckRoundTrip),
               )
             }
           </Show>
           <div>
-            <dt ref={tip(() => TIP.clientAddress)}>Your address</dt>
+            <dt ref={tip(TIP.clientAddress)}>Your address</dt>
             <Show when={address} fallback={() => <dd>{unknown}</dd>}>
               {(known) => (
                 <dd class="secret">
@@ -418,10 +412,10 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
 
       <div class="group">
         <h3>Server supports</h3>
-        <dl class="kv" ref={tipGroup}>
-          {list("HTTP", () => supports(httpPaths(discovery())))}
-          {list("Throughput", () => supports(capabilities(discovery(), "throughput")))}
-          {list("Latency", () => supports(capabilities(discovery(), "latency")))}
+        <dl class="kv">
+          {list("HTTP", () => httpPaths(discovery()))}
+          {list("Throughput", () => capabilities(discovery(), "throughput"))}
+          {list("Latency", () => capabilities(discovery(), "latency"))}
         </dl>
       </div>
 
@@ -430,18 +424,19 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
         <dl class="kv" ref={tipGroup}>
           {fact(
             "Client",
-            () => (BUILD.version ? `v${BUILD.version}` : REVISION),
-            () =>
+            BUILD.version ? `v${BUILD.version}` : REVISION,
+            tip(
               REVISION === BUILD.revision ? TIP.client : `${TIP.client}\nCommit ${BUILD.revision}`,
-            () => [BUILD.profile, BUILD.version && REVISION].filter(Boolean).join(", "),
+            ),
+            [BUILD.profile, BUILD.version && REVISION].filter(Boolean).join(", "),
           )}
           {fact(
             "Server",
             () => discovery()?.engineVersion ?? MISSING,
-            () => {
+            tip(() => {
               const generation = discovery()?.generation;
               return generation ? `${TIP.serverInstance}\nInstance ${generation}` : "";
-            },
+            }),
           )}
         </dl>
       </div>
@@ -449,23 +444,15 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
       <div class="kv">
         <button
           class="link-row copy"
+          aria-label="Copy diagnostic report"
           type="button"
           onclick={(event) => void copyReport(event.currentTarget)}
         >
-          <span class={() => (copied() ? "hidden" : false)}>Copy diagnostic report</span>
-          <span
-            class={() => (copied() === "copied" ? false : "hidden")}
-            aria-hidden={() => String(copied() !== "copied")}
-          >
-            Copied
+          <span class={() => (copied() !== null ? "hidden" : false)}>Copy diagnostic report</span>
+          <span class={() => (copied() !== null ? false : "hidden")}>
+            {() => (copied() ? "Copied" : "Could not copy")}
           </span>
-          <span
-            class={() => (copied() === "failed" ? false : "hidden")}
-            aria-hidden={() => String(copied() !== "failed")}
-          >
-            Could not copy
-          </span>
-          {() => <Icon name={copied() === "copied" ? "check" : "copy"} />}
+          {() => <Icon name={copied() ? "check" : "copy"} />}
         </button>
         <button
           class="link-row"
@@ -482,26 +469,15 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
 
 /** Copies `text` by selecting it in a field beside `at`, inside any dialog `at` is in; whether it copied. */
 function copyBySelection(text: string, at: HTMLElement): boolean {
-  const field = document.createElement("textarea");
-  field.value = text;
-  field.readOnly = true;
-  field.setAttribute("aria-hidden", "true");
-  Object.assign(field.style, {
-    position: "fixed",
-    top: "0",
-    left: "0",
-    opacity: "0",
-    pointerEvents: "none",
-  });
+  const field = (
+    <textarea class="sr-only" readonly tabindex="-1" aria-hidden="true" value={text} />
+  ) as HTMLTextAreaElement;
   at.after(field);
-  field.select();
-  let done = false;
   try {
-    done = document.execCommand("copy");
-  } catch {
-    done = false;
+    field.select();
+    return document.execCommand("copy");
+  } finally {
+    field.remove();
+    at.focus({ preventScroll: true });
   }
-  field.remove();
-  at.focus({ preventScroll: true });
-  return done;
 }

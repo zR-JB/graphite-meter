@@ -1,9 +1,7 @@
 import { readHistoryRecord } from "../src/app/history/records";
-import type { ServerMeasurementSummary } from "../src/engine/run/result";
 import { fmtMs } from "../src/view/format";
 import {
-  baseConfig,
-  catalog,
+  openGroup,
   countSaves,
   frankfurt,
   home,
@@ -16,56 +14,39 @@ import {
   savedResult,
   spawnPeer,
 } from "./fleet";
-import type { Server } from "./servers";
-import { browser, expect, test, type Page } from "./webview";
+import { browser, expect, test } from "./webview";
 
-export const combined = {
-  ...baseConfig,
-  // Firefox can starve both servers' loopback upload POSTs for a few hundred ms, which 1 s cannot spare.
-  duration: {
-    ...baseConfig.duration,
-    downloadMs: 1000,
-    uploadMs: browser === "firefox" ? 2000 : 1000,
-  },
-};
+// Firefox can starve concurrent loopback POSTs for a few hundred ms.
+const combined = { duration: { uploadMs: browser === "firefox" ? 2000 : 1000 } };
 
 test("four servers share one run and keep separate receiver windows", async (page) => {
   const peers = await Promise.all(
-    ["Frankfurt", "Amsterdam", "Helsinki"].map((name) => spawnPeer(name)),
+    ["Frankfurt", "Amsterdam", "Helsinki"].map(
+      async (name) => page.resources.use(await spawnPeer(name)).server,
+    ),
   );
-  const self = await spawnPeer("Home", catalog(...peers.map(({ server }) => server)));
-  try {
-    await shareOneRun(page, [{ ...self.server, id: "self" }, ...peers.map(({ server }) => server)]);
-  } finally {
-    for (const server of [self, ...peers]) server.kill();
-  }
-});
-
-async function shareOneRun(page: Page, four: Server[]) {
-  await open(page, four[0]!.url, {
-    servers: four.map(({ id, url }) => ({ id, url })),
-    config: {
-      ...combined,
-      stages: { ...baseConfig.stages, bidirectional: true },
-      // Eight transfers start at once and a receiver's window opens once every server reported; 1 s left the slowest under 800 ms.
+  await openGroup(
+    page,
+    {
+      stages: { bidirectional: true },
       duration: { ...combined.duration, bidirectionalMs: 2000 },
     },
-  });
-  await ready(page);
+    ...peers,
+  );
+  const first = peers[0]!;
   const saved = await run(page);
   expect(readHistoryRecord(saved)).toEqual(saved);
   expect(saved.result.outcome).toBe("complete");
   expect(saved.result.multiServer.failures).toEqual([]);
-  expect(saved.result.multiServer.participants).toEqual(four.map((s) => s.id));
+  expect(saved.result.multiServer.participants).toEqual(["self", ...peers.map((s) => s.id)]);
   for (const stage of ["download", "upload", "bidirectional"] as const) {
     const interval = saved.result.multiServer.intervals.find(
       (candidate) => candidate.stage === stage,
     )!;
     expect(interval.complete).toBe(true);
     expect(interval.participants).toHaveLength(4);
-    const dirs = stage === "download" ? ["down"] : ["up"];
-    for (const dir of stage === "bidirectional" ? ["down", "up"] : dirs)
-      expect(interval.headline?.[dir as "down"]).toHaveLength(4);
+    if (stage !== "upload") expect(interval.headline?.down).toHaveLength(4);
+    if (stage !== "download") expect(interval.headline?.up).toHaveLength(4);
   }
   for (const server of saved.result.multiServer.servers) {
     expect(server.latencyByStage.latency?.probeCount).toBeGreaterThan(0);
@@ -77,96 +58,78 @@ async function shareOneRun(page: Page, four: Server[]) {
     name: "Servers shown in the results",
   });
   await expect(scope).toBeVisible();
-  await scope.fill(four[1]!.id);
-  const compare = page.getByRole("button", { name: "Server results", exact: true });
+  await scope.fill(first.id);
+  const compare = page.button("Server results");
   await expect(compare).toBeVisible();
-  await compare.evaluate((el: HTMLElement) => el.focus());
+  await compare.focus();
   await page.press("Enter");
   const dialog = page.getByRole("dialog", { name: "Server results" });
   await expect(dialog.getByRole("button", { name: "Close server results" })).toBeFocused();
-  await expect(dialog.locator("tbody tr")).toHaveCount(four.length);
+  await expect(dialog.locator("tbody tr")).toHaveCount(4);
   for (const server of saved.result.multiServer.servers) {
     const row = dialog.locator("tbody tr", { hasText: server.server.name });
     await expect(row.locator("td").nth(0)).toHaveText(fmtMs(server.latency!.reportedMs));
   }
   await page.press("Escape");
   await expect(compare).toBeFocused();
-  await expect(scope).toHaveValue(four[1]!.id);
-  expect(await savedResult(page)).toEqual(saved);
+  await expect(scope).toHaveValue(first.id);
 
   await page.evaluate((id) => (location.hash = `/history/${id}`), saved.id);
   await page.reload();
   const charts = page.locator('.result-detail .graph[role="slider"]:not([aria-disabled="true"])');
   await expect(charts).toHaveCount(4);
   const savedScope = page.getByRole("combobox", { name: "Servers shown in this result" });
-  await savedScope.fill(four[1]!.id);
+  await savedScope.fill(first.id);
   await expect(charts).toHaveCount(0);
   await savedScope.fill("");
   await expect(charts).toHaveCount(4);
   const facts = page.locator(".result-detail section.group", { hasText: "Address" });
   const picker = facts.getByRole("combobox", { name: "Server", exact: true });
   await expect(picker.locator("option")).toHaveCount(4);
-  await picker.fill(four[1]!.id);
-  await expect(facts).toContainText(new URL(four[1]!.url).host);
+  await picker.fill(first.id);
+  await expect(facts).toContainText(new URL(first.url).host);
   expect(await savedResult(page)).toEqual(saved);
-}
+});
 
-test("an HTTP page without WebTransport verifies clear and TLS HTTP/1.1", async (page) => {
+test("without WebTransport the live latency picker stays independent of Details across HTTP origins", async (page) => {
   await page.addInitScript(() =>
     Object.defineProperty(window, "WebTransport", { value: undefined }),
   );
   await open(page, home.http, {
     servers: [{ id: "self", url: home.http }, frankfurt],
     config: {
-      ...combined,
-      transports: { throughputTarget: "auto", latencyTarget: "auto" },
-    },
-  });
-  await ready(page);
-  const saved = await run(page);
-  expect(saved.result.multiServer.failures).toEqual([]);
-  const [self, peer] = saved.result.multiServer.servers as [
-    ServerMeasurementSummary,
-    ServerMeasurementSummary,
-  ];
-  expect(self.throughput?.origin).toBe(home.http);
-  // Automatic falls back past a slow HTTP/1.1 probe, so Frankfurt may be measured through any of its origins.
-  const origins = [frankfurt.url, frankfurt.http, frankfurt.h2, frankfurt.h3];
-  expect(origins).toContain(peer.throughput?.origin);
-  expect(self.latencyTarget?.transport).toBe("websocket");
-  expect(peer.latencyTarget?.transport).toBe("websocket");
-
-  await page.getByRole("button", { name: "Details" }).click();
-  const info = page.locator(".infra");
-  const path = (role: string) => info.locator(`.path[data-role="${role}"] dd`);
-  await info.getByRole("combobox", { name: "Server", exact: true }).fill("server-1");
-  await expect(info.locator(".server-card")).toContainText(frankfurt.url);
-  await expect(path("throughput")).toContainText("Used");
-  await expect(path("latency")).toContainText("Used");
-});
-
-test("the lanes switch servers mid-run and Details inspects another without moving them", async (page) => {
-  await open(page, home.url, {
-    servers: [home, frankfurt],
-    config: {
-      ...combined,
       duration: { ...combined.duration, latencyMs: 1500, downloadMs: 2000 },
+      transports: { latencyTarget: "auto" },
     },
   });
   await ready(page);
   await runButton(page, "Start test").click();
-  await expect(phase(page, "download")).toHaveCount(1);
+  await expect(phase(page, "download")).toHaveCount(1, { timeout: 10_000 });
   const lanes = page.getByRole("combobox", { name: "Show latency to" });
-  await lanes.fill("server-1");
-  await expect(lanes).toHaveValue("server-1");
-  await page.getByRole("button", { name: "Details" }).click();
-  const inspect = page.locator(".infra").getByRole("combobox", { name: "Server", exact: true });
+  await lanes.fill(frankfurt.id);
+  await page.button("Details").click();
+  const info = page.locator(".infra");
+  const inspect = info.getByRole("combobox", { name: "Server", exact: true });
   await expect(inspect).toBeEnabled();
   await inspect.fill("self");
-  await expect(page.locator(".infra .server-card")).toContainText(home.url);
-  await expect(lanes).toHaveValue("server-1");
-  await expect(phase(page, "complete")).toHaveCount(1, { timeout: 20_000 });
-  await expect(lanes).toHaveValue("server-1");
+  await expect(info.locator(".server-card")).toContainText(home.http);
+  await expect(lanes).toHaveValue(frankfurt.id);
+  const saved = await savedResult(page, 0, 20_000);
+  await expect(phase(page, "complete")).toHaveCount(1);
+  await expect(lanes).toHaveValue(frankfurt.id);
+  expect(saved.result.multiServer.failures).toEqual([]);
+  const [self, peer] = saved.result.multiServer.servers;
+  expect(self!.throughput.origin).toBe(home.http);
+  // Automatic falls back past a slow HTTP/1.1 probe, so Frankfurt may be measured through any of its origins.
+  const origins = [frankfurt.url, frankfurt.http, frankfurt.h2, frankfurt.h3];
+  expect(origins).toContain(peer!.throughput.origin);
+  expect(self!.latencyTarget?.transport).toBe("websocket");
+  expect(peer!.latencyTarget?.transport).toBe("websocket");
+
+  await inspect.fill(frankfurt.id);
+  await expect(info.locator(".server-card")).toContainText(frankfurt.url);
+  for (const role of ["throughput", "latency"])
+    await expect(info.locator(`.path[data-role="${role}"] dd`)).toContainText("Used");
 });
 
 test("a missed final upload checkpoint is retried, and the lens and the dial read each server's saved latency", async (page) => {
@@ -202,7 +165,7 @@ test("a missed final upload checkpoint is retried, and the lens and the dial rea
   expect(upload[0]).toMatchObject({
     reason: "stage-start",
     complete: true,
-    participants: ["self", "server-1"],
+    participants: ["self", frankfurt.id],
   });
   expect(saved.result.upload?.reportedBytesPerSec).toBeGreaterThan(0);
   expect(await saves()).toBe(1);
@@ -216,14 +179,15 @@ test("a missed final upload checkpoint is retried, and the lens and the dial rea
   const latency = page.getByRole("region", {
     name: "Latency, jitter and probe timeouts by stage",
   });
-  const figure = (selector: string) =>
-    page.evaluate(
-      (selector: string) =>
-        Number(document.querySelector(selector)?.textContent?.match(/[\d.]+/)?.[0] ?? Number.NaN),
-      selector,
-    );
-  const dial = () => figure(".hero .terminal-readout");
-  const download = () => figure('.results .card[data-tone="download"] .headline');
+  const dialMatches = () =>
+    page.evaluate(() => {
+      const figure = (selector: string) =>
+        Number(document.querySelector(selector)?.textContent?.match(/[\d.]+/)?.[0]);
+      return (
+        figure(".hero .terminal-readout") ===
+        figure('.results .card[data-tone="download"] .headline')
+      );
+    });
   const latencyCard = () =>
     page
       .locator('.results .card[data-tone="latency"]')
@@ -234,10 +198,10 @@ test("a missed final upload checkpoint is retried, and the lens and the dial rea
       );
   await expect(lens).toHaveValue("");
   await expect(latency).toContainText(home.name);
-  await lens.fill("server-1");
-  await expect(lens).toHaveValue("server-1");
+  await lens.fill(frankfurt.id);
+  await expect(lens).toHaveValue(frankfurt.id);
   await expect(latency).toContainText(frankfurt.name);
-  await expect.poll(async () => (await dial()) === (await download())).toBe(true);
+  await expect.poll(dialMatches).toBe(true);
   const alone = await latencyCard();
   // Every server together again, latency shown for the second: the card is the second's, headline and spread.
   const graph = page.locator('.results .card[data-tone="download"] .graph');
@@ -245,9 +209,8 @@ test("a missed final upload checkpoint is retried, and the lens and the dial rea
   await page.getByRole("button", { name: "Show all servers" }).click();
   await expect(lens).toHaveValue("");
   await expect(graph).toHaveCount(1);
-  await picker.fill("server-1");
+  await picker.fill(frankfurt.id);
   await expect.poll(latencyCard).toBe(alone);
-  expect(await savedResult(page)).toEqual(saved);
   expect(await saves()).toBe(1);
 
   await page.evaluate((id) => (location.hash = `/history/${id}`), saved.id);

@@ -9,7 +9,6 @@ use crate::{
     text,
 };
 use graphite_meter_proto::{
-    catalog::ServerId,
     discovery::{
         Capabilities, LatencyTarget, LatencyTransport, Protocol, ThroughputTarget,
         ThroughputTransport,
@@ -52,15 +51,14 @@ impl App {
         }
     }
 
-    pub(super) fn ready(&self) -> Vec<ServerId> {
+    pub(super) fn ready_count(&self) -> usize {
         let usable = |server: &&ServerPath| self.readiness(server) == Readiness::Ready;
-        let servers = self.view.servers.iter().filter(usable);
-        servers.map(|server| server.id.clone()).collect()
+        self.view.servers.iter().filter(usable).count()
     }
 
     pub(super) fn could_not_start(&self) -> bool {
         let failed = matches!(self.view.check, Check::Failed(_))
-            || self.view.check == Check::Ready && self.ready().is_empty();
+            || self.view.check == Check::Ready && self.ready_count() == 0;
         failed && !self.checking()
     }
 

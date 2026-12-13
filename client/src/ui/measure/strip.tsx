@@ -1,9 +1,9 @@
 // A card's strip plots the stage's rate over its reply track, one bar per closed bucket, read by pointer or keys.
 import type { PlotBucket, PlotRate } from "../../app/series";
 import type { Direction } from "../../engine/types";
-import type { Stage, TransferStage } from "../../engine/run/schedule";
+import { directions, type Stage } from "../../engine/run/schedule";
 import { reducedMotion } from "../../lib/motion";
-import { computed, effect, onCleanup, type Read, type Signal } from "../../lib/signal";
+import { computed, effect, type Read, type Signal } from "../../lib/signal";
 import {
   fmtDuration,
   fmtLatency,
@@ -16,14 +16,13 @@ import {
   type RateUnits,
 } from "../../view/format";
 import { STAGE } from "../../view/words";
-import { warmTips } from "../kit/tip";
+import { latencyCeilingMs } from "../../view/scales";
 import { CARDS } from "./copy";
 import { inView, measure, painter, scrub, setAttr, svg } from "./paint";
 import {
   columnsFor,
   Lane,
   monotoneTangents,
-  nearestIndex,
   replyBars,
   stripScale,
   type ReplyBar,
@@ -32,21 +31,13 @@ import {
 const TOP_PAD = 3;
 const GAP = 10;
 
-/** The running stage's leading edge at a frame holds now on the timeline and each lane's glided rate (bytes/s). */
-export interface Head {
-  t: number;
-  values: number[];
-}
+export type Cursor = Signal<{ stage: Stage; elapsedMs: number } | null>;
 
 interface StripProps {
-  cursor: Signal<{ stage: Stage; elapsedMs: number } | null>;
+  cursor: Cursor;
   away: Read<boolean>;
   stage: Stage;
-  /** Lanes go by direction, one for download or upload, two for bidirectional, none for the latency card. */
-  dirs: readonly Direction[];
   samples: () => readonly PlotRate[];
-  /** Changes only when this stage's samples do. */
-  own: () => unknown;
   buckets: () => readonly PlotBucket[];
   start: () => number;
   span: () => number;
@@ -56,37 +47,38 @@ interface StripProps {
   /** The idle median is drawn across the track. */
   baseline: () => number | null;
   units: Read<RateUnits>;
-  /** The stage runs on its own rates, so its leading edge moves every frame. */
-  live: () => boolean;
-  /** Writes the leading edge at `now` into `head`; false when there is none. */
-  head: (now: number, head: Head) => boolean;
-  active: (now: number) => boolean;
-  label: string;
+  head?: {
+    running: () => boolean;
+    time: (now: number) => number;
+    rate: (dir: Direction, now: number) => number | null;
+  };
 }
 
 interface Row {
   label: string;
   value: string;
   mark?: string;
-  /** The readout keys the row to the first lane's line, the second's, or a reply bar. */
-  key: "line" | "second" | "reply";
 }
 
 let strips = 0;
-const STEP: Partial<Record<string, number>> = {
-  ArrowLeft: -1,
-  ArrowDown: -1,
-  ArrowRight: 1,
-  ArrowUp: 1,
-};
-
 const shown = (mark: SVGElement, visible: boolean) =>
   setAttr(mark, "visibility", visible ? "inherit" : "hidden");
 const fixed = (value: number) => (Math.round(value * 100) / 100).toString();
 
 export function StageGraph(props: StripProps): HTMLElement {
-  const { dirs } = props;
-  const trackOnly = dirs.length === 0;
+  const { stage, cursor, head } = props;
+  const trackOnly = stage === "latency";
+  const dirs = directions(stage);
+  const latencyTop = trackOnly
+    ? computed(() =>
+        latencyCeilingMs(
+          props
+            .buckets()
+            .filter((b) => b.phase === stage)
+            .map((b) => b.maxRttMs ?? b.medianRttMs),
+        ),
+      )
+    : props.latencyTop;
   const paired = dirs.length === 2;
   const zero = (height: number) => (paired ? height / 2 : height);
   const rateY = (value: number, ceiling: number, height: number, lane: number) => {
@@ -94,7 +86,6 @@ export function StageGraph(props: StripProps): HTMLElement {
     const baseline = zero(height);
     return baseline + (paired && lane === 0 ? 1 : -1) * share * (baseline - TOP_PAD);
   };
-  const phase = props.stage as PlotBucket["phase"];
 
   // The track holds the idle median's dashed line, one bar per joined bucket and the cursor.
   const track = (<div class={trackOnly ? "track full" : "track"} />) as HTMLElement;
@@ -112,45 +103,55 @@ export function StageGraph(props: StripProps): HTMLElement {
   const plotArt = svg("svg", "art");
   plotArt.setAttribute("aria-hidden", "true");
   const defs = svg("defs");
-  const areas = dirs.map((direction, index) => {
-    const gradient = svg("linearGradient", index ? "second" : "");
-    gradient.id = `strip-${++strips}-fill`;
-    gradient.setAttribute("x2", "0");
-    gradient.setAttribute("y1", paired && direction === "down" ? "1" : "0");
-    gradient.setAttribute("y2", paired && direction === "down" ? "0" : "1");
-    for (const [offset, opacity] of [
-      ["0", "0.33"],
-      ["0.55", "0.12"],
-      ["1", "0.01"],
-    ] as const) {
-      const stop = svg("stop");
-      stop.setAttribute("offset", offset);
-      stop.setAttribute("stop-opacity", opacity);
-      gradient.append(stop);
-    }
-    defs.append(gradient);
-    const area = svg("path", "area");
-    area.setAttribute("fill", `url(#${gradient.id})`);
-    return area;
-  });
   const axis = svg("line", "axis");
-  const lines = dirs.map((_, index) => svg("path", index ? "line second" : "line"));
-  const starts = dirs.map((_, index) => {
-    const dot = svg("circle", index ? "origin second" : "origin");
-    dot.setAttribute("r", "2.5");
-    shown(dot, false);
-    return dot;
+  const lanes = dirs.map((direction, index) => {
+    const id = `strip-${++strips}-fill`;
+    const falling = paired && direction === "down";
+    defs.append(
+      <linearGradient
+        id={id}
+        class={index ? "second" : undefined}
+        x2="0"
+        y1={falling ? 1 : 0}
+        y2={falling ? 0 : 1}
+      >
+        <stop offset="0" stop-opacity="0.33" />
+        <stop offset="0.55" stop-opacity="0.12" />
+        <stop offset="1" stop-opacity="0.01" />
+      </linearGradient>,
+    );
+    const area = svg("path", "area");
+    area.setAttribute("fill", `url(#${id})`);
+    const tone = index ? " second" : "";
+    const circle = (name: string, radius: number) => {
+      const dot = svg("circle", name + tone);
+      dot.setAttribute("r", String(radius));
+      shown(dot, false);
+      return dot;
+    };
+    const line = svg("path", `line${tone}`);
+    const lead = svg("line", `line${tone}`);
+    shown(lead, false);
+    return {
+      direction,
+      index,
+      line,
+      area,
+      lead,
+      origin: circle("origin", 2.5),
+      head: circle("head", 3.5),
+      dot: circle("cursor-dot", 3.5),
+      bins: new Lane(),
+      drawn: -1,
+    };
   });
-  const leads = dirs.map((_, index) => svg("line", index ? "line second" : "line"));
-  const heads = dirs.map((_, index) => svg("circle", index ? "head second" : "head"));
-  for (const lead of leads) shown(lead, false);
-  for (const head of heads) {
-    head.setAttribute("r", "3.5");
-    shown(head, false);
-  }
   const plotCursor = svg("line", "cursor");
   shown(plotCursor, false);
-  plotArt.append(defs, axis, ...areas, ...lines, ...starts, ...leads, ...heads, plotCursor);
+  plotArt.append(defs, axis);
+  for (const { area } of lanes) plotArt.append(area);
+  for (const { line, origin, lead, head } of lanes) plotArt.append(line, origin, lead, head);
+  plotArt.append(plotCursor);
+  for (const { dot } of lanes) plotArt.append(dot);
   plot.append(
     plotArt,
     <span class="sampling" aria-hidden="true">
@@ -158,28 +159,25 @@ export function StageGraph(props: StripProps): HTMLElement {
     </span>,
   );
 
-  const sizes = measure({ plot, track });
-  const plotWidth = computed(() => sizes.plot().width);
-  const width = () => (trackOnly ? sizes.track().width : plotWidth());
+  const trackSize = measure(track);
+  const plotSize = trackOnly ? trackSize : measure(plot);
+  const width = computed(() => plotSize().width);
   const scale = computed(() => stripScale(props.start(), props.span(), width()));
   const axisMs = computed(() => scale().axisMs);
   const divisions = computed(() => (width() >= 240 && axisMs() % 400 === 0 ? 4 : 2));
 
-  const latest = computed(() => {
-    props.own();
-    return props.samples().findLast((sample) => sample.stage === props.stage);
-  });
+  const latest = computed(() => props.samples().findLast((sample) => sample.stage === stage));
   const bars = computed<ReplyBar[]>(() =>
     props.away()
       ? []
-      : replyBars(props.buckets(), phase, props.start(), props.span(), scale().covered),
+      : replyBars(props.buckets(), stage, props.start(), props.span(), scale().covered),
   );
   const hasData = computed(() =>
     trackOnly ? bars().length > 0 : (latest()?.t ?? -Infinity) >= props.start(),
   );
 
   const limit = computed(() => {
-    if (trackOnly) return props.latencyTop();
+    if (trackOnly) return latencyTop();
     const units = props.units();
     return toRateUnit(props.ceiling(), units, units.tier ?? 0);
   });
@@ -196,83 +194,70 @@ export function StageGraph(props: StripProps): HTMLElement {
   if (!trackOnly)
     track.append(
       <span class="track-unit" data-axis-unit="" aria-hidden="true">
-        {() => (bars().length ? `0–${fmtTick(props.latencyTop())}\nms` : "")}
+        {() => (bars().length ? `0–${fmtTick(latencyTop())}\nms` : "")}
       </span>,
     );
 
   // The reading is a time on the timeline, from a pointer or the keyboard.
-  const { cursor, stage } = props;
-  const point = (t: number) => {
+  const select = (t: number | null) => {
     const current = cursor.peek();
+    if (t === null) {
+      if (current?.stage === stage) cursor.set(null);
+      return;
+    }
     const elapsedMs = t - props.start();
     if (current?.stage !== stage || current.elapsedMs !== elapsedMs)
       cursor.set({ stage, elapsedMs });
   };
-  const release = () => {
-    if (cursor.peek()?.stage === stage) cursor.set(null);
-  };
-  onCleanup(release);
-  let keyboard = false;
+  effect(() => {
+    props.start();
+    props.away();
+    select(null);
+  });
   const x = (t: number) => scale().x(t);
-  const trackY = (ms: number, h: number) =>
-    h - 1.5 - Math.min(1, Math.max(0, ms / (props.latencyTop() || 1))) * (h - 3);
+  const trackY = (ms: number, h: number, top: number) =>
+    h - 1.5 - Math.min(1, Math.max(0, ms / top)) * (h - 3);
   const time = (when: number) => fmtDuration(Math.max(0, when - props.start()), 1);
   const samples = computed(() => {
-    props.own();
     const start = props.start();
     const points = props
       .samples()
       .filter((sample) => sample.stage === props.stage && sample.t >= start);
     return dirs.length > 1 ? points.sort((a, b) => a.t - b.t) : points;
   });
-  const timeline = () => (trackOnly ? bars() : samples());
+  const timeline = computed(() => {
+    const times: number[] = [];
+    for (const { t } of trackOnly ? bars() : samples()) if (times.at(-1) !== t) times.push(t);
+    return times;
+  });
+  const nearest = (t: number) => {
+    let best: number | undefined;
+    for (const time of timeline())
+      if (best === undefined || Math.abs(time - t) < Math.abs(best - t)) best = time;
+    return best;
+  };
   const reading = computed(() => {
     const focus = cursor();
     if (focus?.stage !== stage || props.away() || !hasData()) return null;
-    const t = props.start() + focus.elapsedMs;
+    const t = nearest(props.start() + focus.elapsedMs);
+    if (t === undefined) return null;
     const reply = (bar: ReplyBar): Row => ({
       label: STAGE.latency.label,
       value: bar.lo < bar.hi ? fmtLatencyRange(bar.lo, bar.hi) : fmtLatency(bar.lo),
-      key: "reply",
     });
-    const points = timeline();
-    const index = nearestIndex(points.length, (i) => points[i]!.t, t);
-    if (trackOnly) {
-      const found = bars()[index];
-      return found
-        ? {
-            t: found.t,
-            x: x(found.t),
-            time: time(found.t),
-            rows: [reply(found)],
-            values: [],
-            bar: found,
-          }
-        : null;
-    }
-    const first = samples()[index];
-    if (!first) return null;
-    const nearest = dirs.map((dir) =>
-      samples().find(
-        (sample) => sample.dir === dir && sample.t0 <= first.t && sample.t1 >= first.t,
-      ),
-    );
-    const rows: Row[] = nearest.map((sample, index) => ({
-      label: dirs.length > 1 ? STAGE[index ? "upload" : "download"].label : CARDS.rate,
-      value: sample ? fmtRate(sample.bytesPerSec, props.units()) : MISSING,
-      mark: dirs.length > 1 ? (index ? "↑" : "↓") : undefined,
-      key: index ? "second" : "line",
-    }));
-    const bar = bars().find((each) => first.t >= each.t0 && first.t <= each.t1) ?? null;
+    const rows: Row[] = [];
+    const values = dirs.map((dir, index) => {
+      const point = samples().find((s) => s.dir === dir && s.t0 <= t && s.t1 >= t);
+      rows.push({
+        label: paired ? STAGE[index ? "upload" : "download"].label : CARDS.rate,
+        value: point ? fmtRate(point.bytesPerSec, props.units()) : MISSING,
+        mark: paired ? (index ? "↑" : "↓") : undefined,
+      });
+      return point?.bytesPerSec ?? null;
+    });
+    const bar = bars().find((b) => (trackOnly ? b.t === t : t >= b.t0 && t <= b.t1));
     if (bar) rows.push(reply(bar));
-    return {
-      t: first.t,
-      x: x(first.t),
-      time: time(first.t),
-      rows,
-      values: nearest.map((sample) => sample?.bytesPerSec ?? null),
-      bar,
-    };
+    return { t, x: x(t), time: time(t), rows, values, bar };
   });
 
   const graph = (
@@ -281,7 +266,7 @@ export function StageGraph(props: StripProps): HTMLElement {
       data-tone={props.stage}
       role="slider"
       tabindex={() => (hasData() ? 0 : -1)}
-      aria-label={props.label}
+      aria-label={trackOnly ? CARDS.idleOverTime : CARDS.overTime(STAGE[stage].label)}
       aria-disabled={() => (hasData() ? undefined : "true")}
       aria-valuemin="0"
       aria-valuemax={() => Math.round(props.span())}
@@ -292,136 +277,90 @@ export function StageGraph(props: StripProps): HTMLElement {
           ? `${now.time}: ${now.rows.map((row) => `${row.label} ${row.value}`).join(", ")}`
           : time(props.start() + props.span());
       }}
-      {...scrub(
-        (event) => {
-          const box = graph.getBoundingClientRect();
-          const points = timeline();
-          if (!points.length) return;
-          const t = scale().time((event.clientX - box.left) / (box.width || 1));
-          point(points[nearestIndex(points.length, (i) => points[i]!.t, t)]!.t);
-        },
-        () => clear(),
-      )}
-      onpointerleave={(event) => {
-        if (event.pointerType === "touch") return;
-        if (cursor.peek()?.stage === stage) warmTips();
-        clear();
-      }}
-      onfocus={(event) => {
-        if (!event.currentTarget.matches(":focus-visible")) return;
-        keyboard = true;
-        step("End");
-      }}
-      onblur={() => {
-        keyboard = false;
-        release();
-      }}
-      onkeydown={(event) => {
-        if (event.key === "Escape") {
-          if (cursor.peek()?.stage !== stage) return;
-          release();
-        } else if (!step(event.key)) return;
-        event.preventDefault();
-      }}
+      {...scrub({
+        points: timeline,
+        selected: () => reading()?.t ?? null,
+        nearest: (ratio) => nearest(scale().time(ratio)),
+        focus: () => timeline().at(-1),
+        select,
+      })}
     >
       {!trackOnly && plot}
       {track}
     </div>
   ) as HTMLElement;
-  function clear(): void {
-    if (!keyboard) release();
-  }
-  function step(key: string): boolean {
-    const delta = STEP[key];
-    if (delta === undefined && key !== "Home" && key !== "End") return false;
-    const points = timeline();
-    if (!points.length) return false;
-    const now = reading()?.t;
-    let index = key === "Home" ? 0 : points.length - 1;
-    if (delta && now !== undefined) {
-      index = nearestIndex(points.length, (i) => points[i]!.t, now);
-      while (points[index]?.t === now) index += delta;
-    }
-    point(points[Math.min(points.length - 1, Math.max(0, index))]!.t);
-    return true;
-  }
-  // A new run's strip starts without the last one's reading.
-  effect(() => {
-    props.start();
-    if (props.away()) keyboard = false;
-    release();
-  });
 
   // Each reply bar spans its group's fastest to slowest reply on a whole pixel, clamped under an arrowhead past the top; only changes are written.
-  const marks: { line: SVGLineElement; over: SVGPathElement | null; key: string }[] = [];
-  let medianAt = "";
+  type Mark = {
+    line: SVGLineElement;
+    over?: SVGPathElement;
+    x?: number;
+    low?: number;
+    high?: number;
+  };
+  const marks: Mark[] = [];
+  const drawBar = (mark: Mark, bar: ReplyBar, h: number, top: number, cursor = false) => {
+    const at = Math.round(x(bar.t));
+    const low = trackY(bar.lo, h, top);
+    const high = Math.min(trackY(bar.hi, h, top), low - 1.5);
+    const clamped = !cursor && bar.hi > top;
+    if (mark.x === at && mark.low === low && mark.high === high && !!mark.over === clamped) return;
+    if (mark.x !== at) {
+      mark.line.setAttribute("x1", String(at));
+      mark.line.setAttribute("x2", String(at));
+      mark.x = at;
+    }
+    setAttr(mark.line, "y1", fixed(low));
+    setAttr(mark.line, "y2", fixed(high));
+    mark.low = low;
+    mark.high = high;
+    if (clamped) {
+      if (!mark.over) mark.line.after((mark.over = svg("path", "reply-over")));
+      setAttr(mark.over, "d", `M${at - 2.5} 5.5L${at} 0.5L${at + 2.5} 5.5Z`);
+    } else if (mark.over) {
+      mark.over.remove();
+      mark.over = undefined;
+    }
+  };
   effect(() => {
-    const { width: w, height: h } = sizes.track();
+    const { width: w, height: h } = trackSize();
     trackArt.setAttribute("width", String(w));
     trackArt.setAttribute("height", String(h));
     trackCursor.setAttribute("y2", String(h));
   });
   effect(() => {
     if (props.away()) return;
-    const h = sizes.track().height;
-    const top = props.latencyTop() || 1;
-    const y = (ms: number) => trackY(ms, h);
+    const h = trackSize().height;
+    const top = latencyTop() || 1;
     const list = bars();
     const baseline = list.length ? props.baseline() : null;
-    if (baseline !== null) setAttr(median, "x2", fixed(scale().covered));
-    const medianY = baseline === null ? "" : fixed(y(baseline));
-    if (medianY !== medianAt) {
-      medianAt = medianY;
-      shown(median, baseline !== null);
-      // Without a median the line hides where it was; an empty length is no coordinate.
-      if (baseline !== null) {
-        median.setAttribute("y1", medianY);
-        median.setAttribute("y2", medianY);
-      }
+    shown(median, baseline !== null);
+    if (baseline !== null) {
+      const y = fixed(trackY(baseline, h, top));
+      setAttr(median, "x2", fixed(scale().covered));
+      setAttr(median, "y1", y);
+      setAttr(median, "y2", y);
     }
     list.forEach((bar, index) => {
-      const at = Math.round(x(bar.t));
-      const low = y(bar.lo);
-      const high = Math.min(y(bar.hi), low - 1.5);
-      const clamped = bar.hi > top;
-      const key = `${at} ${fixed(low)} ${fixed(high)} ${clamped}`;
-      let mark = marks[index];
-      if (!mark) {
-        mark = { line: svg("line", "reply"), over: null, key: "" };
-        trackArt.insertBefore(mark.line, trackCursor);
-        marks.push(mark);
-      }
-      if (mark.key === key) return;
-      mark.key = key;
-      mark.line.setAttribute("x1", String(at));
-      mark.line.setAttribute("x2", String(at));
-      setAttr(mark.line, "y1", fixed(low));
-      setAttr(mark.line, "y2", fixed(high));
-      if (clamped && !mark.over) {
-        mark.over = svg("path", "reply-over");
-        mark.line.after(mark.over);
-      } else if (!clamped && mark.over) {
-        mark.over.remove();
-        mark.over = null;
-      }
-      mark.over?.setAttribute("d", `M${at - 2.5} 5.5L${at} 0.5L${at + 2.5} 5.5Z`);
+      const mark = (marks[index] ??= {
+        line: trackArt.insertBefore(svg("line", "reply"), trackCursor),
+      });
+      drawBar(mark, bar, h, top);
     });
-    for (const extra of marks.splice(list.length)) {
+    while (marks.length > list.length) {
+      const extra = marks.pop()!;
       extra.line.remove();
       extra.over?.remove();
     }
   });
 
   // The readout is a plate beside the cursor on a side it fits, in the half of the plot the curve leaves free.
-  const keys: Row["key"][] = [
-    ...dirs.map((_, index): Row["key"] => (index ? "second" : "line")),
-    "reply",
-  ];
+  const keys = [...dirs.map((_, index) => (index ? "second" : "line")), "reply"];
   const readout = (
     <span class="inspect-card readout" aria-hidden="true">
       <small>{() => reading()?.time ?? ""}</small>
-      {keys.map((key) => {
-        const row = computed(() => reading()?.rows.find((each) => each.key === key) ?? null);
+      {keys.map((key, index) => {
+        const row = computed(() => reading()?.rows[index]);
         return (
           <span class="row" hidden={() => !row()}>
             <i class="key" data-key={key} />
@@ -448,7 +387,7 @@ export function StageGraph(props: StripProps): HTMLElement {
     </div>,
   );
   // Its width is measured, never read on a move; it hides until known.
-  const plate = measure({ readout }).readout;
+  const plate = measure(readout);
   let placed = false;
   effect(() => {
     const now = reading();
@@ -477,37 +416,19 @@ export function StageGraph(props: StripProps): HTMLElement {
   });
 
   // The reading marks a dot on each lane's curve and its reply bar drawn over the track.
-  const dots = dirs.map((_, index) => svg("circle", index ? "cursor-dot second" : "cursor-dot"));
-  for (const dot of dots) {
-    dot.setAttribute("r", "3.5");
-    shown(dot, false);
-  }
-  plotArt.append(...dots);
-  const replyMark = svg("line", "reply reply-cursor");
-  shown(replyMark, false);
-  trackArt.append(replyMark);
+  const replyMark: Mark = { line: svg("line", "reply reply-cursor") };
+  trackArt.append(replyMark.line);
   effect(() => {
     const now = reading();
-    const h = sizes.plot().height;
-    const ceiling = props.ceiling() || 1;
-    dots.forEach((dot, index) => {
+    lanes.forEach(({ dot, index }) => {
       const value = now?.values[index] ?? null;
       shown(dot, value !== null);
-      if (value === null) return;
-      setAttr(dot, "cx", fixed(now!.x));
-      setAttr(dot, "cy", fixed(rateY(value, ceiling, h, index)));
+      if (value === null || !now) return;
+      setAttr(dot, "cx", fixed(now.x));
+      setAttr(dot, "cy", fixed(rateY(value, props.ceiling() || 1, plotSize().height, index)));
     });
-    const bar = now?.bar ?? null;
-    shown(replyMark, !!bar);
-    if (!bar) return;
-    const th = sizes.track().height;
-    const y = (ms: number) => trackY(ms, th);
-    const at = String(Math.round(x(bar.t)));
-    const low = y(bar.lo);
-    setAttr(replyMark, "x1", at);
-    setAttr(replyMark, "x2", at);
-    setAttr(replyMark, "y1", fixed(low));
-    setAttr(replyMark, "y2", fixed(Math.min(y(bar.hi), low - 1.5)));
+    shown(replyMark.line, !!now?.bar);
+    if (now?.bar) drawBar(replyMark, now.bar, trackSize().height, latencyTop() || 1, true);
   });
   effect(() => {
     const focus = cursor();
@@ -522,8 +443,8 @@ export function StageGraph(props: StripProps): HTMLElement {
     const left = compare ? x(props.start() + focus.elapsedMs) : reading()?.x;
     graph.classList.toggle("comparing", !!compare);
     for (const [line, height] of [
-      [trackCursor, sizes.track().height],
-      [plotCursor, sizes.plot().height],
+      [trackCursor, trackSize().height],
+      [plotCursor, plotSize().height],
     ] as const) {
       shown(line, left !== undefined);
       if (left === undefined) continue;
@@ -538,14 +459,13 @@ export function StageGraph(props: StripProps): HTMLElement {
   // Only a short lead and its dot move between samples. A recovery gets no lead from the old line.
   const seen = inView(graph, false);
   const away = computed(() => props.away() || !seen());
-  const lanes = dirs.map(() => new Lane());
-  const drawn = dirs.map(() => -1);
-  const head: Head = { t: 0, values: dirs.map(() => 0) };
+  let dirty = true;
   let xs = new Float64Array(0);
   let ys = new Float64Array(0);
   let tangents = new Float64Array(0);
 
-  function curve(lane: Lane, index: number, n: number, height: number, ceiling: number) {
+  function curve(plot: (typeof lanes)[number], n: number, height: number, ceiling: number) {
+    const { bins: lane, index, origin, lead } = plot;
     if (xs.length < n) {
       const room = Math.max(lane.t.length, xs.length * 2);
       xs = new Float64Array(room);
@@ -579,79 +499,78 @@ export function StageGraph(props: StripProps): HTMLElement {
         first = i + 1;
       }
     }
-    setAttr(lines[index]!, "d", path);
-    setAttr(areas[index]!, "d", wash);
-    const origin = starts[index]!;
-    const delayed = n > 0 && xs[0]! > 5 && ys[0]! < height - 3;
+    setAttr(plot.line, "d", path);
+    setAttr(plot.area, "d", wash);
+    const delayed = n > 0 && xs[0]! > 5 && Math.abs(ys[0]! - floor) > TOP_PAD;
     shown(origin, delayed);
     if (delayed) {
       setAttr(origin, "cx", fixed(xs[0]!));
       setAttr(origin, "cy", fixed(ys[0]!));
     }
     if (n) {
-      setAttr(leads[index]!, "x1", fixed(xs[n - 1]!));
-      setAttr(leads[index]!, "y1", fixed(ys[n - 1]!));
+      setAttr(lead, "x1", fixed(xs[n - 1]!));
+      setAttr(lead, "y1", fixed(ys[n - 1]!));
     }
   }
 
   function draw(now: number): boolean {
-    const h = sizes.plot.peek().height;
+    const h = plotSize.peek().height;
     const ceiling = props.ceiling() || 1;
-    const leading = props.live() && hasData.peek() && props.head(now, head);
-    const tip = leading ? fixed(scale.peek().x(head.t)) : "";
+    const leading = head?.running() && hasData.peek() ? head : null;
+    const t = leading?.time(now) ?? Infinity;
+    const tip = leading ? fixed(scale.peek().x(t)) : "";
     const current = leading ? latest.peek()?.continuityId : undefined;
-    for (let index = 0; index < lanes.length; index++) {
-      const lane = lanes[index]!;
-      let n = lane.n;
-      while (leading && n && lane.t[n - 1]! >= head.t) n--;
-      const lead = leads[index]!;
-      const dot = heads[index]!;
-      const moving = leading && n > 0 && lane.line[n - 1] === current;
-      if (drawn[index] !== n) {
-        drawn[index] = n;
-        curve(lane, index, n, h, ceiling);
-        shown(lead, moving);
-        shown(dot, moving);
+    for (const plot of lanes) {
+      const { bins, lead, head: dot } = plot;
+      let n = bins.n;
+      while (n && bins.t[n - 1]! >= t) n--;
+      const rate =
+        leading && n && bins.line[n - 1] === current ? leading.rate(plot.direction, now) : null;
+      if (dirty || plot.drawn !== n) {
+        plot.drawn = n;
+        curve(plot, n, h, ceiling);
+        shown(lead, rate !== null);
+        shown(dot, rate !== null);
       }
-      if (!moving) continue;
-      const y = fixed(rateY(head.values[index]!, ceiling, h, index));
+      if (rate === null) continue;
+      const y = fixed(rateY(rate, ceiling, h, plot.index));
       setAttr(lead, "x2", tip);
       setAttr(lead, "y2", y);
       setAttr(dot, "cx", tip);
       setAttr(dot, "cy", y);
     }
-    return leading && !reducedMotion.peek() && props.active(now);
+    dirty = false;
+    return !!leading && !reducedMotion.peek();
   }
 
   const wake = painter(draw, away);
   effect(() => {
     if (away()) return;
-    props.own();
     const start = props.start();
     const span = props.span();
     const columns = columnsFor(scale().covered);
-    for (const [index, lane] of lanes.entries())
-      lane.fill(props.samples(), stage as TransferStage, dirs[index]!, start, span, columns);
-    drawn.fill(-1);
+    const samples = props.samples();
+    for (const lane of lanes) lane.bins.fill(samples, stage, lane.direction, start, span, columns);
+    dirty = true;
     wake();
   });
   effect(() => {
     if (away()) return;
     props.ceiling();
-    props.live();
+    head?.running();
     reducedMotion();
-    drawn.fill(-1);
+    dirty = true;
     wake();
   });
   effect(() => {
-    const { width: w, height: h } = sizes.plot();
+    const { width: w, height: h } = plotSize();
     setAttr(plotArt, "width", String(w));
     setAttr(plotArt, "height", String(h));
     const baseline = String(paired ? zero(h) : h - 0.5);
     setAttr(axis, "x2", String(w));
     setAttr(axis, "y1", baseline);
     setAttr(axis, "y2", baseline);
-    drawn.fill(-1);
+    dirty = true;
     wake(true);
   });
   return graph;

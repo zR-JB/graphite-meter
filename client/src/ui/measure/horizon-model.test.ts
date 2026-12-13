@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { ThroughputSeries } from "../../app/series";
 import { LatencyBuckets, type LatencyBucket } from "../../engine/measure/buckets";
-import { Contour } from "./horizon-model";
+import { Contour, STEP } from "./horizon-model";
 
 test("the bidirectional contour keeps directions, gaps and reconnects separate", () => {
   const series = new ThroughputSeries();
@@ -16,7 +16,6 @@ test("the bidirectional contour keeps directions, gaps and reconnects separate",
         t0: t,
         t1: t,
         bytesPerSec: rate,
-        bytesCumulative: 0,
         continuityId,
         ticks: 1,
       });
@@ -34,17 +33,10 @@ test("the bidirectional contour keeps directions, gaps and reconnects separate",
   const up = contour.rate(series.samples, "bidirectional", "upload", 1750)!;
   const down = contour.rate(series.samples, "bidirectional", "download", 1750)!;
   expect(up).toMatchObject({ lo: 4, hi: 10 });
-  expect(up.path.match(/M/g)).toHaveLength(3);
-  expect(down.path.match(/M/g)).toHaveLength(2);
+  expect(up.path.filter((s) => s.length === 2)).toHaveLength(3);
+  expect(down.path.filter((s) => s.length === 2)).toHaveLength(2);
   expect(down.hi).toBe(300);
-  const lastSegment = (path: string) => {
-    const points = path
-      .split("M")
-      .at(-1)!
-      .match(/-?[\d.]+/g)!
-      .map(Number);
-    return points.at(-2)! - points[0]!;
-  };
+  const lastSegment = (path: typeof up.path) => path.at(-1)!.at(-2)! - path.at(-2)![0];
   expect(lastSegment(up.path)).toBeCloseTo(-lastSegment(down.path), 1);
   expect(lastSegment(down.path)).toBeGreaterThan(0);
   expect(contour.rate(series.samples, "upload", "upload", 1750)).toBeNull();
@@ -64,7 +56,7 @@ test("the latency contour keeps timeouts open", () => {
   buckets.closeThrough(1000);
   const trace = contour.latency(replies)!;
   expect(trace).toMatchObject({ lo: 13, hi: 25 });
-  expect(trace.path.match(/M/g)).toHaveLength(2);
+  expect(trace.path.filter((s) => s.length === 2)).toHaveLength(2);
 });
 
 test("a latency spike enters at the edge without moving the preceding curve at handoff", () => {
@@ -74,19 +66,14 @@ test("a latency spike enters at the edge without moving the preceding curve at h
   buckets.reset(0, "latency", 1, 100);
   for (let i = 0; i < 12; i++) buckets.observe(i * 200, 10 + (i % 3), false);
   buckets.closeThrough(2400);
-  const path = () =>
-    contour
-      .latency(probes)!
-      .path.match(/-?\d+(?:\.\d+)?/g)!
-      .map(Number);
+  const path = () => contour.latency(probes)!.path.flat();
   const before = path();
-  const { step } = contour.latency(probes)!;
   buckets.observe(2400, 700, false);
   buckets.closeThrough(2600);
   const after = path();
   expect(after.length).toBeGreaterThan(before.length);
   for (let i = 0; i < before.length - 2; i += 2) {
-    expect(Math.abs(after[i]! / step - before[i]!)).toBeLessThan(0.11);
+    expect(after[i]! / STEP).toBeCloseTo(before[i]!, 8);
     expect(after[i + 1]).toBe(before[i + 1]);
   }
 });

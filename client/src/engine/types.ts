@@ -192,7 +192,7 @@ export interface StageEvents {
   warmupReceiver(checkpoint: Checkpoint): void;
   probes(outcomes: readonly ProbeOutcome[]): void;
   /** Probes that will get no verdict: lost with their connection, or never sent. Neither is a timeout. */
-  probesInterrupted(count: number, reason: "unresolved" | "send-failed"): void;
+  probesInterrupted(sentAt: readonly number[], reason: "unresolved" | "send-failed"): void;
   /** The probe population's accounting can no longer be complete. */
   probesIncomplete(): void;
   stalled(stall: Stall): void;
@@ -288,7 +288,7 @@ export interface ProbeChannelEvents {
   outcomes(batch: readonly ProbeOutcome[]): void;
   /** Round trips of probes sent outside a measured window; only a warmup reads them. */
   unmeasured?(rttsMs: readonly number[]): void;
-  interrupted(count: number, reason: "unresolved" | "send-failed"): void;
+  interrupted(sentAt: readonly number[], reason: "unresolved" | "send-failed"): void;
   /** The connection was lost, once per outage, or `stopped` at the server's shutdown; its owner may redial it once; `resumed` when replies flow again. */
   stalled(detail: string, stopped?: boolean): void;
   resumed(): void;

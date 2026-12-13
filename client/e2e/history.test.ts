@@ -1,4 +1,6 @@
+import { flat } from "../src/app/history/fixtures.testutil";
 import { upgradeRecord } from "../src/app/history/records";
+import type { ServerFailure } from "../src/engine/run/result";
 import {
   countSaves,
   home,
@@ -15,57 +17,29 @@ import { expect, test, type Page } from "./webview";
 const id = (index: number) => `00000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`;
 const base = Date.UTC(2026, 7, 28, 12);
 
-/** A row as schema 4 saved it, before database version 3. */
 function legacy(index: number, completedAt = base - index * 60_000) {
+  const { latency, download } = flat.stages;
   const lane = (rate: number) => ({
+    ...download.result,
     reportedBytesPerSec: rate,
     peakBytesPerSec: rate * 1.08,
-    fullAverageBytesPerSec: rate * 0.96,
-    method: "full-average" as const,
     totalBytes: 9_999_999_999,
-    stabilityPct: 4,
-    probeTimeoutPct: 0.2,
-    stabilityScore: 0.94,
-    band: "high" as const,
-    serverAuthoritative: true,
   });
-  const latency = {
-    min: 9.1,
-    max: 38.4,
-    p10: 10.2,
-    p90: 24.8,
-    center: 14.6,
-    jitter: 2.7,
-    timeoutRatio: 0.01,
-    accountingComplete: true,
-    timeoutCount: 1,
-    unresolvedCount: 0,
-    sendFailureCount: 0,
-    count: 100,
-  };
   return {
-    schemaVersion: 4,
+    ...flat,
     id: id(index),
     startedAt: completedAt - 65_432,
     completedAt,
     durationMs: 65_432,
     stages: {
+      ...flat.stages,
       latency: {
-        status: "complete",
-        result: {
-          reportedMs: 12.4,
-          jitterMs: 2.2,
-        },
-        lanes: {
-          latency,
-          download: latency,
-          upload: latency,
-          bidirectional: null,
-        },
+        ...latency,
+        result: { reportedMs: 12.4, jitterMs: 2.2 },
+        lanes: { ...latency.lanes, upload: latency.lanes.download },
       },
       download: { status: "complete", result: lane(1_000_000 + index) },
       upload: { status: "complete", result: lane(61_500_000) },
-      bidirectional: { status: "not-run", down: null, up: null },
     },
     bufferbloat: { idleMs: 12.4, loadedMs: 23.9, increaseMs: 11.5, grade: "A" },
     totalBytes: 39_999_999_996,
@@ -74,7 +48,6 @@ function legacy(index: number, completedAt = base - index * 60_000) {
       throughput: { protocol: "h3", kind: "webtransport" },
       latency: { protocol: "h3", kind: "webtransport" },
     },
-    ipVersion: 6,
     client: { build: "e2e" },
     failures: [],
     wireEstimates: null,
@@ -90,78 +63,56 @@ interface Archive {
 }
 
 // Writes raw rows as another tab or an older build would have left them.
-function seed(page: Page, archive: Archive) {
+function stored(page: Page): Promise<Archive>;
+function stored(page: Page, seed: Archive): Promise<void>;
+async function stored(page: Page, seed?: Archive): Promise<Archive | void> {
   return page.evaluate(
-    ({ db, records, clears, version }) =>
-      new Promise<void>((resolve, reject) => {
-        const opening = indexedDB.open(db.name, version ?? db.version);
-        opening.onblocked = () => reject(new Error("seeding is blocked"));
-        opening.onupgradeneeded = () => {
+    ({ db, seed }) =>
+      new Promise<Archive | void>((resolve, reject) => {
+        const opening = indexedDB.open(db.name, seed ? (seed.version ?? db.version) : undefined);
+        opening.onerror = () => reject(opening.error);
+        opening.onblocked = () => reject(new Error("History is blocked"));
+        opening.onupgradeneeded = ({ oldVersion }) => {
+          if (!seed) return opening.transaction!.abort();
+          if (oldVersion) return;
           const database = opening.result;
           database
             .createObjectStore(db.resultsStore, { keyPath: db.resultKeyPath })
             .createIndex(db.completedAtIndex, db.completedAtIndex);
           database.createObjectStore(db.metadataStore, { keyPath: db.metadataKeyPath });
         };
-        opening.onerror = () => reject(opening.error);
         opening.onsuccess = () => {
           const database = opening.result;
-          const stores = [...database.objectStoreNames];
-          const tx = database.transaction(stores, "readwrite");
-          for (const value of records) tx.objectStore(db.resultsStore).put(value);
-          if (clears !== undefined)
-            tx.objectStore(db.metadataStore).put({
-              key: db.clearsKey,
-              value: clears,
-            });
-          tx.oncomplete = () => {
-            database.close();
-            resolve();
-          };
-          tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("seed aborted"));
-        };
-      }),
-    { db: HISTORY_DB, ...archive },
-  );
-}
-
-function stored(page: Page) {
-  return page.evaluate(
-    (db) =>
-      new Promise<Archive>((resolve, reject) => {
-        const opening = indexedDB.open(db.name);
-        opening.onerror = () => reject(opening.error);
-        opening.onblocked = () => reject(new Error("reading is blocked"));
-        opening.onupgradeneeded = () => {
-          opening.transaction?.abort();
-          reject(new Error("reading found no database"));
-        };
-        opening.onsuccess = () => {
-          const database = opening.result;
-          const stores = [...database.objectStoreNames];
-          let tx: IDBTransaction;
           try {
-            tx = database.transaction(stores);
+            const tx = database.transaction(
+              [db.resultsStore, db.metadataStore],
+              seed ? "readwrite" : "readonly",
+            );
+            tx.onabort = () => reject(tx.error ?? new Error("History transaction aborted"));
+            const rows = tx.objectStore(db.resultsStore);
+            const meta = tx.objectStore(db.metadataStore);
+            if (seed) {
+              for (const value of seed.records) rows.put(value);
+              if (seed.clears !== undefined) meta.put({ key: db.clearsKey, value: seed.clears });
+              tx.oncomplete = () => resolve();
+            } else {
+              const records = rows.getAll();
+              const clears = meta.get(db.clearsKey);
+              tx.oncomplete = () =>
+                resolve({
+                  records: records.result,
+                  clears: clears.result?.value,
+                  version: database.version,
+                });
+            }
           } catch (error) {
+            reject(error);
+          } finally {
             database.close();
-            return reject(error);
           }
-          tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("read aborted"));
-          const rows = tx.objectStore(db.resultsStore).getAll();
-          const meta = stores.includes(db.metadataStore)
-            ? tx.objectStore(db.metadataStore).get(db.clearsKey)
-            : null;
-          tx.oncomplete = () => {
-            database.close();
-            resolve({
-              records: rows.result,
-              clears: meta?.result?.value,
-              version: database.version,
-            });
-          };
         };
       }),
-    HISTORY_DB,
+    { db: HISTORY_DB, seed },
   );
 }
 
@@ -170,11 +121,17 @@ async function history(page: Page, selected = "") {
   await page.goto(`${home.url}/#/history${selected && `/${selected}`}`);
 }
 
+function insideList(link: HTMLElement) {
+  const box = link.getBoundingClientRect();
+  const list = link.closest(".history-list")!.getBoundingClientRect();
+  return box.top >= list.top && box.bottom <= list.bottom;
+}
+
 const OPEN_BOUND = { timeout: 10_000 };
 
 test("closing a large scan stops it and reopening sorts bounded chunks and caps deep links", async (page) => {
   await fixturePage(page);
-  await seed(page, { records: Array.from({ length: 2_001 }, (_, index) => record(index)) });
+  await stored(page, { records: Array.from({ length: 2_001 }, (_, index) => record(index)) });
   await page.setViewportSize({ width: 1366, height: 768 });
   await page.goto(home.url);
   await expect(page.locator("#console")).toHaveCount(1);
@@ -197,7 +154,7 @@ test("closing a large scan stops it and reopening sorts bounded chunks and caps 
       return original.apply(this, args);
     };
   }, HISTORY_DB);
-  const show = page.getByRole("button", { name: "History", exact: true });
+  const show = page.button("History");
   await show.click();
   await expect
     .poll(() => page.evaluate(() => (window as any).stoppedAt), OPEN_BOUND)
@@ -223,7 +180,7 @@ test("closing a large scan stops it and reopening sorts bounded chunks and caps 
 
 test("phone sorting restores the days and dismissing Columns frees the next result tap", async (page) => {
   await fixturePage(page);
-  await seed(page, { records: [record(1), record(2, Date.now())] });
+  await stored(page, { records: [record(1), record(2, Date.now())] });
   await page.setViewportSize({ width: 375, height: 812 });
   await history(page);
   const headings = () =>
@@ -232,9 +189,9 @@ test("phone sorting restores the days and dismissing Columns frees the next resu
   const days = await headings();
   await page.locator('.column-head button:has([data-tone="idle"])').click();
   await expect.poll(headings).toEqual(["Idle latency, lowest first"]);
-  await page.getByRole("button", { name: "Sort by date", exact: true }).click();
+  await page.button("Sort by date").click();
   await expect.poll(headings).toEqual(days);
-  await page.getByRole("button", { name: "Columns", exact: true }).click();
+  await page.button("Columns").click();
   await expect(page.getByRole("dialog", { name: "History view options" })).toBeVisible();
   await page.press("Escape");
   await page.locator(".result-row").nth(0).click();
@@ -243,10 +200,10 @@ test("phone sorting restores the days and dismissing Columns frees the next resu
 
 test("Sort by is one tab stop whose arrows, Home and End choose the order", async (page) => {
   await fixturePage(page);
-  await seed(page, { records: [record(1)] });
+  await stored(page, { records: [record(1)] });
   await page.setViewportSize({ width: 1280, height: 800 });
   await history(page);
-  await page.getByRole("button", { name: "Columns", exact: true }).click();
+  await page.button("Columns").click();
   await expect(page.getByRole("dialog", { name: "History view options" })).toBeVisible();
   const choices = page.locator('[role="radiogroup"][aria-label="Sort by"] [role="radio"]');
   const selected = () =>
@@ -285,7 +242,7 @@ test("a page shown again after a night away dates its results at once", async (p
     const now = Date.now();
     return Math.max(new Date(now).setHours(0, 0, 0, 0), now - 60_000);
   });
-  await seed(page, { records: [record(1, at)] });
+  await stored(page, { records: [record(1, at)] });
   await history(page);
   const heading = page.locator(".history-list h3");
   await expect(heading).toHaveText("Today");
@@ -309,7 +266,7 @@ test("the keyboard moves the list's split within both panes' limits, and it surv
     quietTotalMs: 2_800,
     wire: { totalMultiplier: 1.062, mtuBytes: 1500, factors: [] },
   });
-  await seed(page, { records: [saved] });
+  await stored(page, { records: [saved] });
   await page.setViewportSize({ width: 1280, height: 800 });
   await history(page, id(1));
   const cards = page.locator(".result-detail .card");
@@ -376,7 +333,8 @@ test("the keyboard moves the list's split within both panes' limits, and it surv
 
 test("version 2's readable rows are upgraded; unsupported and malformed rows are skipped, kept and clearable", async (page) => {
   await fixturePage(page);
-  const readable = legacy(1);
+  const readable = structuredClone(legacy(1));
+  Object.assign(readable.stages.latency.lanes.latency, { timeoutCount: null });
   const old = [
     { ...legacy(2), schemaVersion: 1 },
     { ...legacy(3), schemaVersion: 2 },
@@ -384,7 +342,7 @@ test("version 2's readable rows are upgraded; unsupported and malformed rows are
   ];
   const broken = legacy(5);
   Object.assign(broken.stages.latency.result, { reportedMs: "fast" });
-  await seed(page, { records: [readable, broken, ...old], version: 2 });
+  await stored(page, { records: [readable, broken, ...old], version: 2 });
   const before = await stored(page);
   await history(page);
   await expect(page.locator(".result-row")).toHaveCount(1);
@@ -397,6 +355,8 @@ test("version 2's readable rows are upgraded; unsupported and malformed rows are
     records: before.records.map((row: any) => (row.id === readable.id ? upgradeRecord(row) : row)),
   };
   expect(await stored(page)).toEqual(upgraded);
+  await history(page, readable.id);
+  await expect(page.locator(".result-detail .facts")).toContainText("50 resolved");
   const unreadable = page.getByRole("heading", {
     name: "Unreadable saved result",
   });
@@ -408,15 +368,14 @@ test("version 2's readable rows are upgraded; unsupported and malformed rows are
   await expect(unreadable).toBeVisible();
   expect(await stored(page)).toEqual(upgraded);
 
-  const management = page.getByRole("button", { name: "History actions" });
+  const management = page.button("History actions");
   await management.click();
   await page.getByRole("menuitem", { name: "Clear History" }).click();
-  await page
-    .getByRole("alertdialog", { name: "Clear History?" })
-    .getByRole("button", { name: "Clear History" })
-    .click();
+  await page.getByRole("alertdialog", { name: "Clear History?" }).button("Clear History").click();
   await expect(page.getByRole("heading", { name: "No saved results" })).toBeVisible();
   expect((await stored(page)).records).toEqual([]);
+  await history(page, readable.id);
+  await expect(page.getByRole("heading", { name: "Result not found" })).toBeVisible();
 });
 
 const facts = (page: Page) =>
@@ -440,30 +399,19 @@ test("version 3's run-wide engine version moves to its latency server, and a res
   await fixturePage(page);
   const current = record(1);
   const run = current.result.multiServer;
-  const { engineVersion, ...self } = run.servers[0]!;
-  expect(engineVersion).toBe("e2e");
-  const oslo = {
+  const self = run.servers[0]!;
+  delete self.engineVersion;
+  const oslo = { id: "oslo", name: "Oslo", url: "https://oslo.example" };
+  run.servers.push({
     ...self,
-    server: { id: "oslo", name: "Oslo", url: "https://oslo.example" },
+    server: oslo,
     throughput: { ...self.throughput, clientIpVersion: 4 },
-  };
-  const servers = [self, oslo];
-  const schema5 = {
-    ...current,
-    schemaVersion: 5,
-    engine: "0.9.1",
-    result: {
-      ...current.result,
-      multiServer: {
-        ...run,
-        selection: servers.map(({ server }) => server),
-        participants: servers.map(({ server }) => server.id),
-        latencyFocus: "oslo",
-        servers,
-      },
-    },
-  };
-  await seed(page, { records: [schema5], version: 3 });
+  });
+  run.selection.push(oslo);
+  run.participants.push(oslo.id);
+  run.latencyFocus = oslo.id;
+  const schema5 = { ...current, schemaVersion: 5, engine: "0.9.1" };
+  await stored(page, { records: [schema5], version: 3 });
   await history(page, schema5.id);
   const upgraded = upgradeRecord(schema5)!;
   expect(upgraded.result.multiServer.servers.map((each) => each.engineVersion)).toEqual([
@@ -494,50 +442,39 @@ test("version 3's run-wide engine version moves to its latency server, and a res
   await shows("oslo", "IPv4", { Server: "0.9.1" });
 });
 
+const failure = (serverId: string, reason: ServerFailure["reason"]): ServerFailure => ({
+  serverId,
+  stage: "download",
+  atMs: 2_000,
+  scope: "throughput",
+  reason,
+  message: "",
+});
+
 test("a partial three-server result shows every server's stages and causes, the lens opens a server dropped at Start, and its row marks partial values", async (page) => {
   await fixturePage(page);
-  const current = record(1);
-  const run = current.result.multiServer;
+  const partial = record(1);
+  const run = partial.result.multiServer;
   const self = run.servers[0]!;
-  const stages = { ...self.stages, download: "partial", upload: "partial" } as const;
-  const oslo = {
+  const oslo = { id: "oslo", name: "Oslo", url: "https://oslo.example" };
+  run.selection.push(oslo, { id: "bergen", name: "Bergen", url: "https://bergen.example" });
+  run.servers.push({
     ...self,
-    server: { id: "oslo", name: "Oslo", url: "https://oslo.example" },
+    server: oslo,
     upload: null,
     stages: { ...self.stages, download: "partial", upload: "not-run" },
-  } as const;
-  const bergen = { id: "bergen", name: "Bergen", url: "https://bergen.example" };
-  const failure = (serverId: string, reason: string) => ({
-    serverId,
-    stage: "download",
-    atMs: 0,
-    scope: "throughput",
-    reason,
-    message: "",
   });
-  const partial = {
-    ...current,
-    result: {
-      ...current.result,
-      stages,
-      outcome: "partial",
-      multiServer: {
-        ...run,
-        selection: [self.server, oslo.server, bergen],
-        participants: [self.server.id],
-        servers: [self, oslo],
-        failures: [failure("oslo", "connection-lost"), failure("bergen", "server-capacity")],
-      },
-    },
-  };
-  await seed(page, { records: [partial] });
+  run.failures.push(failure("oslo", "connection-lost"), failure("bergen", "server-capacity"));
+  partial.result.stages.download = partial.result.stages.upload = "partial";
+  partial.result.outcome = "partial";
+  await stored(page, { records: [partial] });
   await history(page, partial.id);
-  const compare = page.getByRole("button", { name: /^Server results, .*with issues/ });
+  const compare = page.button(/^Server results, .*with issues/);
   await expect(compare).toBeVisible();
-  await compare.evaluate((el: HTMLElement) => el.focus());
+  await compare.focus();
   await page.press("Enter");
   const grid = page.getByRole("dialog", { name: "Server results" });
-  await expect(grid.getByRole("button", { name: "Close server results" })).toBeFocused();
+  await expect(grid.button("Close server results")).toBeFocused();
   await expect(grid.locator("tbody tr")).toHaveCount(3);
   const osloRow = grid.locator("tbody tr", { hasText: "Oslo" });
   const bergenRow = grid.locator("tbody tr", { hasText: "Bergen" });
@@ -569,36 +506,24 @@ test("a partial three-server result shows every server's stages and causes, the 
 test("a single server's issue stays on its card and opens from the phone result header", async (page) => {
   await page.setViewportSize({ width: 390, height: 780 });
   await fixturePage(page);
-  const current = record(1);
-  const { result } = current;
-  const run = result.multiServer;
+  const partial = record(1);
+  const run = partial.result.multiServer;
   const self = run.servers[0]!;
-  const failure = {
-    serverId: self.server.id,
-    stage: "download",
-    atMs: 2000,
-    scope: "throughput",
-    reason: "connection-lost",
+  const message = "Download lost its connection.";
+  run.failures.push({
+    ...failure(self.server.id, "connection-lost"),
+    message,
     detail: "Peer disconnected.",
-    message: "Download lost its connection.",
-  };
-  const stages = { ...self.stages, download: "partial" };
-  const partial = {
-    ...current,
-    result: {
-      ...result,
-      stages,
-      outcome: "partial",
-      multiServer: { ...run, servers: [{ ...self, stages }], failures: [failure] },
-    },
-  };
-  await seed(page, { records: [partial] });
+  });
+  partial.result.stages.download = self.stages.download = "partial";
+  partial.result.outcome = "partial";
+  await stored(page, { records: [partial] });
   await history(page, partial.id);
-  const compare = page.getByRole("button", { name: /^Server results, .*with issues/ });
+  const compare = page.button(/^Server results, .*with issues/);
   await compare.click();
   const dialog = page.getByRole("dialog", { name: "Server results" });
-  await expect(dialog.locator(".causes li")).toHaveText(failure.message);
-  await dialog.getByRole("button", { name: "Close server results" }).click();
+  await expect(dialog.locator(".causes li")).toHaveText(message);
+  await dialog.button("Close server results").click();
   await expect(page.locator(".server-results:popover-open")).toHaveCount(0);
   await expect(page.locator('.detail-pane .card[data-tone="download"] .reason')).toHaveText(
     /connection lost/i,
@@ -609,7 +534,7 @@ test("a single server's issue stays on its card and opens from the phone result 
 test("a save ignores corrupt clear metadata, keeps raw rows, and trusts clears over the clock", async (page) => {
   await fixturePage(page);
   const malformed = { id: id(9), completedAt: base, unexpected: "raw row" };
-  await seed(page, {
+  await stored(page, {
     records: [record(1), malformed],
     clears: { corrupt: true },
   });
@@ -622,7 +547,7 @@ test("a save ignores corrupt clear metadata, keeps raw rows, and trusts clears o
   expect(saved.records).toContainEqual(malformed);
   expect(await saves()).toBe(1);
   // A result after another tab's clear saves even when the clock stepped back a day.
-  await seed(page, { records: [], clears: 2 });
+  await stored(page, { records: [], clears: 2 });
   await page.reload();
   await page.evaluate(() => {
     const now = Date.now;
@@ -641,24 +566,11 @@ test("a save ignores corrupt clear metadata, keeps raw rows, and trusts clears o
 test("History releases its connection to a newer build and refuses its archive", async (page) => {
   const refusal = page.getByRole("heading", { name: "History is unavailable" });
   await fixturePage(page);
-  await seed(page, { records: [record(1)] });
+  await stored(page, { records: [record(1)] });
   await history(page);
   await expect(page.locator(".result-row")).toHaveCount(1);
   // A newer build's upgrade gets the database at once, and History then refuses it.
-  const upgrade = await page.evaluate(
-    (db) =>
-      new Promise<string>((resolve) => {
-        const opening = indexedDB.open(db.name, db.version + 1);
-        opening.onblocked = () => resolve("blocked");
-        opening.onerror = () => resolve(`failed: ${opening.error?.name}`);
-        opening.onsuccess = () => {
-          opening.result.close();
-          resolve("upgraded");
-        };
-      }),
-    HISTORY_DB,
-  );
-  expect(upgrade).toBe("upgraded");
+  await stored(page, { records: [], version: HISTORY_DB.version + 1 });
   await page.evaluate(() => new BroadcastChannel("graphite-meter-history").postMessage(""));
   await expect(refusal).toBeVisible(OPEN_BOUND);
 });
@@ -667,7 +579,7 @@ test("blocked upgrades leave unsupported archives intact and recover supported o
   for (const version of [1, 2]) {
     await fixturePage(page);
     const row = legacy(1);
-    await seed(page, { records: [row], version });
+    await stored(page, { records: [row], version });
     await page.goto(home.url);
     await page.evaluate(
       (db) =>
@@ -694,7 +606,7 @@ test("blocked upgrades leave unsupported archives intact and recover supported o
     };
     await expect.poll(settled, OPEN_BOUND).toBeGreaterThan(0);
     const tried = await settled();
-    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await page.button("Retry").click();
     await expect.poll(settled, OPEN_BOUND).toBeGreaterThan(tried);
     if (version === 1) await expect(refusal).toBeVisible(OPEN_BOUND);
     else await expect(page.locator(".result-row")).toHaveCount(1);
@@ -724,14 +636,14 @@ test("starting over can enable History for the result on screen and the next tes
   const saves = await countSaves(page);
   await runButton(page, "Start test").click();
   await expect(phase(page, "complete")).toHaveCount(1, { timeout: 20000 });
-  const reset = page.getByRole("button", { name: /start over$/ });
+  const reset = page.button(/start over$/);
   const ask = page.getByRole("alertdialog");
   await reset.click();
-  await ask.getByRole("button", { name: "Cancel" }).click();
+  await ask.button("Cancel").click();
   await expect(phase(page, "complete")).toHaveCount(1);
   expect(await saves()).toBe(0);
   await reset.click();
-  await ask.getByRole("button", { name: "Enable history" }).click();
+  await ask.button("Enable history").click();
   await expect.poll(saves).toBe(1);
   await expect(phase(page, "complete")).toHaveCount(1);
   await reset.click();
@@ -742,7 +654,7 @@ test("starting over can enable History for the result on screen and the next tes
 
 test("a result History refused to save says so, and starting over, a new run or leaving asks first", async (page) => {
   await fixturePage(page);
-  await seed(page, { records: [], version: HISTORY_DB.version + 1 });
+  await stored(page, { records: [], version: HISTORY_DB.version + 1 });
   await page.goto(home.url);
   await ready(page);
   await runButton(page, "Start test").click();
@@ -751,14 +663,14 @@ test("a result History refused to save says so, and starting over, a new run or 
   const notice = page.locator(".phase-toast.visible");
   await expect(notice).toContainText("Not saved", { timeout: 8_000 });
   const ask = page.getByRole("alertdialog", { name: "Return to Start?" });
-  await page.getByRole("button", { name: /start over$/ }).click();
+  await page.button(/start over$/).click();
   await expect(ask).toBeVisible();
-  await expect(ask.getByRole("button", { name: "Enable history" })).toHaveCount(0);
-  await ask.getByRole("button", { name: "Cancel" }).click();
+  await expect(ask.button("Enable history")).toHaveCount(0);
+  await ask.button("Cancel").click();
   const replace = page.getByRole("alertdialog", { name: "Replace this result?" });
   await runButton(page, "Run again").click();
   await expect(replace).toBeVisible();
-  await replace.getByRole("button", { name: "Keep result" }).click();
+  await replace.button("Keep result").click();
   await expect(runButton(page, "Run again")).toBeVisible();
   const leaving = () =>
     page.evaluate(() => {
@@ -768,7 +680,7 @@ test("a result History refused to save says so, and starting over, a new run or 
     });
   expect(await leaving()).toBe(true);
   await runButton(page, "Run again").click();
-  await replace.getByRole("button", { name: "Run again" }).click();
+  await replace.button("Run again").click();
   await expect(phase(page, "complete")).toHaveCount(0);
 });
 
@@ -805,76 +717,44 @@ async function release(page: Page) {
   await page.evaluate(() => (window as any).release());
 }
 
-test("a result kept on show while another is read takes no action, and Delete names its result", async (page) => {
+test("a late read keeps the previous result inert, respects focus, and Delete names its result", async (page) => {
   await holdReads(page);
   await fixturePage(page);
-  await seed(page, { records: [record(1), record(2)] });
+  await stored(page, { records: [record(1), record(2), record(3)] });
   await history(page, id(1));
-  await expect(page.locator(".result-detail")).toHaveCount(1, OPEN_BOUND);
-  await page.evaluate((held) => (window as any).hold.add(held), id(2));
-  await page.locator(`a[data-history-id="${id(2)}"]`).click();
-  // The first result stays on show while the second is read, and its Delete belongs to it alone.
+  const detail = page.locator(".detail-pane:not([inert]) .result-detail");
+  await expect(detail).toHaveCount(1, OPEN_BOUND);
+  const hold = async (result: string) => {
+    await page.evaluate((held) => (window as any).hold.add(held), result);
+    await page.locator(`a[data-history-id="${result}"]`).click();
+  };
+  await hold(id(2));
   await expect(page.locator(".detail-pane[inert] .result-detail")).toHaveCount(1);
   await page
     .locator('.detail-pane button[aria-label="Delete this result"]')
     .evaluate((button: HTMLElement) => button.click());
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await release(page);
-  await expect(page.locator(".detail-pane:not([inert]) .result-detail")).toHaveCount(1);
-  await page.getByRole("button", { name: "Delete this result" }).click();
+  await expect(detail).toBeFocused();
+  await hold(id(3));
+  const settings = page.button("Settings");
+  await settings.focus();
+  await release(page);
+  await expect(detail).toHaveCount(1);
+  await expect(settings).toBeFocused();
+  const when = await detail.locator("h2 time").evaluate((time: HTMLElement) => time.textContent!);
+  await page.button("Delete this result").click();
   const prompt = page.getByRole("alertdialog", { name: "Delete this result?" });
-  const when = await page.evaluate(
-    (at) =>
-      new Intl.DateTimeFormat(undefined, {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      }).format(at),
-    base - 2 * 60_000,
-  );
   await expect(prompt).toContainText(when);
-  await prompt.getByRole("button", { name: "Delete result" }).click();
+  await prompt.button("Delete result").click();
   await expect
     .poll(async () => (await stored(page)).records.map((row: any) => row.id))
-    .toEqual([id(1)]);
-});
-
-test("a result read late takes focus only while focus stays where it was chosen", async (page) => {
-  await holdReads(page);
-  await fixturePage(page);
-  await seed(page, { records: [record(1), record(2), record(3)] });
-  await history(page, id(1));
-  await expect(page.locator(".result-detail")).toHaveCount(1, OPEN_BOUND);
-  for (const [result, away] of [
-    [id(2), false],
-    [id(3), true],
-  ] as const) {
-    await page.evaluate((held) => (window as any).hold.add(held), result);
-    await page.locator(`a[data-history-id="${result}"]`).click();
-    // Focus moves to a control outside History before the read lands.
-    if (away)
-      await page
-        .getByRole("button", { name: "Settings", exact: true })
-        .evaluate((key: HTMLElement) => key.focus());
-    await release(page);
-    await expect(page.locator(".detail-pane:not([inert]) .result-detail")).toHaveCount(1);
-    await expect
-      .poll(() =>
-        page.evaluate(
-          () =>
-            document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.className,
-        ),
-      )
-      .toBe(away ? "Settings" : "result-detail");
-  }
+    .toEqual([id(1), id(2)]);
 });
 
 test("Up and Down open the results beside the open one on its history entry, past the first page", async (page) => {
   await fixturePage(page);
-  await seed(page, { records: Array.from({ length: 52 }, (_, index) => record(index + 1)) });
+  await stored(page, { records: Array.from({ length: 60 }, (_, index) => record(index + 1)) });
   await page.setViewportSize({ width: 1280, height: 800 });
   await history(page, id(50));
   await expect(page.locator(".result-detail")).toHaveCount(1, OPEN_BOUND);
@@ -893,15 +773,7 @@ test("Up and Down open the results beside the open one on its history entry, pas
   // The row past the first page was built, and the open row stays in the list's view.
   const row = page.locator(`a[data-history-id="${id(49)}"]`);
   await expect(row).toHaveAttribute("aria-current", "true");
-  await expect
-    .poll(() =>
-      row.evaluate((link: HTMLElement) => {
-        const box = link.getBoundingClientRect();
-        const list = link.closest(".history-list")!.getBoundingClientRect();
-        return box.top >= list.top && box.bottom <= list.bottom;
-      }),
-    )
-    .toBe(true);
+  await expect.poll(() => row.evaluate(insideList)).toBe(true);
   await expect(page.locator(`a[data-history-id="${id(51)}"]`)).toHaveCount(1);
   expect(await page.evaluate(() => history.length)).toBe(entries);
   // Closing steps back to the list, as from the result first opened.
@@ -914,11 +786,6 @@ test("Up and Down open the results beside the open one on its history entry, pas
   await page.press("ArrowUp");
   await page.press("ArrowDown");
   await expect.poll(open).toBe(id(2));
-});
-
-test("closing a linked result far down the list returns to its row", async (page) => {
-  await fixturePage(page);
-  await seed(page, { records: Array.from({ length: 60 }, (_, index) => record(index + 1)) });
   for (const [width, close] of [
     [1280, "Close result"],
     [700, "Results"],
@@ -926,15 +793,9 @@ test("closing a linked result far down the list returns to its row", async (page
     await page.setViewportSize({ width, height: 800 });
     await history(page, id(60));
     await expect(page.locator(".result-detail")).toHaveCount(1, OPEN_BOUND);
-    await page.getByRole("button", { name: close, exact: true }).click();
+    await page.button(close).click();
     const row = page.locator(`a[data-history-id="${id(60)}"]`);
     await expect(row).toBeFocused();
-    expect(
-      await row.evaluate((link: HTMLElement) => {
-        const box = link.getBoundingClientRect();
-        const list = link.closest(".history-list")!.getBoundingClientRect();
-        return box.top >= list.top && box.bottom <= list.bottom;
-      }),
-    ).toBe(true);
+    expect(await row.evaluate(insideList)).toBe(true);
   }
 });

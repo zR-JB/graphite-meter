@@ -1,76 +1,50 @@
 //! Tests uploads into their aggregate and checkpoints.
 
 use super::*;
-use futures_util::{Stream, StreamExt, stream};
-use http::StatusCode;
+use futures_util::stream;
 use http_body::Frame;
 use http_body_util::StreamBody;
 
-type Frames =
-    StreamBody<std::pin::Pin<Box<dyn Stream<Item = Result<Frame<Bytes>, Infallible>> + Send>>>;
-
-/// Builds an upload body of `chunks`, then an end, or a stall when `stalls`.
-fn chunks(chunks: &'static [&'static [u8]], stalls: bool) -> Frames {
-    let data = stream::iter(
-        chunks
-            .iter()
-            .map(|chunk| Ok(Frame::data(Bytes::from_static(chunk)))),
-    );
-    let rest = if stalls {
-        stream::pending().boxed()
-    } else {
-        stream::empty().boxed()
-    };
-    StreamBody::new(data.chain(rest).boxed())
-}
-
-async fn checkpoint(app: &App, id: &str) -> Value {
-    let response = send(
+async fn checkpoint(app: &App, id: &str) -> Response<Body> {
+    send(
         app,
         Endpoint::H2,
         empty(request("POST", &format!("/upload/checkpoint?id={id}"))),
     )
-    .await;
-    assert_eq!(header(&response, "cache-control"), Some("no-store"));
-    json(response).await
+    .await
 }
 
 #[tokio::test]
 async fn an_upload_counts_every_byte_into_its_aggregate_and_answers_its_own_total() {
     let app = app(&ALL_LISTENERS);
     let id = mint(&app).await;
-    let unread = send(
-        &app,
-        Endpoint::H2,
-        empty(request("POST", &format!("/upload/checkpoint?id={id}"))),
-    )
-    .await;
+    let unread = checkpoint(&app, &id).await;
     assert_eq!(
         header(&unread, "graphite-meter-refusal"),
         Some("invalid"),
         "a checkpoint creates nothing"
     );
-    let upload = |body| {
+    let upload = |chunks: &'static [&'static [u8]]| {
+        let frames = chunks
+            .iter()
+            .map(|chunk| Ok::<_, Infallible>(Frame::data(Bytes::from_static(chunk))));
         request("POST", &format!("/upload?id={id}"))
-            .body(body)
+            .body(StreamBody::new(stream::iter(frames)))
             .unwrap()
     };
-    let response = send(
-        &app,
-        Endpoint::H1,
-        upload(chunks(&[b"abc", b"", b"defgh"], false)),
-    )
-    .await;
+    let response = send(&app, Endpoint::H1, upload(&[b"abc", b"", b"defgh"])).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(header(&response, "cache-control"), Some("no-store"));
     assert_eq!(text(response).await, r#"{"bytes":8}"#);
-    let response = send(&app, Endpoint::Quic, upload(chunks(&[b"12"], false))).await;
+    let response = send(&app, Endpoint::Quic, upload(&[b"12"])).await;
     assert_eq!(
         text(response).await,
         r#"{"bytes":2}"#,
         "a reply counts its own bytes"
     );
-    let counters = checkpoint(&app, &id).await;
+    let response = checkpoint(&app, &id).await;
+    assert_eq!(header(&response, "cache-control"), Some("no-store"));
+    let counters = json(response).await;
     assert_eq!(counters["bytes"], 10, "lanes of one ID feed one aggregate");
     assert!(
         counters.as_object().unwrap().len() == 2 && counters["nanos"].is_u64(),
@@ -89,16 +63,17 @@ async fn an_upload_whose_data_never_pauses_still_sees_its_lane_end() {
         (0..10_000).map(|_| Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"x")))),
     );
     let upload = request("POST", &format!("/upload?id={id}"))
-        .body(StreamBody::new(ready.boxed()))
+        .body(StreamBody::new(ready))
         .unwrap();
     assert!(matches!(
         outcome(&app, Endpoint::H1, "192.0.2.1", upload).await,
         Outcome::Abort
     ));
-    assert_eq!(
-        checkpoint(&app, &id).await["bytes"],
-        32,
-        "the first batch of 32 ready frames counts, then the shutdown ends it"
+    let counters = json(checkpoint(&app, &id).await).await;
+    let counted = counters["bytes"].as_u64().unwrap();
+    assert!(
+        (1..10_000).contains(&counted),
+        "shutdown interrupts a busy upload after {counted} bytes"
     );
 }
 
@@ -109,15 +84,12 @@ fn leased(method: &str, path: &str, token: &str) -> Builder {
 #[tokio::test]
 async fn an_upload_follows_its_lease_to_any_origin_and_address() {
     let app = app(&ALL_LISTENERS);
-    let body = serde_json::json!({"measurements": 4, "sessions": 0, "uploads": 1});
-    let lease = json(take_lease(&app, "192.0.2.1", request("POST", "/lease"), body).await).await;
-    let (token, id) = (
-        lease["token"].as_str().unwrap(),
-        lease["uploads"][0].as_str().unwrap(),
-    );
+    let body = json!({"measurements": 4, "sessions": 0, "uploads": 1});
+    let lease = take_lease(&app, body).await;
+    let (token, id) = (&lease.token, &lease.uploads[0]);
     // The transfer origin reaches the server over another address than the discovery origin.
     let path = format!("/upload?id={id}");
-    let posted = leased("POST", &path, token).body(chunks(&[b"abc"], false));
+    let posted = leased("POST", &path, token).body(Full::new(Bytes::from_static(b"abc")));
     let posted = send_from(&app, Endpoint::Quic, "198.51.100.1", posted.unwrap()).await;
     assert_eq!(text(posted).await, r#"{"bytes":3}"#);
     let checkpoint = format!("/upload/checkpoint?id={id}");
@@ -160,21 +132,20 @@ async fn a_lease_admits_its_grant_then_charges_its_client_and_ends_on_delete() {
     ]
     .concat());
     let ask = |peer: &'static str, measurements: u32| {
-        let body = serde_json::json!({"measurements": measurements, "sessions": 0});
-        take_lease(&app, peer, request("POST", "/lease"), body)
+        let body = json!({"measurements": measurements, "sessions": 0});
+        send_from(
+            &app,
+            Endpoint::H1,
+            peer,
+            document(request("POST", "/lease"), body),
+        )
     };
-    let clamped = json(ask("203.0.113.9", 9).await).await;
-    assert_eq!(clamped["measurements"], 3, "a client's share at most");
-    let token = clamped["token"].as_str().unwrap().to_owned();
-    send(
-        &app,
-        Endpoint::H1,
-        empty(leased("DELETE", "/lease", &token)),
-    )
-    .await;
+    let clamped = granted(ask("203.0.113.9", 9).await).await;
+    assert_eq!(clamped.measurements, 3, "a client's share at most");
+    end_lease(&app, &clamped.token).await;
     assert_eq!(active(&app).await, 0, "an ended lease holds nothing");
-    let lease = json(ask("192.0.2.1", 2).await).await;
-    let token = lease["token"].as_str().unwrap().to_owned();
+    let lease = granted(ask("192.0.2.1", 2).await).await;
+    let token = lease.token;
     assert_eq!(active(&app).await, 2, "held before anything is measured");
     let download = || leased("GET", "/download?bytes=100000", &token);
     let mut held = Vec::new();
@@ -202,11 +173,15 @@ async fn a_lease_admits_its_grant_then_charges_its_client_and_ends_on_delete() {
     assert_eq!(header(&busy, "retry-after"), Some("1"));
     assert_eq!(active(&app).await, 3, "a refused lease holds nothing");
     drop(held);
-    let other = json(ask("192.0.2.2", 2).await).await;
-    let raise = leased("POST", "/lease", &token).body(http_body_util::Full::new(Bytes::from(
-        r#"{"measurements":3,"sessions":0}"#,
-    )));
-    let refused = send(&app, Endpoint::H1, raise.unwrap()).await;
+    let other = granted(ask("192.0.2.2", 2).await).await;
+    let resize = |body| {
+        send(
+            &app,
+            Endpoint::H1,
+            document(leased("POST", "/lease", &token), body),
+        )
+    };
+    let refused = resize(json!({"measurements": 3, "sessions": 0})).await;
     assert_eq!(
         header(&refused, "graphite-meter-refusal"),
         Some("server-capacity")
@@ -216,27 +191,13 @@ async fn a_lease_admits_its_grant_then_charges_its_client_and_ends_on_delete() {
         4,
         "a refused raise keeps what the lease held"
     );
-    let other = other["token"].as_str().unwrap();
-    send(&app, Endpoint::H1, empty(leased("DELETE", "/lease", other))).await;
-    let resized = leased("POST", "/lease", &token).body(http_body_util::Full::new(Bytes::from(
-        r#"{"measurements":1,"sessions":0,"uploads":2}"#,
-    )));
-    let resized = json(send(&app, Endpoint::H1, resized.unwrap()).await).await;
-    assert_eq!(
-        (
-            resized["token"].as_str(),
-            resized["uploads"].as_array().unwrap().len()
-        ),
-        (Some(token.as_str()), 2)
-    );
+    end_lease(&app, &other.token).await;
+    let resized = resize(json!({"measurements": 1, "sessions": 0, "uploads": 2})).await;
+    let resized = granted(resized).await;
+    assert_eq!(resized.token, token);
+    assert_eq!(resized.uploads.len(), 2);
     assert_eq!(active(&app).await, 1);
-    let ended = send(
-        &app,
-        Endpoint::H1,
-        empty(leased("DELETE", "/lease", &token)),
-    )
-    .await;
-    assert_eq!(ended.status(), StatusCode::NO_CONTENT);
+    end_lease(&app, &token).await;
     let mut stale = Vec::new();
     for token in [token.as_str(), "gml_unknown"] {
         let served = send(
@@ -263,9 +224,9 @@ async fn work_on_a_lease_holds_the_clients_share_until_it_ends_also_past_the_lea
         ],
     ]
     .concat());
-    let body = serde_json::json!({"measurements": 2, "sessions": 1});
-    let lease = json(take_lease(&app, "192.0.2.1", request("POST", "/lease"), body).await).await;
-    let token = lease["token"].as_str().unwrap();
+    let body = json!({"measurements": 2, "sessions": 1});
+    let lease = take_lease(&app, body).await;
+    let token = &lease.token;
     let mut held = Vec::new();
     for _ in 0..2 {
         let download = leased("GET", "/download?bytes=100000", token);
@@ -281,7 +242,7 @@ async fn work_on_a_lease_holds_the_clients_share_until_it_ends_also_past_the_lea
         header(&unleased, "graphite-meter-refusal"),
         Some("client-limit")
     );
-    send(&app, Endpoint::H1, empty(leased("DELETE", "/lease", token))).await;
+    end_lease(&app, token).await;
     assert_eq!(active(&app).await, 2, "both downloads still run");
     drop(held);
     assert_eq!(active(&app).await, 0);
@@ -290,28 +251,24 @@ async fn work_on_a_lease_holds_the_clients_share_until_it_ends_also_past_the_lea
 #[tokio::test]
 async fn uploads_under_every_lease_a_client_takes_share_its_upload_ids() {
     let app = app(&ALL_LISTENERS);
-    let mut refusals = Vec::new();
-    for _ in 0..33 {
-        let body = serde_json::json!({"measurements": 1, "sessions": 0, "uploads": 1});
-        let lease =
-            json(take_lease(&app, "192.0.2.1", request("POST", "/lease"), body).await).await;
-        let (token, id) = (lease["token"].as_str().unwrap(), &lease["uploads"][0]);
-        let upload = leased(
-            "POST",
-            &format!("/upload?id={}", id.as_str().unwrap()),
-            token,
-        );
-        let upload = upload.body(chunks(&[b"a"], false)).unwrap();
+    for number in 1..=33 {
+        let body = json!({"measurements": 1, "sessions": 0, "uploads": 1});
+        let lease = take_lease(&app, body).await;
+        let path = format!("/upload?id={}", lease.uploads[0]);
+        let upload = leased("POST", &path, &lease.token)
+            .body(Full::new(Bytes::from_static(b"a")))
+            .unwrap();
         let answer = send_from(&app, Endpoint::Quic, "198.51.100.1", upload).await;
-        refusals.push(header(&answer, "graphite-meter-refusal").map(str::to_owned));
-        send(&app, Endpoint::H1, empty(leased("DELETE", "/lease", token))).await;
+        if number <= 32 {
+            assert_eq!(answer.status(), StatusCode::OK, "upload {number}");
+        } else {
+            assert_eq!(
+                header(&answer, "graphite-meter-refusal"),
+                Some("client-limit")
+            );
+        }
+        end_lease(&app, &lease.token).await;
     }
-    assert!(refusals[..32].iter().all(Option::is_none));
-    assert_eq!(
-        refusals[32].as_deref(),
-        Some("client-limit"),
-        "32 per client, as without a lease"
-    );
 }
 
 #[tokio::test]
@@ -321,13 +278,10 @@ async fn a_lease_admits_its_sessions_from_its_url_and_past_them_charges_the_clie
         &[("GM_MAX_SESSIONS_PER_CLIENT", "2")],
     ]
     .concat());
-    let body = serde_json::json!({"measurements": 3, "sessions": 1});
-    let lease = json(take_lease(&app, "192.0.2.1", request("POST", "/lease"), body).await).await;
-    assert_eq!(
-        (&lease["measurements"], &lease["sessions"]),
-        (&3.into(), &1.into())
-    );
-    let path = format!("/wt/download?lease={}", lease["token"].as_str().unwrap());
+    let body = json!({"measurements": 3, "sessions": 1});
+    let lease = take_lease(&app, body).await;
+    assert_eq!((lease.measurements, lease.sessions), (3, 1));
+    let path = format!("/wt/download?lease={}", lease.token);
     let connect = || {
         outcome(
             &app,

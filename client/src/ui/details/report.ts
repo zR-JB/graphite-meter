@@ -1,11 +1,11 @@
 // The diagnostic report of the state the page holds, without what identifies a person or a deployment.
 
 /** These keys are never reported at any depth. They hold secrets and the address the server saw for this browser. */
-const WITHHELD = new Set(["credentials", "token", "authorization", "cookie", "clientIp"]);
-const URLISH = /\b(?:https?|wss?):\/\/[^\s"'<>]+/g;
+const WITHHELD = /^(credentials|token|authorization|cookie|clientIp|csrf)$/i;
+const URLISH = /\b(?:https?|wss?):\/\/[^\s"'<>]+/gi;
 
 /** Describes a host without naming it. */
-export function hostKind(host: string): string {
+function hostKind(host: string): string {
   const bare = host.replace(/^\[|\]$/g, "").toLowerCase();
   if (bare === "localhost" || bare.endsWith(".localhost")) return "loopback";
   if (bare.endsWith(".local")) return "local name";
@@ -71,12 +71,11 @@ export function diagnosticReport({ page, servers, clientIps, state }: ReportSour
       .replace(URLISH, (url) => {
         const parsed = URL.parse(url);
         if (!parsed) return "url";
-        parsed.hostname = alias(parsed.hostname);
-        parsed.search = "";
-        parsed.hash = "";
-        return url.endsWith("/") ? parsed.href : parsed.href.replace(/\/$/, "");
+        const { protocol, hostname, port, pathname } = parsed;
+        const path = url.endsWith("/") ? pathname : pathname.replace(/\/$/, "");
+        return `${protocol}//${alias(hostname)}${port ? `:${port}` : ""}${path}`;
       })
-      .replace(/\bgml_[A-Za-z0-9_-]+\b/g, "gml_[redacted]");
+      .replace(/\bgml_[A-Za-z0-9_-]+/g, "gml_[redacted]");
     return pattern ? out.replace(pattern, (word) => words.get(word)!) : out;
   };
   const walk = (value: unknown): unknown => {
@@ -86,7 +85,7 @@ export function diagnosticReport({ page, servers, clientIps, state }: ReportSour
     if (value && typeof value === "object")
       return Object.fromEntries(
         Object.entries(value)
-          .filter(([key]) => !WITHHELD.has(key))
+          .filter(([key]) => !WITHHELD.test(key))
           .map(([key, item]) => [scrub(key), walk(item)]),
       );
     return value;

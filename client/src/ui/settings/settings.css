@@ -303,6 +303,8 @@
       padding-block: var(--space-4) var(--space-3);
     }
     & .strip-segment {
+      --ms: calc(var(--stage-ms) + var(--warmup-ms));
+      --lead: calc(100% * var(--warmup-ms) / var(--ms));
       display: grid;
       flex: var(--ms) 1 0;
       gap: 2px;

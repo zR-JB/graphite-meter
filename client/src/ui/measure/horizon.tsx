@@ -9,6 +9,16 @@ import type { DialLayout, ResultArc } from "./dial-model";
 import { COLUMN_MS, Contour, travelFrames } from "./horizon-model";
 import type { Live } from "./live";
 
+function stroke(data: ReturnType<Contour["rate"]>) {
+  if (!data) return null;
+  const path = new Path2D();
+  for (const segment of data.path) {
+    if (segment.length === 2) path.moveTo(...segment);
+    else path.bezierCurveTo(...segment);
+  }
+  return { ...data, path };
+}
+
 export function Horizon(props: {
   app: App;
   live: Live;
@@ -34,12 +44,15 @@ export function Horizon(props: {
     if (current === "latency") {
       if (live.lens() && live.lens() !== live.focus()) return null;
       latest();
-      const data = trace.latency(app.run.running() ? untrack(live.buckets) : live.buckets());
+      const data = stroke(
+        trace.latency(app.run.running() ? untrack(live.buckets) : live.buckets()),
+      );
       return { left: data, right: data, tone: current };
     }
     const at = end();
     if (at === null) return null;
-    const rate = (dir: "download" | "upload") => trace.rate(app.run.throughput, current, dir, at);
+    const rate = (dir: "download" | "upload") =>
+      stroke(trace.rate(app.run.throughput, current, dir, at));
     const tone = result()?.direction ?? current;
     if (tone === "bidirectional") return { left: rate("download"), right: rate("upload"), tone };
     const data = rate(tone);
@@ -51,8 +64,6 @@ export function Horizon(props: {
     return Math.max(0, width / 2 - radius * 0.28);
   });
   effect(() => layer.style.setProperty("--wing", `${wing()}px`));
-  const leftPath = computed(() => view()?.left?.path);
-  const leftStroke = computed(() => (leftPath() ? new Path2D(leftPath()!) : null));
   const repaint: (() => void)[] = [];
   for (const side of ["left", "right"] as const) {
     const data = computed(() => view()?.[side]);
@@ -80,12 +91,8 @@ export function Horizon(props: {
       </span>,
     );
     let ink: Stage | undefined;
-    const shape = computed(() => {
-      const path = data()?.path;
-      return path === leftPath() ? leftStroke() : path ? new Path2D(path) : null;
-    });
     const draw = () => {
-      const source = shape();
+      const source = data()?.path;
       const color = tone();
       if (canvas.hidden !== !source) canvas.hidden = !source;
       if (!source || !color) return;

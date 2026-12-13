@@ -1,4 +1,5 @@
 // A run's chart series in a fixed budget: the newest stretch as measured, older stretches folded into nested slots.
+import { signal } from "../lib/signal";
 import type { Direction } from "../engine/types";
 import { REVISION_MS, type LatencyBucket } from "../engine/measure/buckets";
 import { add, type Moments } from "../engine/measure/stability";
@@ -8,11 +9,9 @@ export const SERIES_LIMIT = 1_200;
 /** Between runs the idle monitor adds one bucket per probe. It keeps this many. */
 export const IDLE_LIMIT = 60;
 
-export interface ThroughputSample {
+export interface PlotRate {
   t: number;
   bytesPerSec: number;
-  /** Unique measured bytes of the run so far. */
-  bytesCumulative: number;
   dir: Direction;
   stage: TransferStage;
   continuityId: number;
@@ -22,7 +21,6 @@ export interface ThroughputSample {
   t1: number;
 }
 
-export type PlotRate = Omit<ThroughputSample, "bytesCumulative">;
 export type PlotBucket = Omit<LatencyBucket, "p95RttMs" | "pingCount" | "timeoutCount">;
 
 interface Kind<T> {
@@ -44,6 +42,7 @@ class Folded<T> {
   constructor(
     readonly kind: Kind<T>,
     readonly limit: number,
+    readonly folded?: (item: T) => void,
   ) {}
 
   clear(): void {
@@ -93,7 +92,9 @@ class Folded<T> {
     const open = new Map<string, { index: number; slot: number; bin: T[] }>();
     const close = ({ index, slot, bin }: { index: number; slot: number; bin: T[] }) => {
       const start = origin + slot * width;
-      if (bin.length > 1) items[index] = kind.merge(bin, { start, end: start + width });
+      if (bin.length < 2) return;
+      items[index] = kind.merge(bin, { start, end: start + width });
+      this.folded?.(items[index]!);
     };
     let write = 0;
     for (const item of items) {
@@ -134,10 +135,15 @@ const latencyKind: Kind<LatencyBucket> = {
 };
 
 export class BucketSeries {
+  readonly version = signal(0);
+  readonly versions: Partial<Record<LatencyBucket["phase"], number>> = {};
+  #changed = ({ phase }: LatencyBucket) => {
+    this.versions[phase] = (this.versions[phase] ?? 0) + 1;
+  };
   readonly #folded: Folded<LatencyBucket>;
 
   constructor(limit = SERIES_LIMIT) {
-    this.#folded = new Folded(latencyKind, limit);
+    this.#folded = new Folded(latencyKind, limit, this.#changed);
   }
 
   get buckets(): readonly LatencyBucket[] {
@@ -146,6 +152,7 @@ export class BucketSeries {
 
   clear(): void {
     this.#folded.clear();
+    this.version.set(this.version.peek() + 1);
   }
 
   /** Inserts a bucket in start order, or replaces its earlier version on the same line. */
@@ -160,6 +167,8 @@ export class BucketSeries {
     if (i >= 0 && history[i]!.startT === bucket.startT) history[i] = bucket;
     else history.splice(at, 0, bucket);
     this.#folded.fit();
+    this.#changed(bucket);
+    this.version.set(this.version.peek() + 1);
   }
 }
 
@@ -218,7 +227,7 @@ function mergeLatency(bin: LatencyBucket[]): LatencyBucket {
   };
 }
 
-const throughputKind: Kind<ThroughputSample> = {
+const throughputKind: Kind<PlotRate> = {
   revisableMs: 0,
   group: (sample) => sample.stage,
   lane: (sample) => sample.dir,
@@ -249,7 +258,7 @@ const throughputKind: Kind<ThroughputSample> = {
 export class StageTrace {
   readonly first: number;
   last: number;
-  count = 0;
+  version = 0;
   readonly latest: Record<Direction, number> = { down: 0, up: 0 };
   #second = 0;
   #lanes: Record<Direction, { sum: number; n: number }> = {
@@ -263,7 +272,8 @@ export class StageTrace {
     this.first = this.last = t;
   }
 
-  add(sample: ThroughputSample, replaced: ThroughputSample | null): void {
+  add(sample: PlotRate, replaced: PlotRate | null): void {
+    this.version++;
     const second = Math.floor((sample.t - this.first) / 1000);
     if (second > this.#second) {
       const rate = this.#current();
@@ -278,7 +288,7 @@ export class StageTrace {
     if (replaced) {
       lane.sum -= replaced.bytesPerSec;
       lane.n--;
-    } else this.count++;
+    }
     lane.sum += sample.bytesPerSec;
     lane.n++;
     this.last = sample.t;
@@ -306,10 +316,12 @@ export class StageTrace {
 }
 
 export class ThroughputSeries {
-  readonly #folded = new Folded(throughputKind, SERIES_LIMIT);
+  readonly #folded = new Folded(throughputKind, SERIES_LIMIT, ({ stage }) => {
+    this.traces[stage]!.version++;
+  });
   readonly traces: Partial<Record<TransferStage, StageTrace>> = {};
 
-  get samples(): readonly ThroughputSample[] {
+  get samples(): readonly PlotRate[] {
     return this.#folded.items;
   }
 
@@ -319,9 +331,9 @@ export class ThroughputSeries {
   }
 
   /** Appends a sample, replacing one of the same line at the same time. */
-  append(sample: ThroughputSample): void {
+  append(sample: PlotRate): void {
     const history = this.#folded.items;
-    let replaced: ThroughputSample | null = null;
+    let replaced: PlotRate | null = null;
     // Only the equal-time tail can hold the same line's sample.
     for (let i = history.length - 1; i >= 0 && history[i]!.t === sample.t; i--) {
       const other = history[i]!;
@@ -349,7 +361,7 @@ function compact<T>(kind: Kind<T>, points: readonly T[], limit: number): readonl
   return folded.items.length <= limit ? folded.items : [];
 }
 
-export const compactRates = (points: readonly ThroughputSample[], limit: number) =>
+export const compactRates = (points: readonly PlotRate[], limit: number) =>
   compact(throughputKind, points, limit);
 export const compactReplies = (points: readonly LatencyBucket[], limit: number) =>
   compact(latencyKind, points, limit);

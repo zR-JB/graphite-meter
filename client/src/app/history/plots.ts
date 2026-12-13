@@ -1,14 +1,7 @@
-import { directions } from "../../engine/measure/aggregate";
 import type { LatencyBucket } from "../../engine/measure/buckets";
-import { STAGES, type Stage } from "../../engine/run/schedule";
+import { directions, STAGES, type Stage } from "../../engine/run/schedule";
 import type { Direction } from "../../engine/types";
-import {
-  compactRates,
-  compactReplies,
-  type PlotBucket,
-  type PlotRate,
-  type ThroughputSample,
-} from "../series";
+import { compactRates, compactReplies, type PlotBucket, type PlotRate } from "../series";
 
 const POINTS = 64;
 const WIDTH = 6;
@@ -21,7 +14,7 @@ export type Plots = Partial<
 
 export function savePlots(
   origins: Partial<Record<Stage, number>>,
-  samples: readonly ThroughputSample[],
+  samples: readonly PlotRate[],
   buckets: readonly LatencyBucket[],
 ): SavedPlots {
   const plots: SavedPlots = {};

@@ -1,137 +1,58 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { IDBFactory } from "fake-indexeddb";
-import { idleBucket, type ThroughputSample } from "../series";
+import { idleBucket, type PlotRate } from "../series";
 import { readPlots, savePlots } from "./plots";
-import { HISTORY_LIMIT, type HistoryRecord } from "./records";
-import { HistoryRefusal, HistoryRepository } from "./repository";
+import { HISTORY_LIMIT, historyEntry } from "./records";
+import { record } from "./fixtures.testutil";
+import { HistoryRepository } from "./repository";
 
-const notRun = { latency: null, download: null, upload: null, bidirectional: null };
-const record = (id: string) =>
-  ({
-    schemaVersion: 6,
-    id,
-    completedAt: 0,
-    build: "v1",
-    result: {
-      ...notRun,
-      latencyByStage: notRun,
-      addedLatency: null,
-      multiServer: {
-        selection: [],
-        participants: [],
-        latencyFocus: "a",
-        servers: [],
-        intervals: [],
-        omittedIntervals: 0,
-        failures: [],
-      },
-      outcome: "complete",
-      stages: {
-        latency: "not-run",
-        download: "not-run",
-        upload: "not-run",
-        bidirectional: "not-run",
-      },
-      startedAt: 0,
-      durationMs: 0,
-    },
-  }) satisfies HistoryRecord;
-
-/** Real IndexedDB semantics in memory, holding `rows` at `version` as an earlier build left them. */
-async function storage(version?: number, rows: unknown[] = []) {
+async function storage(rows: unknown[] = []) {
   jest.useRealTimers();
   const factory = new IDBFactory();
   Object.assign(globalThis, { indexedDB: factory });
-  if (version !== undefined)
+  const history = new HistoryRepository();
+  await history.clears();
+  if (rows.length)
     await new Promise<void>((resolve, reject) => {
-      const opening = factory.open("graphite-meter", version);
-      opening.onupgradeneeded = () => {
-        const db = opening.result;
-        db.createObjectStore("results", { keyPath: "id" }).createIndex(
-          "completedAt",
-          "completedAt",
-        );
-        db.createObjectStore("meta", { keyPath: "key" });
-        for (const row of rows) opening.transaction!.objectStore("results").put(row);
-      };
-      opening.onsuccess = () => {
-        opening.result.close();
-        resolve();
-      };
-      opening.onerror = () => reject(opening.error);
-    });
-  return () =>
-    new Promise<{ version: number; rows: unknown[] }>((resolve, reject) => {
       const opening = factory.open("graphite-meter");
       opening.onsuccess = () => {
         const db = opening.result;
-        const all = db.transaction("results").objectStore("results").getAll();
-        all.onsuccess = () => {
-          db.close();
-          resolve({ version: db.version, rows: all.result });
-        };
+        const tx = db.transaction("results", "readwrite");
+        for (const row of rows) tx.objectStore("results").put(row);
+        db.close();
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error);
       };
       opening.onerror = () => reject(opening.error);
     });
+  return history;
 }
 
 test("a write lands under the clear count it was queued with; past the limit the oldest readable rows go", async () => {
   const unreadable = { id: "junk", completedAt: -1 };
-  const rows = [
-    unreadable,
-    ...Array.from({ length: HISTORY_LIMIT }, (_, i) => ({ ...record(`r${i}`), completedAt: i })),
-  ];
-  const stored = await storage(3, rows);
-  const history = new HistoryRepository();
+  const rows = [unreadable, ...Array.from({ length: HISTORY_LIMIT }, (_, i) => record(`r${i}`, i))];
+  const history = await storage(rows);
   const changes: unknown[] = [];
-  history.onChange((change) => changes.push(change));
+  const stop = history.onChange((change) => changes.push(change));
   expect(await history.clears()).toBe(0);
-  expect(await history.put({ ...record("new"), completedAt: HISTORY_LIMIT }, 0)).toBe(true);
+  expect(await history.put(record("new", HISTORY_LIMIT), 0)).toBe(true);
   // A clear in any tab drops a write queued before it.
   await history.clear();
   expect(await history.put(record("late"), 0)).toBe(false);
-  expect(await history.put({ ...record("after"), completedAt: 5 }, 1)).toBe(true);
+  expect(await history.put(record("before-reset"), Number.MAX_SAFE_INTEGER)).toBe(false);
+  expect(await history.put(record("after", 5), 1)).toBe(true);
   expect(changes).toEqual([
     { type: "deleted", ids: ["r0"] },
-    { type: "saved", record: { ...record("new"), completedAt: HISTORY_LIMIT } },
-    { type: "cleared" },
-    { type: "saved", record: { ...record("after"), completedAt: 5 } },
+    { type: "saved", entry: historyEntry(record("new", HISTORY_LIMIT)) },
+    { type: "cleared", clears: 1 },
+    { type: "saved", entry: historyEntry(record("after", 5)) },
   ]);
-  expect((await stored()).rows.map((row) => (row as HistoryRecord).id)).toEqual(["after"]);
+  expect(await history.list(new AbortController().signal, (row) => row.id)).toEqual({
+    records: ["after"],
+    malformedCount: 0,
+  });
+  stop();
   history.close();
-});
-
-test("version 2 and 3 rows are upgraded once, in place; unreadable ones stay as stored and other versions are refused", async () => {
-  const { result } = record("older");
-  const older = {
-    ...record("older"),
-    schemaVersion: 5,
-    engine: "e",
-    result: { ...result, latency: { reportedMs: 9, jitterMs: null } },
-  };
-  const unreadable = { id: "junk", schemaVersion: 7 };
-  for (const version of [2, 3]) {
-    const stored = await storage(version, [older, unreadable]);
-    const history = new HistoryRepository();
-    const listed = await history.list(new AbortController().signal, (each) => each);
-    expect(listed).toEqual({
-      records: [
-        {
-          ...record("older"),
-          result: { ...result, latency: { reportedMs: 9, jitterMs: null, stabilityPct: null } },
-        },
-      ],
-      malformedCount: 1,
-    });
-    history.close();
-    expect(await stored()).toEqual({ version: 4, rows: [unreadable, listed.records[0]] });
-  }
-
-  const refused = await storage(1, [unreadable]);
-  const other = new HistoryRepository();
-  await expect(other.clears()).rejects.toBeInstanceOf(HistoryRefusal);
-  other.close();
-  expect(await refused()).toEqual({ version: 1, rows: [unreadable] });
 });
 
 /** `indexedDB.open` as the browser answers it, one request at a time, driven by the test. */
@@ -220,8 +141,7 @@ test("an open let go by close() is refused at once when the next one takes its r
 });
 
 test("a failed or cancelled archive read stops and leaves subsequent scans intact", async () => {
-  await storage(4, [record("a"), record("b")]);
-  const history = new HistoryRepository();
+  const history = await storage([record("a"), record("b")]);
   const controller = new AbortController();
   const visited: string[] = [];
   await expect(
@@ -242,10 +162,9 @@ test("a failed or cancelled archive read stops and leaves subsequent scans intac
 });
 
 test("a saved chart bounds each lane and keeps its elapsed times, rate breaks and latency extremes", async () => {
-  await storage();
-  const history = new HistoryRepository();
+  const history = await storage();
   const start = 7_000_000;
-  const samples: ThroughputSample[] = [];
+  const samples: PlotRate[] = [];
   const buckets = [];
   for (let i = 0; i < 500; i++) {
     const t = start + i * 200;
@@ -265,7 +184,6 @@ test("a saved chart bounds each lane and keeps its elapsed times, rate breaks an
         ticks: 1,
         continuityId: i < 287 ? 0 : 1,
         bytesPerSec: rate,
-        bytesCumulative: i * 2,
       });
     }
   }
@@ -296,8 +214,7 @@ test("missing and damaged optional charts leave the saved result readable", asyn
     upload: { span: 1_000, up: new Float32Array([0, 0, 0, NaN, 1, 1]).buffer },
     bidirectional: { span: 100, down: new ArrayBuffer(24 * 65) },
   };
-  await storage(4, [valid, { ...valid, id: "damaged", plots }]);
-  const history = new HistoryRepository();
+  const history = await storage([valid, { ...valid, id: "damaged", plots }]);
   const listed = await history.list(new AbortController().signal, (row) => readPlots(row.plots));
   expect(listed).toEqual({ records: [{}, {}], malformedCount: 0 });
   history.close();

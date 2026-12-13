@@ -1,13 +1,12 @@
 //! Lane groups: which connection or session a stage's lanes share, and the one loop every lane runs.
 use super::{
     Attempt, CONTROL_TIMEOUT, Client, Incoming, Request, Retry,
-    conn::Session,
-    conn::{Conn, Failed, Payload, ReadBuffer, TRANSFER_BYTES},
+    conn::{Conn, Failed, Payload, ReadBuffer, Session, TRANSFER_BYTES},
     fault::Fault,
     lock,
 };
 use crate::model::{Dir, Direction, Failure, LaneHealth, Stage};
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use graphite_meter_proto::{
     discovery::{Protocol, ThroughputTransport},
     lane::MAX_LANE_STREAMS,
@@ -16,14 +15,19 @@ use graphite_meter_proto::{
     route::Route,
 };
 use http::Method;
+#[cfg(target_os = "linux")]
+use http::header;
 use std::{
     future::Future,
-    ops::Range,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
 };
 use tokio::{runtime::Handle, sync::watch, task::JoinSet, time::timeout};
 use tokio_util::sync::CancellationToken;
@@ -43,46 +47,23 @@ pub struct ThroughputPath {
     pub protocol: Protocol,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Carrier {
-    /// A connection the group dials: HTTP/1.1 for one lane, HTTP/2 or HTTP/3 for many.
-    Dialed,
-    /// The path's HTTP/3 connection, which control requests use too.
-    Path,
-    Session,
+#[derive(Clone)]
+pub struct Topology {
+    pub(crate) path: ThroughputPath,
+    lanes: Dir<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GroupPlan {
-    pub path: ThroughputPath,
-    pub direction: Direction,
-    pub carrier: Carrier,
-    pub lanes: Range<usize>,
-}
-
-/// Groups: HTTP/1.1 per lane, HTTP/2 per direction, HTTP/3 downloads the path's and uploads a fresh one (free of the download's congestion state), WebTransport up to its lane cap each.
-pub fn topology(path: &ThroughputPath, stage: Stage, lanes: Dir<usize>) -> Vec<GroupPlan> {
-    let mut plans = Vec::new();
-    for &direction in stage.directions() {
-        let (carrier, size) = match (path.transport, path.protocol) {
-            (ThroughputTransport::FetchStream, Protocol::Http3) if direction == Direction::Down => {
-                (Carrier::Path, usize::MAX)
+pub fn topology(path: &ThroughputPath, stage: Stage, lanes: Dir<usize>) -> Topology {
+    Topology {
+        path: path.clone(),
+        lanes: Dir::from_fn(|direction| {
+            if stage.moves(direction) {
+                lanes[direction]
+            } else {
+                0
             }
-            (ThroughputTransport::FetchStream, Protocol::Http2 | Protocol::Http3) => {
-                (Carrier::Dialed, usize::MAX)
-            }
-            (ThroughputTransport::FetchStream, _) => (Carrier::Dialed, 1),
-            _ => (Carrier::Session, MAX_LANE_STREAMS),
-        };
-        let count = lanes[direction];
-        plans.extend((0..count).step_by(size).map(|first| GroupPlan {
-            path: path.clone(),
-            direction,
-            carrier,
-            lanes: first..count.min(first.saturating_add(size)),
-        }));
+        }),
     }
-    plans
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,17 +90,15 @@ struct Tally {
 
 impl Tally {
     fn retrying(&self, lane: usize, failure: Option<Failure>) {
-        if let Some(slot) = lock(&self.retrying).get_mut(lane) {
-            *slot = failure;
-        }
+        lock(&self.retrying)[lane] = failure;
     }
 }
 
 impl Lanes {
-    /// Starts `work` on its direction's plans, lane `n` after `n` staggers, a group per runtime, until `token` cancels.
+    /// Starts `work` on its direction's lanes, lane `n` after `n` staggers, a group per runtime, until `token` cancels.
     pub fn start(
         client: &Client,
-        plans: Vec<GroupPlan>,
+        Topology { path, lanes }: Topology,
         work: Work,
         stagger: Duration,
         token: CancellationToken,
@@ -128,11 +107,12 @@ impl Lanes {
             Work::Download => Direction::Down,
             Work::Upload(_) => Direction::Up,
         };
-        let plans: Vec<_> = plans
-            .into_iter()
-            .filter(|plan| plan.direction == direction)
-            .collect();
-        let count = plans.iter().map(|plan| plan.lanes.len()).sum();
+        let count = lanes[direction];
+        let size = match (path.transport, path.protocol) {
+            (ThroughputTransport::FetchStream, Protocol::Http2 | Protocol::Http3) => count.max(1),
+            (ThroughputTransport::FetchStream, _) => 1,
+            _ => MAX_LANE_STREAMS,
+        };
         let tally = Arc::new(Tally {
             retrying: Mutex::new(vec![None; count]),
             ..Tally::default()
@@ -143,30 +123,40 @@ impl Lanes {
             Bytes::new()
         };
         let mut tasks = JoinSet::new();
-        for plan in plans {
-            let path = (plan.carrier == Carrier::Path).then_some(&plan.path);
-            let shared = path.and_then(|path| client.connections.home(&path.origin, path.protocol));
-            let home = shared.unwrap_or_else(|| client.shared.runtimes.next());
-            let (client, work, block) = (client.clone(), work.clone(), block.clone());
-            let group = Group {
-                client,
-                plan,
-                work,
-                block,
-                conn: Slot(Default::default()),
-                session: Slot(Default::default()),
-                direct_down_disabled: AtomicBool::new(false),
+        for first in (0..count).step_by(size) {
+            let end = first + size.min(count - first);
+            // HTTP/3 downloads share control's path. Uploads need their own congestion state.
+            let carrier = match (path.transport, path.protocol, direction) {
+                (ThroughputTransport::FetchStream, Protocol::Http3, Direction::Down) => {
+                    Carrier::Path
+                }
+                (ThroughputTransport::FetchStream, _, _) => {
+                    Carrier::Dialed(Slot(Default::default()))
+                }
+                _ => Carrier::Session {
+                    streams: end - first,
+                    slot: Slot(Default::default()),
+                },
             };
-            let group = Arc::new(group);
-            for lane in group.plan.lanes.clone() {
-                let (group, tally, token) = (group.clone(), tally.clone(), token.clone());
+            let home = match carrier {
+                Carrier::Path => client.home(&path.origin, path.protocol),
+                _ => None,
+            }
+            .unwrap_or_else(|| client.shared.runtimes.next());
+            let group = Arc::new(Group {
+                client: client.clone(),
+                tally: tally.clone(),
+                path: path.clone(),
+                work: work.clone(),
+                block: block.clone(),
+                carrier,
+            });
+            for lane in first..end {
                 let delay = stagger.saturating_mul(u32::try_from(lane).unwrap_or(u32::MAX));
                 tasks.spawn_on(
-                    async move {
-                        token
-                            .run_until_cancelled(group.run(lane, tally, delay))
-                            .await
-                    },
+                    token
+                        .clone()
+                        .run_until_cancelled_owned(group.clone().run(lane, delay)),
                     &home,
                 );
             }
@@ -255,50 +245,75 @@ impl<T> Slot<T> {
     }
 }
 
-struct Group {
-    client: Client,
-    plan: GroupPlan,
-    work: Work,
-    block: Bytes,
-    conn: Slot<Conn>,
-    session: Slot<Arc<Session>>,
-    direct_down_disabled: AtomicBool,
+enum Carrier {
+    Path,
+    Dialed(Slot<Conn>),
+    Session {
+        streams: usize,
+        slot: Slot<Arc<Session>>,
+    },
 }
 
-struct Lane {
+struct Group {
+    client: Client,
+    tally: Arc<Tally>,
+    path: ThroughputPath,
+    work: Work,
+    block: Bytes,
+    carrier: Carrier,
+}
+
+struct Lane<'a> {
+    tally: &'a Tally,
     number: usize,
     announced: bool,
     moved: bool,
     sent: Arc<AtomicU64>,
+    #[cfg(target_os = "linux")]
+    fallback: bool,
 }
 
-impl Lane {
-    fn announce(&mut self, tally: &Tally) {
+impl<'a> Lane<'a> {
+    fn new(tally: &'a Tally, number: usize) -> Self {
+        Self {
+            tally,
+            number,
+            announced: false,
+            moved: false,
+            sent: Arc::default(),
+            #[cfg(target_os = "linux")]
+            fallback: false,
+        }
+    }
+
+    fn announce(&mut self) {
         if !std::mem::replace(&mut self.announced, true) {
-            tally.ready.fetch_add(1, Ordering::Relaxed);
+            self.tally.ready.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn received(&mut self, bytes: u64) {
+        if bytes > 0 {
+            self.moved = true;
+            self.tally.bytes.fetch_add(bytes, Ordering::Relaxed);
         }
     }
 }
 
 impl Group {
-    async fn run(self: Arc<Self>, number: usize, tally: Arc<Tally>, delay: Duration) -> Fault {
+    async fn run(self: Arc<Self>, number: usize, delay: Duration) -> Fault {
         tokio::time::sleep(delay).await;
-        let mut lane = Lane {
-            number,
-            announced: false,
-            moved: false,
-            sent: Arc::default(),
-        };
+        let mut lane = Lane::new(&self.tally, number);
         let mut retry = Retry::default();
         loop {
             let (started, sent) = (Instant::now(), lane.sent.load(Ordering::Relaxed));
             lane.moved = false;
-            let result = self.attempt(&mut lane, &tally).await;
+            let result = self.attempt(&mut lane).await;
             let moved = lane.moved || lane.sent.load(Ordering::Relaxed) - sent > MOVED_BYTES;
             let fault = match result {
                 Ok(()) if moved => {
                     retry = Retry::default();
-                    tally.retrying(number, None);
+                    self.tally.retrying(number, None);
                     continue;
                 }
                 Ok(()) => Fault::TimedOut("transfer"),
@@ -309,7 +324,8 @@ impl Group {
                     fault,
                     Fault::Status { .. } | Fault::SignIn(_) | Fault::Refused(_)
                 );
-            tally.retrying(number, (!moved).then(|| fault.failure()));
+            self.tally
+                .retrying(number, (!moved).then(|| fault.failure()));
             match retry.after(fault, Attempt { started, moved }, Instant::now()) {
                 Ok(pause) => tokio::time::sleep(pause).await,
                 Err(fault) => return fault,
@@ -317,94 +333,85 @@ impl Group {
         }
     }
 
-    async fn attempt(&self, lane: &mut Lane, tally: &Tally) -> Result<(), Fault> {
-        let (
-            ThroughputPath {
-                origin, protocol, ..
-            },
-            client,
-        ) = (&self.plan.path, &self.client);
-        if let Carrier::Session = self.plan.carrier {
-            let (dial, usable) = (self.dial_session(tally), |session: &Arc<Session>| {
-                session.usable()
-            });
-            let session = self
-                .session
-                .get(dial, usable, |session| Some(session.clone()))
+    async fn attempt(&self, lane: &mut Lane<'_>) -> Result<(), Fault> {
+        if let Carrier::Session { streams, slot } = &self.carrier {
+            let session = slot
+                .get(
+                    self.dial_session(*streams),
+                    |session| session.usable(),
+                    |session| Some(session.clone()),
+                )
                 .await?;
-            return match &self.work {
-                Work::Download => receive(&session, lane, tally).await,
-                Work::Upload(_) => send(&session, &self.block, lane, tally).await,
+            return match self.work {
+                Work::Download => receive(&session, lane).await,
+                Work::Upload(_) => send(&session, &self.block, lane).await,
             };
         }
+        let client = &self.client;
+        let origin = &self.path.origin;
+        let protocol = self.path.protocol;
         let conn = || async {
-            match self.plan.carrier {
-                Carrier::Dialed => {
-                    let down = self.plan.direction == Direction::Down;
-                    let buffer = if down {
-                        ReadBuffer::Fixed
-                    } else {
-                        ReadBuffer::Adaptive
-                    };
-                    let dial = client.dial(origin, *protocol, buffer);
-                    self.conn.get(dial, Conn::usable, Conn::share).await
-                }
-                _ => client.connections.shared(client, origin, *protocol).await,
-            }
+            let Carrier::Dialed(slot) = &self.carrier else {
+                return client.shared_connection(origin, protocol).await;
+            };
+            let buffer = match self.work {
+                Work::Download => ReadBuffer::Fixed,
+                Work::Upload(_) => ReadBuffer::Adaptive,
+            };
+            let dial = client.dial(origin, protocol, buffer);
+            slot.get(dial, Conn::usable, Conn::share).await
         };
+        let direct = || client.shared.connector.connect_plain(origin);
+        let lane_id = ("lane", lane.number.to_string());
+        let cb = ("cb", cache_buster());
         match &self.work {
             Work::Download => {
-                let query = vec![
-                    ("bytes", TRANSFER_BYTES.to_string()),
-                    ("cb", cache_buster()),
-                    ("lane", lane.number.to_string()),
-                ];
-                let request = self.request(Method::GET, Route::Download, query);
+                let request = Request {
+                    query: vec![("bytes", TRANSFER_BYTES.to_string()), cb, lane_id],
+                    ..Request::new(Method::GET, origin, Route::Download)
+                };
                 #[cfg(target_os = "linux")]
-                if self.plan.carrier == Carrier::Dialed
-                    && *protocol == Protocol::Http1
-                    && !self.direct_down_disabled.load(Ordering::Relaxed)
-                    && let Some(socket) = client.shared.connector.connect_plain(origin).await?
-                    && direct_download(
-                        socket,
-                        client,
-                        &request,
-                        lane,
-                        tally,
-                        &self.direct_down_disabled,
-                    )
-                    .await?
+                if protocol == Protocol::Http1
+                    && !lane.fallback
+                    && let Some(socket) = direct().await?
+                    && direct_download(socket, client, &request, lane).await?
                 {
                     return Ok(());
                 }
                 let opened = open(conn, client, &request, Payload::empty);
-                let opened = timeout(CONTROL_TIMEOUT, opened).await;
-                let (_conn, body) = opened.unwrap_or(Err(Fault::TimedOut("download answer")))?;
-                self.download(body, lane, tally).await
+                let (_conn, mut body) = timeout(CONTROL_TIMEOUT, opened)
+                    .await
+                    .map_err(|_| Fault::TimedOut("download answer"))??;
+                lane.announce();
+                while let Some(chunk) = body.chunk().await? {
+                    lane.received(chunk.len() as u64);
+                }
             }
             Work::Upload(id) => {
-                if self.plan.carrier == Carrier::Dialed
-                    && *protocol == Protocol::Http1
-                    && let Some(socket) = client.shared.connector.connect_plain(origin).await?
+                let request = Request {
+                    query: vec![cb, ("id", id.clone()), lane_id],
+                    ..Request::new(Method::POST, origin, Route::Upload)
+                };
+                if protocol == Protocol::Http1
+                    && let Some(socket) = direct().await?
                 {
-                    let query = vec![
-                        ("cb", cache_buster()),
-                        ("id", id.to_owned()),
-                        ("lane", lane.number.to_string()),
-                    ];
-                    let request = self.request(Method::POST, Route::Upload, query);
-                    return direct_upload(socket, client, &request, &self.block, lane, tally).await;
+                    return direct_upload(socket, client, &request, &self.block, lane).await;
                 }
-                self.upload(conn, id, lane, tally).await
+                lane.announce();
+                let block = self.block.slice(..(64 << 10));
+                let payload = || Payload::repeat(block.clone(), lane.sent.clone());
+                let (_conn, mut answer) = open(conn, client, &request, payload).await?;
+                while answer.chunk().await?.is_some() {}
             }
         }
+        Ok(())
     }
 
     /// The group's session, dialed on the lane's runtime; an upload's is announced for its feed.
-    async fn dial_session(&self, tally: &Tally) -> Result<Arc<Session>, Fault> {
+    async fn dial_session(&self, streams: usize) -> Result<Arc<Session>, Fault> {
         let (route, query) = match &self.work {
             Work::Download => {
-                let streams = self.plan.lanes.len().to_string();
+                let streams = streams.to_string();
                 (
                     Route::WtDownload,
                     vec![("bytes", STREAM_BYTES.to_string()), ("streams", streams)],
@@ -415,54 +422,12 @@ impl Group {
         let home = Handle::current();
         let session = self
             .client
-            .session(Some(&home), &self.plan.path.origin, route, query);
+            .session(Some(&home), &self.path.origin, route, query);
         let session = Arc::new(session.await?);
         if let Work::Upload(_) = self.work {
-            tally.session.send_replace(Some(session.clone()));
+            self.tally.session.send_replace(Some(session.clone()));
         }
         Ok(session)
-    }
-
-    fn request(&self, method: Method, route: Route, query: Vec<(&'static str, String)>) -> Request {
-        Request {
-            query,
-            ..Request::new(method, &self.plan.path.origin, route)
-        }
-    }
-
-    async fn download(
-        &self,
-        mut body: Incoming,
-        lane: &mut Lane,
-        tally: &Tally,
-    ) -> Result<(), Fault> {
-        lane.announce(tally);
-        while let Some(chunk) = body.chunk().await? {
-            tally.bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-            lane.moved |= !chunk.is_empty();
-        }
-        Ok(())
-    }
-
-    async fn upload<F: Future<Output = Result<Conn, Fault>>>(
-        &self,
-        conn: impl Fn() -> F,
-        id: &str,
-        lane: &mut Lane,
-        tally: &Tally,
-    ) -> Result<(), Fault> {
-        let query = vec![
-            ("cb", cache_buster()),
-            ("id", id.to_owned()),
-            ("lane", lane.number.to_string()),
-        ];
-        let request = self.request(Method::POST, Route::Upload, query);
-        lane.announce(tally);
-        let block = self.block.slice(..(64 << 10));
-        let payload = || Payload::repeat(block.clone(), lane.sent.clone());
-        let (_conn, mut answer) = open(conn, &self.client, &request, payload).await?;
-        while answer.chunk().await?.is_some() {}
-        Ok(())
     }
 }
 
@@ -484,7 +449,7 @@ async fn open<F: Future<Output = Result<Conn, Fault>>>(
 }
 
 /// One server stream of the session, counted as it arrives; the lane opens at its first bytes.
-async fn receive(session: &Session, lane: &mut Lane, tally: &Tally) -> Result<(), Fault> {
+async fn receive(session: &Session, lane: &mut Lane<'_>) -> Result<(), Fault> {
     let mut stream = session.accept_uni().await?;
     let (mut chunks, mut received) = ([const { Bytes::new() }; CHUNKS_PER_READ], 0);
     while let Some(count) = stream
@@ -495,10 +460,9 @@ async fn receive(session: &Session, lane: &mut Lane, tally: &Tally) -> Result<()
         let taken = chunks.iter_mut().take(count).map(std::mem::take);
         let size = taken.map(|chunk| chunk.len() as u64).sum::<u64>();
         received += size;
-        tally.bytes.fetch_add(size, Ordering::Relaxed);
+        lane.received(size);
         if size > 0 {
-            lane.moved = true;
-            lane.announce(tally);
+            lane.announce();
         }
         if received > STREAM_BYTES {
             return Err(Fault::Malformed(
@@ -512,15 +476,10 @@ async fn receive(session: &Session, lane: &mut Lane, tally: &Tally) -> Result<()
     }
 }
 
-async fn send(
-    session: &Session,
-    block: &Bytes,
-    lane: &mut Lane,
-    tally: &Tally,
-) -> Result<(), Fault> {
+async fn send(session: &Session, block: &Bytes, lane: &mut Lane<'_>) -> Result<(), Fault> {
     loop {
         let mut stream = session.open_uni().await?;
-        lane.announce(tally);
+        lane.announce();
         let mut payload = Payload::repeat(block.clone(), lane.sent.clone());
         while let Some(slice) = payload.slice() {
             stream
@@ -562,35 +521,36 @@ fn format_h1_request(head: &http::Request<()>, content_length: Option<u64>) -> V
 
 async fn read_h1_response_head<R: tokio::io::AsyncRead + Unpin>(
     socket: &mut R,
-) -> Result<(http::StatusCode, http::HeaderMap, Vec<u8>), Fault> {
+) -> Result<(http::StatusCode, http::HeaderMap, Bytes), Fault> {
     use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-    use tokio::io::AsyncReadExt;
 
     const MAX_HEAD: usize = 16 << 10;
     const MAX_INFO: usize = 16;
-    let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 4096];
-    let mut consumed_head = 0usize;
-    let mut info_count = 0usize;
-
-    loop {
+    let mut buf = BytesMut::with_capacity(4096);
+    let mut remaining = MAX_HEAD;
+    for _ in 0..=MAX_INFO {
+        let mut from = 0;
         let split = loop {
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                break pos;
+            if let Some(pos) = buf[from..].windows(4).position(|w| w == b"\r\n\r\n") {
+                break from + pos;
             }
-            if consumed_head.saturating_add(buf.len()) > MAX_HEAD {
+            from = buf.len().saturating_sub(3);
+            let room = remaining - buf.len();
+            if room == 0 {
                 return Err(Fault::Malformed("response head exceeded 16 KiB".into()));
             }
-            let n = socket.read(&mut chunk).await.map_err(|_| Fault::Lost)?;
+            let n = (&mut *socket)
+                .take(room as u64)
+                .read_buf(&mut buf)
+                .await
+                .map_err(|_| Fault::Lost)?;
             if n == 0 {
                 return Err(Fault::Lost);
             }
-            buf.extend_from_slice(&chunk[..n]);
         };
-        if consumed_head.saturating_add(split + 4) > MAX_HEAD {
-            return Err(Fault::Malformed("response head exceeded 16 KiB".into()));
-        }
-        let head = &buf[..split];
+        remaining -= split + 4;
+        let head = buf.split_to(split + 4);
+        let head = &head[..split];
         let mut lines = head.split(|&b| b == b'\n');
         let status_raw = lines
             .next()
@@ -602,13 +562,9 @@ async fn read_h1_response_head<R: tokio::io::AsyncRead + Unpin>(
             .strip_prefix("HTTP/1.1 ")
             .or_else(|| status_line.strip_prefix("HTTP/1.0 "))
             .ok_or_else(|| Fault::Malformed("unsupported HTTP status line".into()))?;
-        let code = rest
-            .split(' ')
-            .next()
-            .filter(|code| code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|code| code.parse::<u16>().ok())
-            .and_then(|code| StatusCode::from_u16(code).ok())
-            .ok_or_else(|| Fault::Malformed("invalid HTTP status code".into()))?;
+        let code = rest.split_once(' ').map_or(rest, |(code, _)| code);
+        let code = StatusCode::from_bytes(code.as_bytes())
+            .map_err(|_| Fault::Malformed("invalid HTTP status code".into()))?;
         let mut headers = HeaderMap::new();
         for raw_line in lines {
             let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
@@ -621,212 +577,107 @@ async fn read_h1_response_head<R: tokio::io::AsyncRead + Unpin>(
             let name = HeaderName::from_bytes(&line[..colon])
                 .map_err(|_| Fault::Malformed("invalid HTTP header name".into()))?;
             let mut val = &line[colon + 1..];
-            while let Some(&b) = val.first()
-                && matches!(b, b' ' | b'\t')
-            {
-                val = &val[1..];
+            while let [b' ' | b'\t', rest @ ..] = val {
+                val = rest;
             }
-            while let Some(&b) = val.last()
-                && matches!(b, b' ' | b'\t')
-            {
-                val = &val[..val.len() - 1];
+            while let [rest @ .., b' ' | b'\t'] = val {
+                val = rest;
             }
             let value = HeaderValue::from_bytes(val)
                 .map_err(|_| Fault::Malformed("invalid HTTP header value".into()))?;
             headers.append(name, value);
         }
         if code.is_informational() && code != StatusCode::SWITCHING_PROTOCOLS {
-            info_count += 1;
-            if info_count > MAX_INFO {
-                return Err(Fault::Malformed(
-                    "too many informational HTTP responses".into(),
-                ));
-            }
-            consumed_head += split + 4;
-            buf.drain(..split + 4);
             continue;
         }
-        let trailing = buf.split_off(split + 4);
-        return Ok((code, headers, trailing));
+        return Ok((code, headers, buf.freeze()));
     }
+    Err(Fault::Malformed(
+        "too many informational HTTP responses".into(),
+    ))
 }
 
-/// Drains a plain HTTP/1.1 `Transfer-Encoding: chunked` body directly so a re-chunking proxy never wastes a GET.
+#[cfg(target_os = "linux")]
+const YIELD_BYTES: u64 = 4 << 20;
+
+/// Drains the first re-chunked response so a proxy never costs another GET.
 #[cfg(target_os = "linux")]
 async fn drain_chunked(
-    socket: &mut tokio::net::TcpStream,
-    trailing: Vec<u8>,
-    lane: &mut Lane,
-    tally: &Tally,
+    socket: TcpStream,
+    trailing: &[u8],
+    lane: &mut Lane<'_>,
 ) -> Result<(), Fault> {
-    use tokio::io::AsyncReadExt;
-
-    const MAX_LINE: usize = 8 << 10;
-    const YIELD_BYTES: u64 = 4 << 20;
-
-    let mut buf = trailing;
-    let mut read_buf = vec![0u8; 64 << 10];
-    let mut since_yield: u64 = 0;
-
-    async fn read_more(
-        socket: &mut tokio::net::TcpStream,
-        buf: &mut Vec<u8>,
-        scratch: &mut [u8],
-    ) -> Result<(), Fault> {
-        let n = socket.read(scratch).await.map_err(|_| Fault::Lost)?;
-        if n == 0 {
-            return Err(Fault::Lost);
-        }
-        buf.extend_from_slice(&scratch[..n]);
-        Ok(())
-    }
-
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    const MAX_LINE: u64 = 8 << 10;
+    let mut body = BufReader::with_capacity(64 << 10, trailing.chain(socket));
+    let mut line = Vec::new();
+    let mut since_yield = 0;
     loop {
-        // Read chunk-size line terminated by CRLF.
-        let line_end = loop {
-            if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
-                break pos;
-            }
-            if buf.len() >= MAX_LINE {
-                return Err(Fault::Lost);
-            }
-            read_more(socket, &mut buf, &mut read_buf).await?;
-        };
-        let size_line = std::str::from_utf8(&buf[..line_end]).map_err(|_| Fault::Lost)?;
-        let hex = size_line.split(';').next().unwrap_or("").trim();
-        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        line.clear();
+        (&mut body)
+            .take(MAX_LINE)
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(|_| Fault::Lost)?;
+        let size = line.strip_suffix(b"\r\n").ok_or(Fault::Lost)?;
+        let size = std::str::from_utf8(size).map_err(|_| Fault::Lost)?;
+        let hex = size.split_once(';').map_or(size, |(hex, _)| hex).trim();
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Fault::Lost);
         }
         let mut remaining = u64::from_str_radix(hex, 16).map_err(|_| Fault::Lost)?;
-        buf.drain(..line_end + 2);
         if remaining == 0 {
-            // Drain optional trailer section ending with an empty line.
+            let mut trailers = body.take(MAX_LINE);
             loop {
-                if buf.starts_with(b"\r\n") {
+                line.clear();
+                trailers
+                    .read_until(b'\n', &mut line)
+                    .await
+                    .map_err(|_| Fault::Lost)?;
+                if line == b"\r\n" {
                     return Ok(());
                 }
-                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let _ = pos;
-                    return Ok(());
-                }
-                if buf.len() >= MAX_LINE {
+                if !line.ends_with(b"\r\n") {
                     return Err(Fault::Lost);
                 }
-                read_more(socket, &mut buf, &mut read_buf).await?;
             }
         }
-        // Consume `remaining` payload bytes, counting only decoded payload bytes.
-        let buffered = (buf.len() as u64).min(remaining) as usize;
-        if buffered > 0 {
-            buf.drain(..buffered);
-            tally.bytes.fetch_add(buffered as u64, Ordering::Relaxed);
-            lane.moved = true;
-            remaining -= buffered as u64;
-            since_yield += buffered as u64;
-        }
         while remaining > 0 {
-            let cap = remaining.min(read_buf.len() as u64) as usize;
-            let n = socket
-                .read(&mut read_buf[..cap])
-                .await
-                .map_err(|_| Fault::Lost)?;
+            let available = body.fill_buf().await.map_err(|_| Fault::Lost)?;
+            let n = remaining.min(available.len() as u64);
             if n == 0 {
                 return Err(Fault::Lost);
             }
-            tally.bytes.fetch_add(n as u64, Ordering::Relaxed);
-            lane.moved = true;
-            remaining -= n as u64;
-            since_yield += n as u64;
+            body.consume(n as usize);
+            lane.received(n);
+            remaining -= n;
+            since_yield += n;
             if since_yield >= YIELD_BYTES {
                 since_yield = 0;
                 tokio::task::yield_now().await;
             }
         }
-        // Consume the trailing CRLF after the chunk payload.
-        while buf.len() < 2 {
-            read_more(socket, &mut buf, &mut read_buf).await?;
-        }
-        if &buf[..2] != b"\r\n" {
+        let mut delimiter = [0; 2];
+        body.read_exact(&mut delimiter)
+            .await
+            .map_err(|_| Fault::Lost)?;
+        if delimiter != *b"\r\n" {
             return Err(Fault::Lost);
         }
-        buf.drain(..2);
-    }
-}
-
-/// Drains a close-delimited HTTP/1.1 body until EOF so a relay without Content-Length never wastes a GET.
-#[cfg(target_os = "linux")]
-async fn drain_close_delimited(
-    socket: &mut tokio::net::TcpStream,
-    trailing: Vec<u8>,
-    lane: &mut Lane,
-    tally: &Tally,
-) -> Result<(), Fault> {
-    use rustix::net::{RecvFlags, recv};
-    use tokio::io::Interest;
-
-    const YIELD_BYTES: u64 = 4 << 20;
-
-    if !trailing.is_empty() {
-        tally
-            .bytes
-            .fetch_add(trailing.len() as u64, Ordering::Relaxed);
-        lane.moved = true;
-    }
-    let mut discard: Vec<u8> = Vec::with_capacity(256 << 10);
-    let mut since_yield: u64 = 0;
-    loop {
-        let cap = discard.capacity();
-        let read = socket.try_io(Interest::READABLE, || {
-            let (_, len) = recv(
-                &*socket,
-                &mut discard.spare_capacity_mut()[..cap],
-                RecvFlags::TRUNC,
-            )?;
-            Ok(len)
-        });
-        match read {
-            Ok(0) => return Ok(()),
-            Ok(n) => {
-                let n = n.min(cap);
-                tally.bytes.fetch_add(n as u64, Ordering::Relaxed);
-                lane.moved = true;
-                since_yield += n as u64;
-                if since_yield >= YIELD_BYTES {
-                    since_yield = 0;
-                    tokio::task::yield_now().await;
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                since_yield = 0;
-                socket.readable().await.map_err(|_| Fault::Lost)?;
-            }
-            Err(_) => return Err(Fault::Lost),
-        }
     }
 }
 
 #[cfg(target_os = "linux")]
-fn parse_content_length_headers(headers: &http::HeaderMap) -> Result<Option<u64>, ()> {
-    let mut values = headers.get_all(http::header::CONTENT_LENGTH).iter();
-    let Some(first) = values.next() else {
-        return Ok(None);
-    };
-    let mut parsed: Option<u64> = None;
-    for header in std::iter::once(first).chain(values) {
-        let text = header.to_str().map_err(|_| ())?;
-        for part in text.split(',') {
-            let trimmed = part.trim_matches(|c| matches!(c, ' ' | '\t'));
-            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+fn content_length(headers: &http::HeaderMap) -> Result<Option<u64>, ()> {
+    let mut parsed = None;
+    for value in headers.get_all(header::CONTENT_LENGTH) {
+        for part in value.to_str().map_err(|_| ())?.split(',') {
+            let text = part.trim_matches([' ', '\t']);
+            let len = text.parse::<u64>().map_err(|_| ())?;
+            if !text.bytes().all(|b| b.is_ascii_digit()) || parsed.is_some_and(|prev| prev != len) {
                 return Err(());
             }
-            let len = trimmed.parse::<u64>().map_err(|_| ())?;
-            if let Some(prev) = parsed {
-                if prev != len {
-                    return Err(());
-                }
-            } else {
-                parsed = Some(len);
-            }
+            parsed = Some(len);
         }
     }
     Ok(parsed)
@@ -835,18 +686,13 @@ fn parse_content_length_headers(headers: &http::HeaderMap) -> Result<Option<u64>
 /// Zero-copy plain HTTP/1.1 download using `MSG_TRUNC` and paced bulk reads; returns `Ok(false)` to fall back.
 #[cfg(target_os = "linux")]
 async fn direct_download(
-    mut socket: tokio::net::TcpStream,
+    mut socket: TcpStream,
     client: &Client,
     request: &Request,
-    lane: &mut Lane,
-    tally: &Tally,
-    disable_direct: &AtomicBool,
+    lane: &mut Lane<'_>,
 ) -> Result<bool, Fault> {
     use graphite_meter_net::lowat::{PacedSock, PacedWait};
-    use http::header;
-    use tokio::io::AsyncWriteExt;
 
-    const YIELD_BYTES: u64 = 4 << 20;
     const RECORD_BATCH: u64 = 64 << 10;
 
     let head = client.head(request)?;
@@ -860,48 +706,32 @@ async fn direct_download(
     if let Some(fault) = client.refusal(request, status, &headers) {
         return Err(fault);
     }
-    if headers.contains_key(header::TRANSFER_ENCODING) {
-        // Stay on Hyper's keep-alive connection for future requests on this group.
-        disable_direct.store(true, Ordering::Relaxed);
-        let mut te = headers.get_all(header::TRANSFER_ENCODING).iter();
-        let is_plain_chunked = te
-            .next()
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("chunked"))
-            && te.next().is_none();
-        if is_plain_chunked {
-            lane.announce(tally);
-            drain_chunked(&mut socket, trailing, lane, tally).await?;
-            return Ok(true);
-        }
-        return Ok(false);
-    }
-    let total = match parse_content_length_headers(&headers) {
-        Ok(Some(len)) => len,
-        Ok(None) => {
-            // Close-delimited HTTP/1.1 response: consume this first body directly, then stay on Hyper.
-            disable_direct.store(true, Ordering::Relaxed);
-            lane.announce(tally);
-            drain_close_delimited(&mut socket, trailing, lane, tally).await?;
-            return Ok(true);
-        }
-        Err(()) => {
-            disable_direct.store(true, Ordering::Relaxed);
+    let mut encodings = headers.get_all(header::TRANSFER_ENCODING).iter();
+    if let Some(encoding) = encodings.next() {
+        lane.fallback = true;
+        if encodings.next().is_some() || !encoding.as_bytes().eq_ignore_ascii_case(b"chunked") {
             return Ok(false);
         }
-    };
-    lane.announce(tally);
-    let initial = (trailing.len() as u64).min(total);
-    if initial > 0 {
-        tally.bytes.fetch_add(initial, Ordering::Relaxed);
-        lane.moved = true;
+        lane.announce();
+        drain_chunked(socket, &trailing, lane).await?;
+        return Ok(true);
     }
+    let Ok(length) = content_length(&headers) else {
+        lane.fallback = true;
+        return Ok(false);
+    };
+    lane.fallback = length.is_none();
+    lane.announce();
+    let total = length.unwrap_or(u64::MAX);
+    let initial = (trailing.len() as u64).min(total);
+    lane.received(initial);
     let mut remaining = total - initial;
     // Linux `MSG_TRUNC` never writes to this buffer; uninitialized capacity touches zero physical pages.
     let mut discard: Vec<u8> = Vec::with_capacity(256 << 10);
-    let allow_raw = graphite_meter_net::lowat::tcp_path_info(&socket)
-        .ok()
-        .is_some_and(|info| info.min_rtt_us >= 1_500);
+    let allow_raw = length.is_some()
+        && graphite_meter_net::lowat::tcp_path_info(&socket)
+            .ok()
+            .is_some_and(|info| info.min_rtt_us >= 1_500);
     let mut paced = PacedSock::new(socket, allow_raw);
     let mut unrecorded: u64 = 0;
     let mut since_yield: u64 = 0;
@@ -909,21 +739,13 @@ async fn direct_download(
     while remaining > 0 {
         let cap = remaining.min(discard.capacity() as u64) as usize;
         match paced.recv_trunc(&mut discard, cap) {
-            Ok(0) => {
-                if unrecorded > 0 {
-                    tally.bytes.fetch_add(unrecorded, Ordering::Relaxed);
-                }
-                return Err(Fault::Lost);
-            }
-            Ok(n) => {
+            Ok(0) if length.is_none() => break,
+            Ok(n) if n > 0 => {
                 let n = n.min(cap) as u64;
-                lane.moved = true;
                 remaining -= n;
                 unrecorded += n;
-                if unrecorded >= RECORD_BATCH {
-                    tally
-                        .bytes
-                        .fetch_add(std::mem::take(&mut unrecorded), Ordering::Relaxed);
+                if unrecorded >= RECORD_BATCH || length.is_none() {
+                    lane.received(std::mem::take(&mut unrecorded));
                 }
                 since_yield += n;
                 if since_yield >= YIELD_BYTES {
@@ -933,11 +755,7 @@ async fn direct_download(
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 since_yield = 0;
-                if unrecorded > 0 {
-                    tally
-                        .bytes
-                        .fetch_add(std::mem::take(&mut unrecorded), Ordering::Relaxed);
-                }
+                lane.received(std::mem::take(&mut unrecorded));
                 match paced.on_would_block(remaining) {
                     Ok(PacedWait::Sleep(wait)) => {
                         pace_sleep
@@ -946,120 +764,67 @@ async fn direct_download(
                         (&mut pace_sleep).await;
                     }
                     Ok(PacedWait::Retry) => continue,
-                    Ok(PacedWait::Readable) => {
-                        if paced.readable().await.is_err() {
-                            return Err(Fault::Lost);
-                        }
-                    }
+                    Ok(PacedWait::Readable) => paced.readable().await.map_err(|_| Fault::Lost)?,
                     Err(_) => return Err(Fault::Lost),
                 }
             }
-            Err(_) => {
-                if unrecorded > 0 {
-                    tally.bytes.fetch_add(unrecorded, Ordering::Relaxed);
-                }
+            _ => {
+                lane.received(unrecorded);
                 return Err(Fault::Lost);
             }
         }
     }
-    if unrecorded > 0 {
-        tally.bytes.fetch_add(unrecorded, Ordering::Relaxed);
-    }
+    lane.received(unrecorded);
     Ok(true)
 }
 
 /// Direct plain HTTP/1.1 upload bypassing hyper framing/buffering, preserving TCP autotuning on all platforms.
 async fn direct_upload(
-    mut socket: tokio::net::TcpStream,
+    mut socket: TcpStream,
     client: &Client,
     request: &Request,
     block: &[u8],
-    lane: &mut Lane,
-    tally: &Tally,
+    lane: &mut Lane<'_>,
 ) -> Result<(), Fault> {
-    use tokio::io::AsyncWriteExt;
-
     let head = client.head(request)?;
     let wire = format_h1_request(&head, Some(TRANSFER_BYTES));
-    lane.announce(tally);
+    lane.announce();
     let (mut reader, mut writer) = socket.split();
-    let mut answer = std::pin::pin!(read_h1_response_head(&mut reader));
+    let mut answer = std::pin::pin!(async {
+        let (status, headers, _) = read_h1_response_head(&mut reader).await?;
+        client
+            .refusal(request, status, &headers)
+            .map_or(Ok(()), Err)
+    });
     let head_sent = tokio::select! {
         biased;
-        res = &mut answer => {
-            let (status, headers, _) = res?;
-            if let Some(fault) = client.refusal(request, status, &headers) {
-                return Err(fault);
-            }
-            return Ok(());
-        }
+        res = &mut answer => return res,
         res = timeout(CONTROL_TIMEOUT, writer.write_all(&wire)) => res,
     };
-    match head_sent {
-        Ok(Ok(())) => {}
-        Ok(Err(_)) => {
-            if let Ok(Ok((status, headers, _))) = timeout(Duration::from_secs(1), &mut answer).await
-                && let Some(fault) = client.refusal(request, status, &headers)
-            {
-                return Err(fault);
-            }
-            return Err(Fault::Lost);
-        }
-        Err(_) => return Err(Fault::TimedOut("upload answer")),
-    }
+    const LATE: Fault = Fault::TimedOut("upload answer");
     let mut remaining = TRANSFER_BYTES;
-    let mut offset = 0usize;
-    let mut write_failed = false;
-    while remaining > 0 {
-        let len = ((block.len() - offset) as u64).min(remaining) as usize;
-        tokio::select! {
-            biased;
-            res = &mut answer => {
-                let (status, headers, _) = res?;
-                if let Some(fault) = client.refusal(request, status, &headers) {
-                    return Err(fault);
-                }
-                return Ok(());
-            }
-            wrote = writer.write(&block[offset..offset + len]) => match wrote {
-                Ok(0) => {
-                    write_failed = true;
-                    break;
-                }
-                Ok(n) => {
-                    remaining -= n as u64;
-                    offset = (offset + n) % block.len();
-                    lane.sent.fetch_add(n as u64, Ordering::Relaxed);
-                }
-                Err(_) => {
-                    write_failed = true;
-                    break;
-                }
-            }
+    if head_sent.map_err(|_| LATE)?.is_ok() {
+        let mut offset = 0;
+        while remaining > 0 {
+            let len = ((block.len() - offset) as u64).min(remaining) as usize;
+            let wrote = tokio::select! {
+                biased;
+                res = &mut answer => return res,
+                n = writer.write(&block[offset..offset + len]) => n,
+            };
+            let Ok(n @ 1..) = wrote else { break };
+            remaining -= n as u64;
+            offset = (offset + n) % block.len();
+            lane.sent.fetch_add(n as u64, Ordering::Relaxed);
         }
     }
-    let wait = if write_failed {
-        Duration::from_secs(1)
-    } else {
-        CONTROL_TIMEOUT
-    };
-    match timeout(wait, answer).await {
-        Ok(Ok((status, headers, _))) => {
-            if let Some(fault) = client.refusal(request, status, &headers) {
-                return Err(fault);
-            }
-            if write_failed {
-                return Err(Fault::Lost);
-            }
-            Ok(())
-        }
-        Ok(Err(fault)) => Err(fault),
-        Err(_) => Err(if write_failed {
-            Fault::Lost
-        } else {
-            Fault::TimedOut("upload answer")
-        }),
+    if remaining > 0 {
+        return match timeout(super::conn::EARLY_ANSWER, answer).await {
+            Ok(Err(fault)) => Err(fault),
+            _ => Err(Fault::Lost),
+        };
     }
+    timeout(CONTROL_TIMEOUT, answer).await.unwrap_or(Err(LATE))
 }
 
 #[cfg(test)]
@@ -1145,263 +910,105 @@ mod tests {
 
     #[tokio::test]
     async fn direct_head_reader_skips_informational_responses_coalesced_and_split() {
-        use tokio::io::AsyncWriteExt;
-
-        for coalesced in [true, false] {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move {
-                let (mut peer, _) = listener.accept().await.unwrap();
-                let hint = b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n";
-                let final_head = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
-                if coalesced {
-                    let mut combined = Vec::with_capacity(hint.len() + final_head.len());
-                    combined.extend_from_slice(hint);
-                    combined.extend_from_slice(final_head);
-                    peer.write_all(&combined).await.unwrap();
-                } else {
-                    peer.write_all(hint).await.unwrap();
-                    peer.flush().await.unwrap();
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                    peer.write_all(final_head).await.unwrap();
-                }
-            });
-            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
-            let (status, headers, trailing) = read_h1_response_head(&mut client).await.unwrap();
-            server.await.unwrap();
+        let hint = b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n";
+        let final_head = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+        let wire = [hint.as_slice(), final_head.as_slice()].concat();
+        for split in [0, hint.len() - 2, hint.len(), wire.len()] {
+            let mut reader = wire[..split].chain(&wire[split..]);
+            let (status, headers, trailing) = read_h1_response_head(&mut reader).await.unwrap();
             assert_eq!(status, http::StatusCode::OK);
-            assert_eq!(headers.get(http::header::CONTENT_LENGTH).unwrap(), "5");
-            assert_eq!(trailing, b"hello");
+            assert_eq!(headers[http::header::CONTENT_LENGTH], "5");
+            assert_eq!(trailing.as_ref(), b"hello");
+        }
+        for mut excessive in [hint.repeat(17), vec![b'x'; 16 << 10]] {
+            excessive.extend_from_slice(final_head);
+            assert!(matches!(
+                read_h1_response_head(&mut excessive.as_slice()).await,
+                Err(Fault::Malformed(_))
+            ));
         }
     }
 
     #[tokio::test]
     async fn direct_upload_handles_early_refusal_while_peer_holds_request_open() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let hold = tokio::spawn(async move {
-            let (mut peer, _) = listener.accept().await.unwrap();
-            let mut head = [0u8; 1024];
-            let _ = peer.read(&mut head).await;
-            let _ = peer
-                .write_all(
-                    b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n",
-                )
-                .await;
-            let _ = peer.shutdown().await;
-            // Hold the read half open without draining the upload body.
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        });
-
         let client = Client::new(false, Arc::new(graphite_meter_net::Pool::inline()));
-        let origin = Origin::parse(&format!("http://127.0.0.1:{}", addr.port())).unwrap();
+        let origin = Origin::parse(&format!("http://{addr}")).unwrap();
         let request = Request::new(Method::POST, &origin, Route::Upload);
-        let socket = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let block = vec![0u8; 64 << 10];
-        let mut lane = Lane {
-            number: 0,
-            moved: false,
-            announced: false,
-            sent: Arc::new(AtomicU64::new(0)),
-        };
-        let tally = Tally::default();
-
-        let started = Instant::now();
-        let err = direct_upload(socket, &client, &request, &block, &mut lane, &tally)
+        let socket = TcpStream::connect(addr).await.unwrap();
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let refusal = async {
+            graphite_meter_testkit::read_head(&mut peer).await.unwrap();
+            peer.write_all(
+                b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n",
+            )
             .await
-            .expect_err("early 429 refusal");
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "early 429 should return immediately, took {:?}",
-            started.elapsed()
-        );
-        assert!(
-            matches!(
-                err,
-                Fault::Status {
-                    status: http::StatusCode::TOO_MANY_REQUESTS,
-                    retry_after: Some(_),
-                    ..
-                }
+            .unwrap();
+        };
+        let tally = Tally::default();
+        let mut lane = Lane::new(&tally, 0);
+        let block = vec![0; 64 << 10];
+        let upload = direct_upload(socket, &client, &request, &block, &mut lane);
+        let (_, answer) = timeout(Duration::from_secs(2), async {
+            tokio::join!(refusal, upload)
+        })
+        .await
+        .unwrap();
+        std::assert_matches!(answer, Err(Fault::Status {
+            status: http::StatusCode::TOO_MANY_REQUESTS,
+            retry_after: Some(delay), ..
+        }) if delay == Duration::from_secs(1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn direct_download_counts_only_payload_without_duplicating_requests() {
+        for (body, fallback) in [
+            (
+                "Transfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nX-Trailer: ok\r\n\r\n",
+                true,
             ),
-            "got {err:?}"
-        );
-        hold.abort();
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn chunked_download_counts_decoded_bytes_without_duplicating_requests() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let requests = Arc::new(AtomicUsize::new(0));
-        let served = requests.clone();
-        let server = tokio::spawn(async move {
-            loop {
-                let Ok((mut peer, _)) = listener.accept().await else {
-                    break;
-                };
-                let served = served.clone();
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        let mut head = Vec::new();
-                        let ok = loop {
-                            let Ok(n) = peer.read(&mut buf).await else {
-                                break false;
-                            };
-                            if n == 0 {
-                                break false;
-                            }
-                            head.extend_from_slice(&buf[..n]);
-                            if head.windows(4).any(|w| w == b"\r\n\r\n") {
-                                break true;
-                            }
-                        };
-                        if !ok {
-                            break;
-                        }
-                        served.fetch_add(1, Ordering::Relaxed);
-                        let resp = concat!(
-                            "HTTP/1.1 200 OK\r\n",
-                            "Transfer-Encoding: chunked\r\n",
-                            "\r\n",
-                            "5;ext=1\r\nhello\r\n",
-                            "6\r\n world\r\n",
-                            "0\r\nX-Trailer: ok\r\n\r\n",
-                        );
-                        if peer.write_all(resp.as_bytes()).await.is_err() {
-                            break;
-                        }
-                    }
-                });
-            }
-        });
-
-        let client = Client::new(false, Arc::new(graphite_meter_net::Pool::inline()));
-        let origin = Origin::parse(&format!("http://127.0.0.1:{}", addr.port())).unwrap();
-        let plan = GroupPlan {
-            path: ThroughputPath {
-                origin,
+            ("Connection: close\r\n\r\nhello world", true),
+            ("Content-Length: 11\r\n\r\nhello world", false),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = async {
+                for _ in 0..2 {
+                    let (mut peer, _) = listener.accept().await.unwrap();
+                    let head = graphite_meter_testkit::read_head(&mut peer).await.unwrap();
+                    assert!(head.starts_with("GET /download?"));
+                    let response = format!("HTTP/1.1 200 OK\r\n{body}");
+                    peer.write_all(response.as_bytes()).await.unwrap();
+                }
+            };
+            let path = ThroughputPath {
+                origin: Origin::parse(&format!("http://{addr}")).unwrap(),
                 transport: ThroughputTransport::FetchStream,
                 protocol: Protocol::Http1,
-            },
-            direction: Direction::Down,
-            carrier: Carrier::Dialed,
-            lanes: 0..1,
-        };
-        let group = Group {
-            client,
-            plan,
-            work: Work::Download,
-            block: Bytes::new(),
-            conn: Slot(Default::default()),
-            session: Slot(Default::default()),
-            direct_down_disabled: AtomicBool::new(false),
-        };
-        let tally = Tally::default();
-        let mut lane = Lane {
-            number: 0,
-            announced: false,
-            moved: false,
-            sent: Arc::default(),
-        };
-
-        for _ in 0..4 {
-            lane.moved = false;
-            group.attempt(&mut lane, &tally).await.unwrap();
-            assert!(lane.moved);
+            };
+            let group = Group {
+                tally: Arc::default(),
+                client: Client::new(false, Arc::new(graphite_meter_net::Pool::inline())),
+                path,
+                work: Work::Download,
+                block: Bytes::new(),
+                carrier: Carrier::Dialed(Slot(Default::default())),
+            };
+            let download = async {
+                let mut lane = Lane::new(&group.tally, 0);
+                for count in 1..=2 {
+                    group.attempt(&mut lane).await.unwrap();
+                    assert_eq!(lane.fallback, fallback);
+                    assert_eq!(group.tally.bytes.load(Ordering::Relaxed), count * 11);
+                }
+            };
+            timeout(Duration::from_secs(2), async {
+                tokio::join!(server, download)
+            })
+            .await
+            .unwrap();
         }
-        assert!(group.direct_down_disabled.load(Ordering::Relaxed));
-        assert_eq!(requests.load(Ordering::Relaxed), 4);
-        assert_eq!(tally.bytes.load(Ordering::Relaxed), 4 * 11);
-        server.abort();
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn close_delimited_download_counts_bytes_without_duplicating_requests() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let requests = Arc::new(AtomicUsize::new(0));
-        let served = requests.clone();
-        let server = tokio::spawn(async move {
-            loop {
-                let Ok((mut peer, _)) = listener.accept().await else {
-                    break;
-                };
-                let served = served.clone();
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-                    let mut head = Vec::new();
-                    loop {
-                        let Ok(n) = peer.read(&mut buf).await else {
-                            return;
-                        };
-                        if n == 0 {
-                            return;
-                        }
-                        head.extend_from_slice(&buf[..n]);
-                        if head.windows(4).any(|w| w == b"\r\n\r\n") {
-                            break;
-                        }
-                    }
-                    served.fetch_add(1, Ordering::Relaxed);
-                    let resp = concat!(
-                        "HTTP/1.1 200 OK\r\n",
-                        "Connection: close\r\n",
-                        "\r\n",
-                        "hello world",
-                    );
-                    let _ = peer.write_all(resp.as_bytes()).await;
-                    let _ = peer.shutdown().await;
-                });
-            }
-        });
-
-        let client = Client::new(false, Arc::new(graphite_meter_net::Pool::inline()));
-        let origin = Origin::parse(&format!("http://127.0.0.1:{}", addr.port())).unwrap();
-        let plan = GroupPlan {
-            path: ThroughputPath {
-                origin,
-                transport: ThroughputTransport::FetchStream,
-                protocol: Protocol::Http1,
-            },
-            direction: Direction::Down,
-            carrier: Carrier::Dialed,
-            lanes: 0..1,
-        };
-        let group = Group {
-            client,
-            plan,
-            work: Work::Download,
-            block: Bytes::new(),
-            conn: Slot(Default::default()),
-            session: Slot(Default::default()),
-            direct_down_disabled: AtomicBool::new(false),
-        };
-        let tally = Tally::default();
-        let mut lane = Lane {
-            number: 0,
-            announced: false,
-            moved: false,
-            sent: Arc::default(),
-        };
-
-        for _ in 0..4 {
-            lane.moved = false;
-            group.attempt(&mut lane, &tally).await.unwrap();
-            assert!(lane.moved);
-        }
-        assert!(group.direct_down_disabled.load(Ordering::Relaxed));
-        assert_eq!(requests.load(Ordering::Relaxed), 4);
-        assert_eq!(tally.bytes.load(Ordering::Relaxed), 4 * 11);
-        server.abort();
     }
 }

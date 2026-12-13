@@ -1,6 +1,6 @@
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
-import { baseConfig, open, ready, run, spawnPeer } from "./fleet";
+import { open, ready, run, spawnPeer } from "./fleet";
 import { expect, test } from "./webview";
 
 test("a buffered progress feed keeps the upload running through an HTTP proxy", async (page) => {
@@ -68,17 +68,12 @@ test("a buffered progress feed keeps the upload running through an HTTP proxy", 
           }
           const frame = buffered.subarray(headerEnd);
           if (frame.length < 2) return;
-          const marker = frame[1]! & 0x7f;
-          const lengthBytes = marker === 126 ? 2 : marker === 127 ? 8 : 0;
-          const headerBytes = 2 + lengthBytes + (frame[1]! & 0x80 ? 4 : 0);
-          if (frame.length < headerBytes) return;
-          const length =
-            lengthBytes === 2
-              ? frame.readUInt16BE(2)
-              : lengthBytes === 8
-                ? Number(frame.readBigUInt64BE(2))
-                : marker;
-          const frameEnd = headerBytes + length;
+          // The server's ready frame is short and unmasked.
+          if (frame[1]! >= 126) {
+            socket.destroy();
+            return;
+          }
+          const frameEnd = 2 + frame[1]!;
           if (frame.length < frameEnd) return;
           socket.write(frame.subarray(0, frameEnd));
           withheld += frame.length - frameEnd;
@@ -92,9 +87,8 @@ test("a buffered progress feed keeps the upload running through an HTTP proxy", 
   });
   await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
   const origin = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
-  let peer: Awaited<ReturnType<typeof spawnPeer>> | undefined;
   try {
-    peer = await spawnPeer("Proxied", {
+    await using peer = await spawnPeer("Proxied", {
       GM_H1_PUBLIC_ORIGIN: origin,
       GM_ADVERTISED_NATIVE_ENDPOINTS: "http1-clear",
     });
@@ -102,9 +96,8 @@ test("a buffered progress feed keeps the upload running through an HTTP proxy", 
     await open(page, origin, {
       servers: [{ id: "self", url: origin }],
       config: {
-        ...baseConfig,
-        duration: { ...baseConfig.duration, uploadMs: 4000 },
-        transports: { throughputTarget: "protocol:http1", latencyTarget: "transport:websocket" },
+        duration: { uploadMs: 4000 },
+        transports: { throughputTarget: "protocol:http1" },
       },
     });
     await ready(page);
@@ -118,7 +111,6 @@ test("a buffered progress feed keeps the upload running through an HTTP proxy", 
     expect(feeds).toBe(1);
     expect(withheld).toBeGreaterThan(0);
   } finally {
-    peer?.kill();
     proxy.closeAllConnections();
     proxy.close();
   }

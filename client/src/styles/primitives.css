@@ -47,7 +47,7 @@
   /* The edge is an inset ring so a coarse pointer's transparent border grows the hit area in place. */
   .btn {
     --btn-line: var(--border);
-    --hit-pad: 0px;
+    --hit-pad: calc((var(--target-h) - var(--control-h)) / 2);
     position: relative;
     display: inline-flex;
     flex: none;
@@ -162,11 +162,6 @@
     [aria-pressed="true"]
   ):not(:disabled, [aria-disabled="true"]) {
     background: var(--selected-wash) padding-box;
-  }
-  @media (pointer: coarse) {
-    .btn {
-      --hit-pad: 6px;
-    }
   }
 
   .badge {
@@ -421,7 +416,6 @@
   }
 
   .kv.choices {
-    display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
     padding-block: 2px;
@@ -431,8 +425,7 @@
     grid-template-columns: var(--check) minmax(0, 1fr);
     align-items: center;
     gap: var(--space-2) var(--space-3);
-    min-width: 0;
-    min-height: var(--row-h);
+    min-height: max(var(--row-h), var(--target-h));
     margin-inline: calc(2px - var(--row-inset));
     padding: 2px calc(var(--row-inset) - 2px);
     border-radius: var(--r-row);
@@ -440,11 +433,8 @@
     transition: var(--transition-control);
     --ring-offset: -2px;
   }
-  @media (pointer: coarse) {
-    .choices > label,
-    .kv > .link-row {
-      min-height: var(--hit);
-    }
+  .kv > .link-row {
+    min-height: max(var(--row-h), var(--target-h));
   }
   @media (hover: hover) {
     .choices > label:hover:not(:has(> :disabled)) {
@@ -519,17 +509,19 @@
     background: var(--surface-inset);
   }
   /* The inset well keeps its edge; a solid center marks the chosen option. */
-  :is(input.check[type="radio"], [role="radio"] > .check)::after {
+  .check::after {
     content: "";
+    scale: 0;
+    transition: scale var(--dur-slide) var(--ease-spring);
+  }
+  :is(.check:checked, [aria-checked="true"] > .check)::after {
+    scale: 1;
+  }
+  :is(input.check[type="radio"], [role="radio"] > .check)::after {
     width: 8px;
     height: 8px;
     border-radius: var(--r-full);
     background: var(--brand);
-    scale: 0;
-    transition: scale var(--dur-slide) var(--ease-spring);
-  }
-  :is(input.check[type="radio"]:checked, [role="radio"][aria-checked="true"] > .check)::after {
-    scale: 1;
   }
   @media (forced-colors: active) {
     :is(input.check[type="radio"], [role="radio"] > .check)::after {
@@ -544,21 +536,12 @@
   }
   /* The check draws in as the box fills; individual transforms only, as the minifier folds `scale` into `transform`. */
   :is(input.check[type="checkbox"], [role="checkbox"] > .check)::after {
-    content: "";
     width: 9px;
     height: 5px;
     border-left: 2px solid currentColor;
     border-bottom: 2px solid currentColor;
     translate: 0 -1px;
     rotate: -45deg;
-    scale: 0;
-    transition: scale var(--dur-slide) var(--ease-spring);
-  }
-  :is(
-    input.check[type="checkbox"]:checked,
-    [role="checkbox"][aria-checked="true"] > .check
-  )::after {
-    scale: 1;
   }
   .group {
     display: grid;
@@ -596,15 +579,13 @@
 
   /* Equal segments, so controls with the same words line up; the thumb slides by the chosen index, unmeasured. */
   .segmented {
-    --n: 1;
-    --i: 0;
     position: relative;
     isolation: isolate;
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: 1fr;
     gap: 2px;
-    min-height: var(--control-h);
+    min-height: var(--target-h);
     padding: 2px;
     border-radius: var(--r-chrome);
     background: var(--surface-inset);
@@ -627,48 +608,12 @@
       translate var(--dur-graph) var(--ease-settle),
       opacity var(--dur-slide) var(--ease-out);
   }
-  .segmented:has(> :nth-child(2)) {
-    --n: 2;
-  }
-  .segmented:has(> :nth-child(3)) {
-    --n: 3;
-  }
-  .segmented:has(> :nth-child(4)) {
-    --n: 4;
-  }
-  .segmented:has(> :nth-child(5)) {
-    --n: 5;
-  }
-  .segmented:has(> :nth-child(6)) {
-    --n: 6;
-  }
   .segmented:has(> [aria-pressed="true"])::before {
     opacity: 1;
-  }
-  .segmented:has(> :nth-child(2)[aria-pressed="true"]) {
-    --i: 1;
-  }
-  .segmented:has(> :nth-child(3)[aria-pressed="true"]) {
-    --i: 2;
-  }
-  .segmented:has(> :nth-child(4)[aria-pressed="true"]) {
-    --i: 3;
-  }
-  .segmented:has(> :nth-child(5)[aria-pressed="true"]) {
-    --i: 4;
-  }
-  .segmented:has(> :nth-child(6)[aria-pressed="true"]) {
-    --i: 5;
   }
   /* A locked control's thumb dims with its words. */
   .segmented:has(> [aria-pressed="true"]):has(> :disabled)::before {
     opacity: 0.5;
-  }
-  /* After the base rule, which would otherwise keep it at control height. */
-  @media (pointer: coarse) {
-    .segmented {
-      min-height: var(--hit);
-    }
   }
   /* Segments share spare width but never shrink below their word. */
   .segmented > button {
@@ -849,7 +794,7 @@
     align-items: center;
     gap: var(--space-2);
     width: 100%;
-    min-height: var(--control-h);
+    min-height: var(--target-h);
     padding: var(--space-1) var(--space-2);
     border-radius: var(--r-chrome);
     color: var(--text-muted);
@@ -896,15 +841,9 @@
   .menu > button:disabled {
     opacity: 0.5;
   }
-  /* A two-line item is a row, like a choice; coarse pointers grow every item to a hit. */
   .menu > :has(small) {
-    min-height: var(--row-h);
+    min-height: max(var(--row-h), var(--target-h));
     padding-block: 2px;
-  }
-  @media (pointer: coarse) {
-    .menu > button {
-      min-height: var(--hit);
-    }
   }
 
   /* A tip is ink, the one dark plate on a light page and light on a dark one, so it never reads as part of the instrument. */

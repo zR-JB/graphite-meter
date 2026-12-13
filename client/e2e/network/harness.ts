@@ -3,10 +3,10 @@
 // private network namespace, or on a CI runner's own loopback, whose queues its tests own one at a time.
 import { readFileSync } from "node:fs";
 import type { HistoryRecord } from "../../src/app/history/records";
-import type { TestConfig } from "../../src/engine/types";
 import {
-  baseConfig,
   catalog,
+  countWorkers,
+  type Seed,
   HISTORY_DB,
   open,
   password,
@@ -37,19 +37,19 @@ export const link = (rttMs: number, mbit: number): Link => ({
 /** A run's settings: throughput over `throughputTarget`, latency Automatic, short stages and automatic streams. */
 export const runConfig = (
   throughputTarget: string,
-  patch: Partial<TestConfig> = {},
-): Partial<TestConfig> => ({
-  transports: { throughputTarget, latencyTarget: "auto" },
-  stages: { latency: true, download: true, upload: true, bidirectional: false },
+  patch: Seed["config"] = {},
+): Seed["config"] => ({
+  transferStreams: { mode: "auto", count: 4 },
+  ...patch,
+  transports: { throughputTarget, latencyTarget: "auto", ...patch.transports },
   duration: {
     warmupMs: 800,
     latencyMs: 2000,
     downloadMs: 3000,
     uploadMs: 3000,
     bidirectionalMs: 3000,
+    ...patch.duration,
   },
-  transferStreams: { mode: "auto", count: 4 },
-  ...patch,
 });
 
 /** Server settings with `handlers` handlers in all, few enough for another client to hold every one for minutes. */
@@ -206,6 +206,9 @@ export async function shapedFleet(
       for (const child of stopping) child.kill();
       await Promise.all(stopping.map((child) => child.exited));
     },
+    [Symbol.asyncDispose]() {
+      return fleet.close();
+    },
     close() {
       return (closing ??= (async () => {
         await fleet.stopNeighbours();
@@ -241,30 +244,6 @@ for (let i = 0; i < +requests; i++)
     }
   })();`;
 
-/** Counts the workers the page creates, and the WebTransport handshakes that fail in them or in the page. */
-function countWorkers() {
-  let created = 0;
-  let failed = 0;
-  window.Worker = class extends Worker {
-    constructor(...args: ConstructorParameters<typeof Worker>) {
-      super(...args);
-      created++;
-      this.addEventListener("message", ({ data }) => {
-        if (data?.type === "handshake" && !data.opened) failed++;
-      });
-    }
-  };
-  if (window.WebTransport)
-    window.WebTransport = class extends WebTransport {
-      constructor(...args: ConstructorParameters<typeof WebTransport>) {
-        super(...args);
-        this.ready.catch(() => failed++);
-      }
-    };
-  Object.defineProperty(window, "__gmWorkers", { get: () => created });
-  Object.defineProperty(window, "__gmFailedHandshakes", { get: () => failed });
-}
-
 /**
  * Opens the app at `origin`, the fleet's first server's by default, with every server selected, signed in when the fleet
  * has a password, and waits for its checks.
@@ -272,45 +251,25 @@ function countWorkers() {
 export async function openApp(
   page: Page,
   fleet: Fleet,
-  config: Partial<TestConfig> = {},
+  config: Seed["config"] = {},
   origin = fleet.servers[0]!.url,
   waitForReady = true,
 ) {
-  await page.clearStorage(fleet.servers.flatMap((server) => [server.http, server.url]));
-  await page.addInitScript(countWorkers);
+  await page.clearStorage(fleet.servers.flatMap(({ http, url }) => [http, url]));
+  await page.addInitScript(countWorkers, true);
   await open(page, fleet.signIn ? `${origin}/login` : origin, {
     servers: fleet.servers.map(({ id, url }) => ({ id, url: id === "self" ? origin : url })),
-    config: { ...baseConfig, ...config },
+    config,
   });
   if (fleet.signIn) {
     await page.getByRole("textbox", { name: "Operator password" }).fill(password);
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.button("Sign in").click();
   }
   // Firefox's WebTransport checks behind a shaped link can take longer than the suite's usual 15 s.
   if (waitForReady) await ready(page, 30_000);
 }
 
-/** A run's cost on one server, from its connection log. */
-export interface ServerBudget {
-  id: string;
-  /** Latency buses opened: WebSocket or WebTransport pings. */
-  buses: number;
-  /** The most QUIC connections opened in the run the server held at once, and what the run's paths need. */
-  quic: number;
-  quicPlan: number;
-  /** Download lane requests, one per lane and stage; upload POSTs, several per lane, and their CORS preflights. */
-  downloads: number;
-  uploads: number;
-  uploadPreflights: number;
-  /** Checkpoint replies and failed or aborted requests observed by the server. */
-  checkpointReplies: number;
-  checkpointFailures: number;
-  /** Download GETs and upload POSTs on QUIC. */
-  quicTransfers: number;
-  /** Answers 429 or 503. */
-  refused: number;
-  requests: number;
-}
+export type ServerBudget = ReturnType<typeof budget> & { id: string; quicPlan: number };
 export interface Attempt {
   /** The result this run saved, or none when it ended without one. */
   record?: HistoryRecord;
@@ -322,7 +281,7 @@ export interface Attempt {
 }
 
 const QUIC = /quic:\s+connection from (\S+) (accepted|ended): \d+ held/;
-const REQUEST = /request:\s+(\S+) (\S+) from \S+ on (\S+): (\d+)/;
+export const REQUEST = /request:\s+(\S+) (\S+) from (\S+) on (\S+): (\d+)/;
 
 export function budget(log: ConnectionLog, from: number, to: number) {
   // The run's own connections: those accepted inside its window, by address and port.
@@ -344,9 +303,11 @@ export function budget(log: ConnectionLog, from: number, to: number) {
     if (event === "accepted") own.add(peer!);
     if (event === "ended") own.delete(peer!);
     counts.quic = Math.max(counts.quic, own.size);
-    const [request, method, path, endpoint, status] = REQUEST.exec(line) ?? [];
-    if (request) counts.requests++;
-    if (/^\/(ws|wt)\/ping$/.test(path ?? "") && /^(101|200)$/.test(status!)) counts.buses++;
+    const request = REQUEST.exec(line);
+    if (!request) continue;
+    counts.requests++;
+    const [, method, path, , endpoint, status] = request;
+    if (/^\/(ws|wt)\/ping$/.test(path!) && /^(101|200)$/.test(status!)) counts.buses++;
     const download = path === "/download" && method === "GET";
     const upload = path === "/upload" && method === "POST";
     if (download) counts.downloads++;
@@ -363,7 +324,7 @@ export function budget(log: ConnectionLog, from: number, to: number) {
 /** Starts a run; `end` waits until it ends, saved or not, with what it cost each server. */
 export async function start(page: Page, fleet: Fleet) {
   const marks = fleet.logs.map((log) => log.mark());
-  const workers = await page.evaluate<number>("window.__gmWorkers");
+  const workers = await page.evaluate<number>("window.workers.total");
   const startedAt = Date.now();
   await runButton(page, /^(Start test|Run again)$/).click();
   const running = () => page.evaluate(() => !!document.querySelector(".run-button.running"));
@@ -386,7 +347,7 @@ export async function start(page: Page, fleet: Fleet) {
         notice: await page.evaluate(
           () => document.querySelector(".gauge-footer")?.textContent?.trim() ?? "",
         ),
-        workers: (await page.evaluate<number>("window.__gmWorkers")) - workers,
+        workers: (await page.evaluate<number>("window.workers.total")) - workers,
         servers: fleet.servers.map((server, i) => {
           const counts = budget(fleet.logs[i]!, marks[i]!, fleet.logs[i]!.mark());
           const summary = summaries.find((entry) => entry.server.id === server.id);

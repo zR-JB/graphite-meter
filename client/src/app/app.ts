@@ -1,14 +1,13 @@
 // The application, wired once at boot; views read its signals and call its methods.
 import { planStreams } from "../engine/net/streams";
 import { readPageConfig, createPageSession } from "../engine/net/page";
-import { createServers, stageLimit } from "../engine/net/servers";
+import { createServers } from "../engine/net/servers";
 import { openProbeChannel } from "../engine/lanes/probes";
 import { mintUpload, openStage } from "../engine/lanes/stage";
-import type { LatencyBucket } from "../engine/measure/buckets";
 import { adaptWarmup, timeline } from "../engine/run/schedule";
 import { ROLES } from "../engine/types";
 import { pageMs } from "../lib/frame";
-import { computed, effect, signal, untrack, type Read } from "../lib/signal";
+import { batch, computed, effect, signal, untrack, type Read } from "../lib/signal";
 import { AUTH_ROUTES } from "../protocol/routes";
 import { savePlots } from "./history/plots";
 import { historyRecord } from "./history/records";
@@ -35,8 +34,7 @@ const local = () => {
 
 async function holdRun(signal: AbortSignal, queued: () => void): Promise<() => void> {
   if (!navigator.locks) return () => {};
-  let release = () => {};
-  const held = new Promise<void>((resolve) => (release = resolve));
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
   const take = (options: LockOptions) =>
     new Promise<boolean>((taken, failed) => {
       navigator.locks
@@ -65,21 +63,12 @@ export function createApp() {
   const saver = createHistorySaving(history, saving, window);
 
   const booted = signal(false);
-  /** A lapsed sign-in is being left: nothing checks or probes against it any more. */
-  const leaving = signal(false);
+  const signingOut = signal(false);
   const visible = signal(document.visibilityState === "visible");
   const online = signal(navigator.onLine);
   const latencyPin = signal<string | null>(null);
-  const idleSeries = new BucketSeries(IDLE_LIMIT);
-  const idle = {
-    server: null as string | null,
-    buckets: idleSeries.buckets,
-    version: signal(0),
-  };
-  const clearIdle = () => {
-    idleSeries.clear();
-    idle.version.set(idle.version.peek() + 1);
-  };
+  const idle = new BucketSeries(IDLE_LIMIT);
+  let idleServer: string | null = null;
   /** Whether a test runs or starts, bound once the run exists: the servers it needs are made first. */
   const busy = signal<() => boolean>(() => false);
 
@@ -89,27 +78,30 @@ export function createApp() {
     config: preferences.config,
     setTransports: (transports) =>
       preferences.set({ config: { ...preferences.config.peek(), transports } }),
-    active: computed(() => booted() && visible() && !leaving() && !busy()()),
+    active: computed(() => booted() && visible() && !signingOut() && !busy()()),
     busy: computed(() => busy()()),
     hidden: computed(() => !visible() && !busy()()),
     online,
     latencyPin,
     openProbeChannel,
     idleLatency(id, outcomes) {
-      if (id !== idle.server) {
-        idle.server = id;
-        idleSeries.clear();
-      }
-      for (const { observedAt, rttMs, timedOut } of outcomes)
-        idleSeries.upsert(idleBucket(observedAt, rttMs, timedOut));
-      idle.version.set(idle.version.peek() + 1);
+      batch(() => {
+        if (id !== idleServer) {
+          idleServer = id;
+          idle.clear();
+        }
+        for (const { observedAt, rttMs, timedOut } of outcomes)
+          idle.upsert(idleBucket(observedAt, rttMs, timedOut));
+      });
     },
     now: pageMs,
   });
 
   const limitError = computed(() => stageLimitError(preferences.config(), servers.stageLimit()));
   // What Start waits for: the servers, then each planned stage within every server's limit, then lanes that fit.
-  const blocker = computed(() => servers.blocker() || limitError() || servers.streamPlanError());
+  const blocker = computed(() =>
+    signingOut() ? "Signing out" : servers.blocker() || limitError() || servers.streamPlanError(),
+  );
   const run = createRun({
     preferences,
     blocker,
@@ -121,16 +113,7 @@ export function createApp() {
         : "";
     }),
     authorize: servers.authorize,
-    async prepare(signal, config) {
-      const ready = await servers.prepare(signal, config);
-      const limit = stageLimit(
-        ready.servers.map(({ server, discovery }) => ({ name: server.name, discovery })),
-      );
-      const refused = stageLimitError(config, limit);
-      if (!refused) return ready;
-      ready.release();
-      throw new Error(refused);
-    },
+    prepare: servers.prepare,
     lock: holdRun,
     fits: servers.fits,
     recheck: servers.recheck,
@@ -169,15 +152,16 @@ export function createApp() {
   busy.set(computed(() => run.running() || run.preparing()));
   const plannedSegments = computed(() => {
     const plan = run.running() ? run.plan() : null;
+    if (plan) return timeline(plan);
     const rttMs = servers.views().get(servers.latencyServer() ?? "")?.latency.path?.rttMs ?? 0;
-    return timeline(plan ?? adaptWarmup(run.upcoming(), rttMs));
+    return timeline(adaptWarmup(run.upcoming(), rttMs));
   });
   const plannedMs = computed(() => plannedSegments().at(-1)?.end ?? 0);
   // A run's latency replaces the idle series, and a newly shown server starts its own.
   const stopIdle = effect(() => {
     servers.latencyServer();
     run.running();
-    untrack(clearIdle);
+    idle.clear();
   });
 
   const onVisibility = () => {
@@ -185,48 +169,39 @@ export function createApp() {
     if (visible.peek()) servers.resume();
   };
   const onOnline = () => online.set(navigator.onLine);
-  document.addEventListener("visibilitychange", onVisibility);
-  window.addEventListener("online", onOnline);
-  window.addEventListener("offline", onOnline);
+  const events = new AbortController();
+  document.addEventListener("visibilitychange", onVisibility, events);
+  window.addEventListener("online", onOnline, events);
+  window.addEventListener("offline", onOnline, events);
 
-  const signingOut = signal(false);
-  const leave = () => {
+  async function signOut(): Promise<void> {
     signingOut.set(true);
     run.end("sign-in-required", "Signed out during the test");
-  };
-  /** Resolves, within a few seconds, once no run is live and the result shown is saved. */
-  const settled = () =>
-    new Promise<void>((resolve) => {
-      const finish = () => {
-        clearTimeout(timer);
-        stop();
-        resolve();
-      };
-      const timer = setTimeout(finish, SIGN_OUT_SAVE_MS);
-      const stop = effect(() => {
-        if (!run.running() && !saver.pending()) queueMicrotask(finish);
-      });
+    if (!run.running.peek() && !saver.pending.peek()) return;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const timer = setTimeout(resolve, SIGN_OUT_SAVE_MS);
+    const stop = effect(() => {
+      if (!run.running() && !saver.pending()) resolve();
     });
-  // A lapsed sign-in ends the run, keeps what it can, and leaves for sign-in once.
-  const stopSessionEnd = effect(() => {
+    await promise;
+    clearTimeout(timer);
+    stop();
+  }
+
+  function expired() {
     const reason = session.ended();
     if (!reason || signingOut.peek()) return;
-    untrack(() => {
-      leaving.set(true);
-      leave();
-    });
-    void settled().then(() => {
+    void untrack(signOut).then(() => {
       dispose();
       location.replace(`${AUTH_ROUTES.login}?reason=${encodeURIComponent(reason)}`);
     });
-  });
+  }
+  const stopSessionEnd = effect(expired);
 
   function dispose(): void {
     stopIdle();
     stopSessionEnd();
-    document.removeEventListener("visibilitychange", onVisibility);
-    window.removeEventListener("online", onOnline);
-    window.removeEventListener("offline", onOnline);
+    events.abort();
     run.dispose();
     servers.dispose();
     saver.dispose();
@@ -238,6 +213,7 @@ export function createApp() {
     page,
     session,
     preferences,
+    units: computed(() => ({ base: preferences.unitBase(), kind: preferences.unitKind() })),
     servers,
     run,
     history,
@@ -249,26 +225,19 @@ export function createApp() {
     plannedMs,
     plannedSegments,
     latencyPin,
-    /** The latency server's idle probes between runs; `version` bumps when `buckets` changes in place. */
-    idle: idle as {
-      readonly buckets: readonly LatencyBucket[];
-      readonly version: typeof idle.version;
-    },
+    idle: { buckets: idle.buckets, version: idle.version as Read<number> },
     boot() {
       if (booted.peek()) return;
       booted.set(true);
       void servers.load();
     },
-    /** Before the sign-out form leaves: a running test ends, the result's write gets a few seconds, and nothing leaves for sign-in. */
-    async signOut(): Promise<void> {
-      leave();
-      await settled();
-    },
-    /** Leaving for sign-out or an ended sign-in, which unload no longer asks about. */
+    signOut,
     signingOut: signingOut as Read<boolean>,
-    /** A sign-out given up: the page goes on, and an ended sign-in leaves for sign-in again. */
     stay(): void {
-      signingOut.set(false);
+      batch(() => {
+        signingOut.set(false);
+        expired();
+      });
     },
     dispose,
   };

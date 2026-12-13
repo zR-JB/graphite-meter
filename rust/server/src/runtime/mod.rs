@@ -14,13 +14,16 @@ use crate::{
         tls::{self, Certificates},
     },
 };
-use futures_util::{StreamExt, future::OptionFuture, stream::FuturesUnordered};
+use futures_util::{
+    StreamExt,
+    future::{BoxFuture, OptionFuture},
+    stream::FuturesUnordered,
+};
 use graphite_meter_net::Pool;
 use std::{
     future::Future,
     io,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
-    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -63,8 +66,6 @@ impl Socket {
         }
     }
 }
-
-type Accepting<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 
 impl Server {
     /// Loads the certificate and binds every listener, HTTP/3 UDP on its TCP port; a failure closes those bound.
@@ -139,8 +140,8 @@ impl Server {
             break (app, listeners);
         };
         if oidc_only {
-            let discovery = app.auth().discover();
-            discovery
+            app.auth()
+                .discover()
                 .await
                 .map_err(|error| format!("OIDC discovery failed: {error}"))?;
         }
@@ -183,9 +184,9 @@ impl Server {
             listeners,
             certificates,
         } = self;
-        let shutdown = app.shutdown().clone();
-        let (pool, stopping, auth) = (&pool, &shutdown, app.auth().enabled());
-        let mut accepting = FuturesUnordered::<Accepting<'_>>::new();
+        let shutdown = app.shutdown().clone().drop_guard();
+        let (pool, auth) = (&pool, app.auth().enabled());
+        let mut accepting = FuturesUnordered::new();
         for Listening {
             endpoint,
             address,
@@ -203,7 +204,7 @@ impl Server {
                         buses: Handle::current(),
                     };
                     let serve = move |socket, peer| http1.connection(socket, peer);
-                    accepting.push(listen(app, socket, next, stopping, role, serve));
+                    accepting.push(listen(app, socket, next, role, serve));
                     ("tcp", String::new())
                 }
                 Socket::Http2(socket, tls) => {
@@ -212,7 +213,7 @@ impl Server {
                         tls,
                     };
                     let serve = move |socket, peer| http2.connection(socket, peer);
-                    accepting.push(listen(app, socket, next, stopping, role, serve));
+                    accepting.push(listen(app, socket, next, role, serve));
                     ("tcp", String::new())
                 }
                 Socket::Quic(quic) => {
@@ -223,21 +224,15 @@ impl Server {
                     // Each endpoint accepts, answers Retry and runs its connections on its own runtime.
                     for listener in quic.listeners {
                         let (runtime, http3) = (listener.runtime(), quic.http3.clone());
-                        let (app, stopping, next) =
-                            (app.clone(), shutdown.clone(), runtime.clone());
-                        let logged = app.clone();
-                        let serve = move |incoming, peer: SocketAddr| {
-                            let accepted = logged.quic_accepted(peer);
-                            let serving = http3.connection(incoming, peer);
-                            async move {
-                                let _accepted = accepted;
-                                serving.await;
-                            }
-                        };
-                        let serving = runtime.spawn(async move {
-                            let next = move || next.clone();
-                            listen(app, listener, next, &stopping, role, serve).await
-                        });
+                        let serve = move |incoming, peer| http3.connection(incoming, peer);
+                        let next = runtime.clone();
+                        let serving = runtime.spawn(listen(
+                            app.clone(),
+                            listener,
+                            move || next.clone(),
+                            role,
+                            serve,
+                        ));
                         accepting.push(Box::pin(async move {
                             serving.await.map_err(|error| format!("{role}: {error}"))?
                         }));
@@ -262,32 +257,23 @@ impl Server {
                 OptionFuture::from(app.config().verbose.then(|| log_verbose(&app))),
             )
         };
-        let background = async {
-            tokio::select! {
-                () = stopping.cancelled() => {}
-                _ = tasks => {}
+        log!(Info, "server", "ready");
+        let mut result = tokio::select! {
+            () = stop => Ok(()),
+            Some(ended) = accepting.next() => {
+                ended.and(Err("a listener stopped accepting; stopping the server".into()))
             }
+            _ = tasks => unreachable!("idle release runs until shutdown"),
         };
-        let serving = async {
-            log!(Info, "server", "ready");
-            let mut result = tokio::select! {
-                () = stop => Ok(()),
-                Some(ended) = accepting.next() => {
-                    ended.and(Err("a listener stopped accepting; stopping the server".into()))
-                }
-            };
-            log!(
-                Info,
-                "server",
-                "stop requested; closing listeners and draining connections"
-            );
-            shutdown.cancel();
-            while let Some(ended) = accepting.next().await {
-                result = result.and(ended);
-            }
-            result
-        };
-        let (result, ()) = tokio::join!(serving, background);
+        log!(
+            Info,
+            "server",
+            "stop requested; closing listeners and draining connections"
+        );
+        drop(shutdown);
+        while let Some(ended) = accepting.next().await {
+            result = result.and(ended);
+        }
         if result.is_ok() {
             log!(Info, "server", "stopped");
         }
@@ -295,22 +281,20 @@ impl Server {
     }
 }
 
-/// Accepts on `socket` until `stopping`, each connection holding its share on a runtime `runtime` names, then drains.
 fn listen<'a, L, F>(
     app: Arc<App>,
     socket: L,
     runtime: impl Fn() -> Handle + Send + 'a,
-    stopping: &'a CancellationToken,
     role: &'static str,
     serve: impl Fn(L::Connection, SocketAddr) -> F + Send + 'a,
-) -> Accepting<'a>
+) -> BoxFuture<'a, Result<(), String>>
 where
     L: Listen + Send + 'a,
     F: Future<Output = ()> + Send + 'static,
 {
     Box::pin(async move {
         let hold = |peer: SocketAddr| app.connection(peer.ip());
-        let serving = accept::serve(socket, runtime, stopping, hold, serve);
+        let serving = accept::serve(socket, runtime, app.shutdown(), hold, serve);
         serving.await.map_err(|error| format!("{role}: {error}"))
     })
 }
@@ -574,20 +558,22 @@ fn binary(bytes: u128) -> String {
 }
 
 #[cfg(test)]
-mod background_tests {
+mod tests {
     use super::*;
     use crate::config::{self, Loaded};
     use std::ffi::OsString;
     use tokio::time::advance;
 
-    fn app() -> App {
-        let none = |_: &str| None::<OsString>;
-        let Ok(Loaded::Config(config)) =
-            config::load(none, Vec::<OsString>::new(), &mut Vec::new())
-        else {
-            panic!("the default configuration loads");
+    fn config(env: &[(&str, &str)]) -> Config {
+        let lookup = |name: &str| {
+            env.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.into())
         };
-        App::new(*config, CancellationToken::new()).unwrap()
+        match config::load(lookup, Vec::<OsString>::new(), &mut Vec::new()) {
+            Ok(Loaded::Config(config)) => *config,
+            other => panic!("{other:?}"),
+        }
     }
 
     /// Lets the release loop run up to its next wait.
@@ -599,88 +585,52 @@ mod background_tests {
 
     #[tokio::test(start_paused = true)]
     async fn freed_memory_is_released_two_seconds_after_the_last_connection_closes() {
-        let app = app();
+        let app = App::new(config(&[]), CancellationToken::new()).unwrap();
         let releases = AtomicUsize::new(0);
         let peer = "192.0.2.1".parse().unwrap();
         let first = app.connection(peer).unwrap();
         let second = app.connection(peer).unwrap();
-        let released = || releases.load(Ordering::Relaxed);
+        let after = async |duration| {
+            settle().await;
+            advance(duration).await;
+            settle().await;
+            releases.load(Ordering::Relaxed)
+        };
         let releasing = release_when_idle(&app, || {
             releases.fetch_add(1, Ordering::Relaxed);
         });
         let test = async {
+            let millisecond = Duration::from_millis(1);
+            let half_second = Duration::from_millis(500);
             drop(first);
-            settle().await;
-            advance(IDLE_RELEASE * 2).await;
-            settle().await;
-            assert_eq!(released(), 0, "a connection remains");
+            assert_eq!(after(IDLE_RELEASE * 2).await, 0, "a connection remains");
             drop(second);
-            settle().await;
-            advance(IDLE_RELEASE - Duration::from_millis(1)).await;
-            settle().await;
-            assert_eq!(released(), 0);
-            advance(Duration::from_millis(1)).await;
-            settle().await;
+            assert_eq!(after(IDLE_RELEASE - millisecond).await, 0);
             assert_eq!(
-                released(),
+                after(millisecond).await,
                 1,
-                "two seconds after the last connection closed"
+                "two seconds after the last close"
             );
 
             let again = app.connection(peer).unwrap();
-            advance(IDLE_RELEASE * 3).await;
-            settle().await;
-            assert_eq!(
-                released(),
-                1,
-                "nothing is released while a connection is open"
-            );
+            assert_eq!(after(IDLE_RELEASE * 3).await, 1, "a connection is open");
             drop(again);
-            settle().await;
-            advance(IDLE_RELEASE).await;
-            settle().await;
-            assert_eq!(released(), 2);
-            advance(IDLE_RELEASE * 3).await;
-            settle().await;
-            assert_eq!(released(), 2, "once per idle period");
+            assert_eq!(after(IDLE_RELEASE).await, 2);
+            assert_eq!(after(IDLE_RELEASE * 3).await, 2, "once per idle period");
 
             for _ in 0..4 {
                 drop(app.connection(peer).unwrap());
-                settle().await;
-                advance(IDLE_RELEASE - Duration::from_millis(500)).await;
-                settle().await;
+                assert_eq!(
+                    after(IDLE_RELEASE - half_second).await,
+                    2,
+                    "short connections restart the wait"
+                );
             }
-            assert_eq!(
-                released(),
-                2,
-                "short connections every 1.5 s release nothing"
-            );
-            advance(Duration::from_millis(500)).await;
-            settle().await;
-            assert_eq!(released(), 3, "two seconds after the last of them");
+            assert_eq!(after(half_second).await, 3);
         };
         tokio::select! {
             () = releasing => unreachable!("the release loop runs until the server stops"),
             () = test => {}
-        }
-    }
-}
-
-#[cfg(test)]
-mod terms_tests {
-    use super::*;
-    use crate::config::{self, Loaded};
-    use std::ffi::OsString;
-
-    fn config(env: &[(&str, &str)]) -> Config {
-        let lookup = |name: &str| {
-            env.iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| value.into())
-        };
-        match config::load(lookup, Vec::<OsString>::new(), &mut Vec::new()) {
-            Ok(Loaded::Config(config)) => *config,
-            other => panic!("{other:?}"),
         }
     }
 

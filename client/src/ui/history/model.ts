@@ -1,7 +1,6 @@
 // History as data: columns and units, each row's words, day groups, the span, and how a change lands in a read list.
 import {
   HISTORY_LIMIT,
-  historyEntry,
   naturalDescending,
   type HistoryEntry,
   type HistorySort,
@@ -51,8 +50,6 @@ export const COLUMN: Record<
 
 export const sortLabel = (sort: HistorySort) => (sort === "date" ? "Date" : COLUMN[sort].label);
 
-const isLatency = (column: HistoryColumn) => column === "idle" || column === "loaded";
-
 export function orders(sort: HistorySort) {
   const descending = naturalDescending(sort);
   const [first, second] =
@@ -93,7 +90,7 @@ export function columnScales(
     }
     const sorted = values.subarray(0, count).sort();
     const peak = count ? sorted[count - 1]! : 0;
-    if (isLatency(column)) return { tier: null, peak, unit: "ms" };
+    if (column === "idle" || column === "loaded") return { tier: null, peak, unit: "ms" };
     if (!count) return { tier: null, peak, unit: "" };
     const tier = rateTier(sorted[count >> 1]!, units);
     return { tier, peak, unit: rateUnit(units, tier) };
@@ -266,8 +263,7 @@ function resultRow(entry: HistoryEntry, context: RowContext, days: Days): Row {
   });
   const label = [
     [exact, where, `${OUTCOME[outcome].label.toLowerCase()} result`].filter(Boolean).join(", "),
-    ...columns.map((column, index) => {
-      const { text, value, note, partial } = cells[index]!;
+    ...cells.map(({ column, text, value, note, partial }) => {
       const reading = `${COLUMN[column].label} ${text}${value === null ? "" : ` ${scales[column].unit}`}${partial ? ", partial" : ""}`;
       return note ? `${reading}, ${notePhrase(column, note)}` : reading;
     }),
@@ -305,21 +301,18 @@ function presentRow(entry: HistoryEntry, context: RowContext, days: Days): Row {
   }
 }
 
-/** Rows worded under one context, kept by id; a row stays the same object until what it shows changes. */
 export function rowPresenter(context: RowContext): (entry: HistoryEntry, days: Days) => Row {
-  const kept = new Map<string, { row: Row; days: Days }>();
-  return (listed, days) => {
-    // Results deleted or pruned while the list stays open leave their rows here; past twice the archive, start over.
-    if (kept.size > 2 * HISTORY_LIMIT) kept.clear();
-    const entry = kept.get(listed.id);
-    if (entry?.days === days) return entry.row;
-    let row = entry?.row ?? presentRow(listed, context, days);
-    if (entry) {
-      const { heading, primary } = dated(row.completedAt, context.byDay, days);
+  const kept = new WeakMap<HistoryEntry, { row: Row; days: Days }>();
+  return (entry, days) => {
+    const cached = kept.get(entry);
+    if (cached?.days === days) return cached.row;
+    let row = cached?.row ?? presentRow(entry, context, days);
+    if (cached) {
+      const { heading, primary } = dated(entry.completedAt, context.byDay, days);
       if (heading !== row.heading || (row.kind === "result" && primary !== row.primary))
         row = row.kind === "result" ? { ...row, heading, primary } : { ...row, heading };
     }
-    kept.set(listed.id, { row, days });
+    kept.set(entry, { row, days });
     return row;
   };
 }
@@ -373,7 +366,7 @@ export function applyChange(
 ): Listed {
   switch (change.type) {
     case "saved":
-      return { ...listed, records: withEntry(listed.records, historyEntry(change.record)) };
+      return { ...listed, records: withEntry(listed.records, change.entry) };
     case "deleted": {
       const gone = new Set(change.ids);
       return { ...listed, records: listed.records.filter(({ id }) => !gone.has(id)) };

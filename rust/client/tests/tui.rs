@@ -42,6 +42,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+const CHOOSER: [KeyCode; 4] = [
+    KeyCode::Char('s'),
+    KeyCode::Down,
+    KeyCode::Down,
+    KeyCode::Enter,
+];
+
 const FULL: Rect = Rect::new(0, 0, 160, 44);
 const SECOND: Duration = Duration::from_secs(1);
 const REST: Duration = Duration::from_millis(350);
@@ -250,12 +257,7 @@ fn ended(outcome: Outcome) -> Event {
 fn the_chooser_keeps_up_to_four_servers_and_none_takes_the_default_ones() {
     let (mut app, now) = app();
     app.event(&prepared(), now);
-    for code in [
-        KeyCode::Char('s'),
-        KeyCode::Down,
-        KeyCode::Down,
-        KeyCode::Enter,
-    ] {
+    for code in CHOOSER {
         press(&mut app, code, now);
     }
     assert!(shows(&mut app, now, "Test servers · 1 selected"));
@@ -270,12 +272,7 @@ fn the_chooser_keeps_up_to_four_servers_and_none_takes_the_default_ones() {
 
     let (mut app, now) = self::app();
     app.event(&prepared(), now);
-    for code in [
-        KeyCode::Char('s'),
-        KeyCode::Down,
-        KeyCode::Down,
-        KeyCode::Enter,
-    ] {
+    for code in CHOOSER {
         press(&mut app, code, now);
     }
     for _ in 0..4 {
@@ -309,31 +306,25 @@ fn explicit_origins_stay_only_while_the_one_checked_server_stays_selected() {
         latency_origin: None,
         ..explicit
     };
-    let chooser = [
-        KeyCode::Char('s'),
-        KeyCode::Down,
-        KeyCode::Down,
-        KeyCode::Enter,
-    ];
     let (space, down, enter) = (KeyCode::Char(' '), KeyCode::Down, KeyCode::Enter);
     let mut address = vec![KeyCode::Char('s'), KeyCode::Enter];
     address.extend([KeyCode::Backspace; 40]);
     address.extend("other.example".chars().map(KeyCode::Char));
     address.push(KeyCode::Enter);
     for (keys, servers, paths) in [
-        ([&chooser[..], &[enter]].concat(), vec![id("a")], &explicit),
+        ([&CHOOSER[..], &[enter]].concat(), vec![id("a")], &explicit),
         (
-            [&chooser[..], &[space, enter]].concat(),
+            [&CHOOSER[..], &[space, enter]].concat(),
             Vec::new(),
             &automatic,
         ),
         (
-            [&chooser[..], &[down, space, enter]].concat(),
+            [&CHOOSER[..], &[down, space, enter]].concat(),
             vec![id("a"), id("b")],
             &automatic,
         ),
         (
-            [&chooser[..], &[space, down, space, enter]].concat(),
+            [&CHOOSER[..], &[space, down, space, enter]].concat(),
             vec![id("b")],
             &automatic,
         ),
@@ -653,46 +644,33 @@ fn a_held_run_key_never_stops_the_test_it_started_and_a_second_tap_does() {
 #[test]
 fn esc_space_and_r_stop_a_run_after_esc_closes_a_sheet_and_quitting_reports_it() {
     let now = Instant::now();
-    let mut app = running(&["a"], &[(Stage::Download, SECOND * 10)], now);
-    assert_eq!(command(&press(&mut app, KeyCode::Esc, now)), &Command::Stop);
-    assert_eq!(
-        press(&mut app, KeyCode::Esc, now),
-        [],
-        "one stop is asked for once"
-    );
-    assert!(frame(&mut app, now).last().unwrap().starts_with("Stopping"));
-    for key in [KeyCode::Char(' '), KeyCode::Char('r')] {
+    for (sheet, key) in [
+        (None, KeyCode::Esc),
+        (None, KeyCode::Char(' ')),
+        (None, KeyCode::Char('r')),
+        (Some('s'), KeyCode::Char('r')),
+        (Some('s'), KeyCode::Esc),
+        (Some('d'), KeyCode::Esc),
+    ] {
         let mut app = running(&["a"], &[(Stage::Download, SECOND * 10)], now);
+        if let Some(sheet) = sheet {
+            press(&mut app, KeyCode::Char(sheet), now);
+            if key == KeyCode::Esc {
+                assert!(press(&mut app, key, now).is_empty());
+                assert!(!shows(&mut app, now, "esc close"));
+            }
+        }
         assert_eq!(
             command(&press(&mut app, key, now)),
             &Command::Stop,
-            "{key:?}"
+            "{sheet:?} {key:?}"
         );
+        assert!(
+            press(&mut app, key, now).is_empty(),
+            "one stop is asked for once"
+        );
+        assert!(frame(&mut app, now).last().unwrap().starts_with("Stopping"));
     }
-    let mut app = running(&["a"], &[(Stage::Download, SECOND * 10)], now);
-    press(&mut app, KeyCode::Char('d'), now);
-    assert_eq!(
-        press(&mut app, KeyCode::Esc, now),
-        [],
-        "esc closes Details first"
-    );
-    assert!(!shows(&mut app, now, "Details esc close"));
-    assert_eq!(command(&press(&mut app, KeyCode::Esc, now)), &Command::Stop);
-    let mut app = running(&["a"], &[(Stage::Download, SECOND * 10)], now);
-    press(&mut app, KeyCode::Char('s'), now);
-    assert_eq!(
-        command(&press(&mut app, KeyCode::Char('r'), now)),
-        &Command::Stop,
-        "r stops from Settings"
-    );
-    let mut app = running(&["a"], &[(Stage::Download, SECOND * 10)], now);
-    press(&mut app, KeyCode::Char('s'), now);
-    assert_eq!(
-        press(&mut app, KeyCode::Esc, now),
-        [],
-        "esc closes Settings first"
-    );
-    assert_eq!(command(&press(&mut app, KeyCode::Esc, now)), &Command::Stop);
     let (mut app, now) = self::app();
     app.event(&prepared(), now);
     assert_matches!(
@@ -799,6 +777,27 @@ fn a_first_start_asks_for_the_server_and_remembers_it_only_when_asked() {
         [Effect::Remember(kept.clone())],
         "a ready server is kept at once"
     );
+    assert_eq!(press(&mut app, KeyCode::Left, now), [Effect::Forget]);
+    press(&mut app, KeyCode::Up, now);
+    press(&mut app, KeyCode::Enter, now);
+    app.key(
+        KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        now,
+    );
+    app.input(Input::Paste("another.example".into()), now);
+    press(&mut app, KeyCode::Enter, now);
+    press(&mut app, KeyCode::Down, now);
+    assert!(app.event(&prepared(), now).is_empty());
+    assert!(
+        press(&mut app, KeyCode::Right, now).is_empty(),
+        "an earlier check cannot approve an edited address"
+    );
+    let edited = checked(app.tick(now + REST)).url.unwrap();
+    assert_eq!(
+        app.event(&prepared(), now + REST),
+        [Effect::Remember(edited)]
+    );
+
     let mut later = App::new(
         config(),
         Some(kept.clone()),
@@ -907,7 +906,7 @@ fn a_static_notice_wakes_once_and_stopping_ends_the_frame_clock() {
 #[test]
 fn idle_latency_fills_its_lane_live_from_the_replies() {
     let now = Instant::now();
-    let mut app = running(&["a"], &[(Stage::Latency, SECOND * 4)], now);
+    let mut app = running(&["a", "b"], &[(Stage::Latency, SECOND * 4)], now);
     measuring(&mut app, Stage::Latency, SECOND * 4, now);
     let mut latency = Latency::default();
     let mut probed = |app: &mut App, at: Duration, rtt: Option<Duration>| {
@@ -947,10 +946,31 @@ fn idle_latency_fills_its_lane_live_from_the_replies() {
     assert!(
         shows(&mut app, later, "Range 10.0 to 29.0 ms") && shows(&mut app, later, "Replies 20")
     );
-    assert!(
-        shows(&mut app, later, "1 timeout in a row"),
-        "the dial notes the streak"
+    let switch = KeyCode::Char('l');
+    assert!(shows(&mut app, later, "1 timeout in a row"));
+    press(&mut app, switch, later);
+    assert!(!shows(&mut app, later, "timeout in a row"));
+    let rtt = Duration::from_millis(42);
+    let mut other = Latency::default();
+    other.record(ProbeOutcome::Reply {
+        rtt,
+        handling: Duration::ZERO,
+    });
+    app.event(
+        &Event::Probes {
+            server: id("b"),
+            probes: Box::new([Probed {
+                at: SECOND * 3,
+                rtt: Some(rtt),
+            }]),
+            latency: other.summary(),
+        },
+        later,
     );
+    assert!(shows(&mut app, later, "42.0"));
+    press(&mut app, switch, later);
+    assert!(shows(&mut app, later, "1 timeout in a row"));
+    assert!(shows(&mut app, later, "19.5 ms"));
 }
 
 #[test]
@@ -1100,20 +1120,18 @@ fn a_confirmed_drop_reads_on_the_card_and_in_the_report_with_its_time_and_both_r
 }
 
 fn result_of(stage: Stage) -> StageResult {
+    let transfer = Throughput {
+        rate: Some(Rate {
+            mean: 12.5e6,
+            peak: 13e6,
+        }),
+        bytes: 125_000_000,
+    };
     StageResult {
         stage,
         measured: SECOND * 10,
         stopped: false,
-        throughput: Dir {
-            down: Some(Throughput {
-                rate: Some(Rate {
-                    mean: 12.5e6,
-                    peak: 13e6,
-                }),
-                bytes: 125_000_000,
-            }),
-            up: None,
-        },
+        throughput: Dir::from_fn(|direction| stage.moves(direction).then_some(transfer)),
         servers: Vec::new(),
         failures: Vec::new(),
     }
@@ -1159,8 +1177,7 @@ fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
             "{frame}"
         );
     }
-    let mut result = result_of(Stage::Bidirectional);
-    result.throughput.up = result.throughput.down;
+    let result = result_of(Stage::Bidirectional);
     let end = now + SECOND * 10;
     app.event(&Event::StageFinished(result), end);
     app.event(&ended(Outcome::Complete), end);
@@ -1195,9 +1212,6 @@ fn short_and_long_stages_end_at_their_own_tick_on_the_same_clock() {
         measuring(&mut app, stage, duration, now);
         let mut result = result_of(stage);
         result.measured = duration;
-        if stage == Stage::Upload {
-            result.throughput.up = result.throughput.down.take();
-        }
         let rates = Dir {
             down: result.throughput.down.map(|_| 12.5e6),
             up: result.throughput.up.map(|_| 12.5e6),
@@ -1243,11 +1257,7 @@ fn equal_rates_are_selectable_without_changing_the_plan() {
     );
     for stage in [Stage::Download, Stage::Upload] {
         measuring(&mut app, stage, SECOND, now);
-        let mut result = result_of(stage);
-        if stage == Stage::Upload {
-            result.throughput.up = result.throughput.down.take();
-        }
-        app.event(&Event::StageFinished(result), now);
+        app.event(&Event::StageFinished(result_of(stage)), now);
     }
     app.event(&ended(Outcome::Complete), now);
     let at = now + SECOND;
@@ -1266,13 +1276,11 @@ fn a_result_change_reverses_from_the_displayed_arc_and_settles_after_a_pause() {
     for (stage, duration) in plan {
         measuring(&mut app, stage, duration, now);
         let mut result = result_of(stage);
-        if stage == Stage::Upload {
-            let mut up = result.throughput.down.take().unwrap();
+        if let Some(up) = &mut result.throughput.up {
             up.rate = Some(Rate {
                 mean: 125e6,
                 peak: 130e6,
             });
-            result.throughput.up = Some(up);
         }
         app.event(&Event::StageFinished(result), now);
     }
@@ -1298,7 +1306,9 @@ fn the_dial_identifies_a_lone_direction_in_a_failed_bidirectional_stage() {
     let mut app = running(&["a"], &[(Stage::Bidirectional, SECOND * 10)], now);
     measuring(&mut app, Stage::Bidirectional, SECOND * 10, now);
     let end = now + SECOND * 10;
-    app.event(&Event::StageFinished(result_of(Stage::Bidirectional)), end);
+    let mut failed = result_of(Stage::Bidirectional);
+    failed.throughput.up = None;
+    app.event(&Event::StageFinished(failed), end);
     app.event(&ended(Outcome::Failed), end);
     assert!(shows(&mut app, end + SECOND, "↓ Download only"));
 }
@@ -1350,12 +1360,8 @@ fn issues_and_a_blocked_start_read_as_the_browser_says_them() {
     };
     app.event(&Event::ServerFailed(alone.clone()), now);
     assert!(shows(&mut app, now, "Download: Connection lost"));
-    let mut buffer = Buffer::empty(Rect::new(0, 0, 110, 36));
-    app.draw(&mut buffer, now);
-    let bar: String = buffer.content()[110 * 35..]
-        .iter()
-        .map(Cell::symbol)
-        .collect();
+    let rows = rows_at(&mut app, now, Rect::new(0, 0, 110, 36));
+    let bar = rows.last().unwrap();
     assert!(
         bar.contains("Download: Connection lost")
             && bar.contains("stop test")
@@ -1483,11 +1489,6 @@ fn a_stage_without_a_selected_server_is_partial_and_says_who_it_lacks() {
     app.event(&Event::StageFinished(download), now);
     measuring(&mut app, Stage::Upload, SECOND * 10, now);
     let upload = StageResult {
-        stage: Stage::Upload,
-        throughput: Dir {
-            down: None,
-            up: result_of(Stage::Download).throughput.down,
-        },
         servers: vec![own("a", false)],
         ..result_of(Stage::Upload)
     };

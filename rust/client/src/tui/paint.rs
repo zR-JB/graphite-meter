@@ -1,13 +1,11 @@
 //! Draws into a frame's buffer and records the regions a pointer can press.
 use super::Target;
 use crate::text::{Color, Line, Profile, Style};
-use graphite_meter_proto::text::safe;
 use ratatui_core::{
     buffer::Buffer,
     layout::Rect,
     style::{Color as Paint, Modifier},
 };
-use std::borrow::Cow;
 
 const BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
 
@@ -75,15 +73,7 @@ impl<'a> Canvas<'a> {
             if at >= end {
                 break;
             }
-            let text: Cow<'_, str> = match span.text.chars().all(safe) {
-                true => Cow::Borrowed(&span.text),
-                false => Cow::Owned(
-                    span.text
-                        .chars()
-                        .map(|c| if safe(c) { c } else { ' ' })
-                        .collect(),
-                ),
-            };
+            let text = span.printable();
             let style = self.painted(span.style);
             (at, _) = self
                 .buffer

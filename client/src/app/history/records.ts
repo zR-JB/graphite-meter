@@ -19,6 +19,7 @@ import {
 import { STAGES, type Stage, type TransferStage } from "../../engine/run/schedule";
 import type { HttpProtocol } from "../../engine/types";
 import { isRecord } from "../../lib/decode";
+import type { HistoryColumn } from "../preferences";
 import type { SavedPlots } from "./plots";
 
 export const HISTORY_LIMIT = 2_000;
@@ -61,13 +62,20 @@ function createUuid(): string {
 }
 
 /** Stored leaves are finite numbers, text up to 2,048 characters, booleans or null; at most 512 entries, 8 deep. */
-function plain(value: unknown, depth = 0): boolean {
+function plain(value: unknown, depth = 0, checked = new WeakMap<object, number>()): boolean {
   if (value == null || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value);
   if (typeof value === "string") return value.length <= 2_048;
   if (typeof value !== "object" || depth > 8) return false;
+  // IndexedDB preserves shared references. A repeated subtree needs checking only at a greater depth.
+  if ((checked.get(value) ?? -1) >= depth) return true;
+  checked.set(value, depth);
+  if (!Array.isArray(value)) {
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return false;
+  }
   const entries = Array.isArray(value) ? value : Object.values(value);
-  return entries.length <= 512 && entries.every((entry) => plain(entry, depth + 1));
+  return entries.length <= 512 && entries.every((entry) => plain(entry, depth + 1, checked));
 }
 
 // Checked in place rather than decoded, and only the fields History's views dereference.
@@ -78,10 +86,7 @@ const nullable =
   (check: Check): Check =>
   (value) =>
     value == null || check(value);
-const orNull =
-  (check: Check): Check =>
-  (value) =>
-    value === null || check(value);
+const nullableNumber: Check = (value) => value === null || finite(value);
 const among =
   (values: readonly unknown[]): Check =>
   (value) =>
@@ -103,6 +108,13 @@ const PROTOCOLS: readonly HttpProtocol[] = ["http1", "http2", "http3", "negotiat
 
 /** The fields History's views dereference, as this build saves them, or (`upgraded` false) as any release did. */
 function recordShape(upgraded: boolean): Check {
+  const wire = nullable(
+    shape({
+      totalMultiplier: finite,
+      mtuBytes: finite,
+      factors: list(shape({ label: text, contributionPct: finite })),
+    }),
+  );
   const rate = nullable(
     shape({
       reportedBytesPerSec: finite,
@@ -113,20 +125,38 @@ function recordShape(upgraded: boolean): Check {
       changes: nullable(
         list(shape({ atMs: finite, fromBytesPerSec: finite, toBytesPerSec: finite })),
       ),
-      wire: nullable(
-        shape({
-          totalMultiplier: finite,
-          mtuBytes: finite,
-          factors: list(shape({ label: text, contributionPct: finite })),
-        }),
-      ),
+      wire,
     }),
   );
   const measured = {
     latency: nullable(
-      shape({ reportedMs: finite, ...(upgraded ? { stabilityPct: orNull(finite) } : {}) }),
+      shape({
+        reportedMs: finite,
+        jitterMs: nullable(finite),
+        ...(upgraded ? { stabilityPct: nullableNumber } : {}),
+      }),
     ),
-    latencyByStage: perStage(nullable(shape({ p50Ms: nullable(finite), probeCount: finite }))),
+    latencyByStage: perStage(
+      nullable(
+        shape({
+          minMs: nullable(finite),
+          maxMs: nullable(finite),
+          p10Ms: nullable(finite),
+          p50Ms: nullable(finite),
+          p90Ms: nullable(finite),
+          p95Ms: nullable(finite),
+          jitterMs: nullable(finite),
+          probeCount: finite,
+          timeoutCount: nullable(finite),
+          unresolvedCount: nullable(finite),
+          sendFailureCount: nullable(finite),
+          accountingComplete: nullable((value) => typeof value === "boolean"),
+          reflectorTiming: nullable(
+            shape({ sampleCount: finite, meanRawRttMs: finite, meanHandlingMs: finite }),
+          ),
+        }),
+      ),
+    ),
     addedLatency: nullable(
       shape({
         download: nullable(finite),
@@ -136,12 +166,12 @@ function recordShape(upgraded: boolean): Check {
     ),
     download: rate,
     upload: rate,
-    bidirectional: nullable(shape({ down: rate, up: rate })),
+    bidirectional: nullable(shape({ down: rate, up: rate, wire })),
   };
   const stages = upgraded ? perStage(among(STATUSES)) : isRecord;
   return shape({
     schemaVersion: (value) => value === (upgraded ? 6 : 5),
-    id: text,
+    id: (id) => typeof id === "string" && id.isWellFormed(),
     completedAt: (value) => typeof value === "number" && Math.abs(value) <= 8.64e15,
     build: text,
     ...(upgraded ? {} : { engine: text }),
@@ -152,7 +182,8 @@ function recordShape(upgraded: boolean): Check {
       durationMs: finite,
       multiServer: shape({
         latencyFocus: text,
-        selection: list(shape({ id: text, name: text, url: text })),
+        participants: list(text),
+        selection: list(shape({ id: text, name: text, url: text, location: nullable(text) })),
         servers: list(
           shape({
             ...measured,
@@ -160,6 +191,8 @@ function recordShape(upgraded: boolean): Check {
             ...(upgraded ? { engineVersion: nullable(text) } : {}),
             throughput: shape({
               transport: text,
+              browserProtocol: nullable(text),
+              clientIpVersion: nullable(among([4, 6])),
               ...(upgraded ? { protocol: among(PROTOCOLS) } : {}),
             }),
             latencyTarget: nullable(shape({ transport: text })),
@@ -170,7 +203,9 @@ function recordShape(upgraded: boolean): Check {
         failures: list(
           shape({
             serverId: text,
-            stage: (value) => STAGES.includes(value as Stage),
+            stage: among(STAGES),
+            message: nullable(text),
+            detail: nullable(text),
             reason: text,
           }),
         ),
@@ -221,68 +256,32 @@ const NAMED: Record<string, HttpProtocol> = {
   h3: "http3",
 };
 
-// Older builds saved no peak without a 500 ms window; this build's peak never falls below the headline.
-const lane = <T extends Omit<ThroughputResult, "quietTotalMs"> | null>(saved: T): T =>
-  saved && {
-    ...saved,
-    peakBytesPerSec: Number.isFinite(saved.peakBytesPerSec)
-      ? saved.peakBytesPerSec
-      : saved.reportedBytesPerSec,
-  };
-const latency = (saved: LatencyResult | null): LatencyResult | null =>
-  saved && { ...saved, stabilityPct: saved.stabilityPct ?? null };
-const stageStatuses = (saved: Record<Stage, StageStatus>) =>
-  Object.fromEntries(
-    STAGES.map((stage) => [stage, STATUSES.includes(saved[stage]) ? saved[stage] : "not-run"]),
-  ) as Record<Stage, StageStatus>;
-
 type Schema5 = Omit<HistoryRecord, "schemaVersion"> & { schemaVersion: 5; engine: string };
 
-/** Older builds left out a peak, wire model or latency stability, named HTTP versions, and kept one engine version. */
-function current({ result, engine, ...record }: Schema5): HistoryRecord {
-  const { download, upload, bidirectional, multiServer } = result;
-  const owner =
-    multiServer.servers.find(({ server }) => server.id === multiServer.latencyFocus) ??
-    multiServer.servers[0];
-  return {
-    ...record,
-    schemaVersion: 6,
-    result: {
-      ...result,
-      latency: latency(result.latency),
-      download: download && { ...lane(download), wire: download.wire ?? null },
-      upload: upload && { ...lane(upload), wire: upload.wire ?? null },
-      bidirectional: bidirectional && {
-        ...bidirectional,
-        down: lane(bidirectional.down),
-        up: lane(bidirectional.up),
-        wire: bidirectional.wire ?? null,
-      },
-      stages: stageStatuses(result.stages),
-      multiServer: {
-        ...multiServer,
-        servers: multiServer.servers.map((server) => ({
-          ...server,
-          ...(server === owner && engine !== "unknown" ? { engineVersion: engine } : {}),
-          throughput: {
-            ...server.throughput,
-            protocol: Object.hasOwn(NAMED, server.throughput.protocol)
-              ? NAMED[server.throughput.protocol]!
-              : "negotiated",
-          },
-          latency: latency(server.latency),
-          download: lane(server.download),
-          upload: lane(server.upload),
-          bidirectional: server.bidirectional && {
-            ...server.bidirectional,
-            down: lane(server.bidirectional.down),
-            up: lane(server.bidirectional.up),
-          },
-          stages: stageStatuses(server.stages),
-        })),
-      },
-    },
-  };
+function current({ result: saved, engine, ...record }: Schema5): HistoryRecord {
+  const result = structuredClone(saved);
+  const { servers, latencyFocus } = result.multiServer;
+  const owner = servers.find(({ server }) => server.id === latencyFocus) ?? servers[0];
+  if (owner && engine !== "unknown") owner.engineVersion = engine;
+  for (const { throughput } of servers) {
+    const { protocol } = throughput;
+    throughput.protocol = Object.hasOwn(NAMED, protocol) ? NAMED[protocol]! : "negotiated";
+  }
+  for (const measured of [result, ...servers]) {
+    const { latency, download, upload, bidirectional, stages } = measured;
+    if (latency) latency.stabilityPct ??= null;
+    for (const lane of [download, upload, bidirectional?.down, bidirectional?.up])
+      if (lane && !Number.isFinite(lane.peakBytesPerSec))
+        lane.peakBytesPerSec = lane.reportedBytesPerSec;
+    measured.stages = Object.fromEntries(
+      STAGES.map((stage) => [stage, STATUSES.includes(stages[stage]) ? stages[stage] : "not-run"]),
+    ) as Record<Stage, StageStatus>;
+  }
+  for (const stage of LOADED) {
+    const measured = result[stage];
+    if (measured) measured.wire ??= null;
+  }
+  return { ...record, schemaVersion: 6, result };
 }
 
 /** Schema 4 as older builds saved it: one server's stages side by side, or with a result per server. */
@@ -469,7 +468,7 @@ function lift(saved: Schema4): Schema5 {
   };
 }
 
-export type HistorySort = "date" | "download" | "upload" | "bidirectional" | "idle" | "loaded";
+export type HistorySort = "date" | HistoryColumn;
 
 /** Latency reads best lowest first; dates and rates highest first. */
 export const naturalDescending = (sort: HistorySort) => sort !== "idle" && sort !== "loaded";
@@ -493,7 +492,7 @@ export interface HistoryEntry {
   loadedStage: TransferStage | null;
   /** The one direction a bidirectional stage kept, when it kept only one. */
   lone: "down" | "up" | null;
-  keys: Record<HistorySort, number | null>;
+  keys: Record<HistoryColumn, number | null>;
 }
 
 const LOADED = ["download", "upload", "bidirectional"] as const;
@@ -536,7 +535,6 @@ export function historyEntry(record: HistoryRecord): HistoryEntry {
     loadedStage,
     lone: (down == null) === (up == null) ? null : down == null ? "up" : "down",
     keys: {
-      date: record.completedAt,
       download: result.download?.reportedBytesPerSec ?? null,
       upload: result.upload?.reportedBytesPerSec ?? null,
       // A large surviving lane must not outrank a complete bidirectional result.
@@ -554,7 +552,8 @@ export function sortHistory(
   descending: boolean,
 ): HistoryEntry[] {
   return entries.toSorted((a, b) => {
-    const [x, y] = [a.keys[sort], b.keys[sort]];
+    const x = sort === "date" ? a.completedAt : a.keys[sort];
+    const y = sort === "date" ? b.completedAt : b.keys[sort];
     if (x === y) return b.completedAt - a.completedAt || b.id.localeCompare(a.id);
     if (x === null || y === null) return x === null ? 1 : -1;
     return descending ? y - x : x - y;

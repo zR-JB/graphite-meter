@@ -54,6 +54,8 @@ function lanes(servers: PlanServer[], activity: Activity, policy: TestConfig["tr
 test("single-server lanes respect connection slots, feed transport and lease limits", () => {
   const h1 = server("A", "http1");
   const h2 = server("A", "http2");
+  const limited = server("B", "http2");
+  limited.discovery.maxMeasurements = 8;
   const negotiated = server("A", "negotiated");
   const session = server("A", "http3", { transport: "webtransport" });
   const both = stage(["down", "up"]);
@@ -71,7 +73,10 @@ test("single-server lanes respect connection slots, feed transport and lease lim
     [session, both, auto(6), 1, 1],
     [session, stage(["down"]), forced(20), 16, 0],
     [h2, both, forced(12), 12, 12],
-    [h2, both, forced(128), 15, 15],
+    [h2, both, forced(128), 15, 14],
+    [limited, upload, forced(8), 0, 5],
+    [limited, download, forced(8), 7, 0],
+    [limited, both, auto(6), 1, 4],
     [h1, download, forced(12), 6, 0],
     [negotiated, both, forced(8), 2, 2],
   ] as const)

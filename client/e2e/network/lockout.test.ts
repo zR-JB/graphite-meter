@@ -14,19 +14,15 @@ import { expect, test } from "../webview";
 test(
   "T0: four WebTransport runs in one page after gaps of 5, 16, 20 and 60 s measure every stage",
   async (page) => {
-    const fleet = await shapedFleet([link(20, 200)], { signIn: true });
-    try {
-      await openApp(page, fleet, runConfig("transport:webtransport"));
-      const runs: Attempt[] = [];
-      for (const gap of [5, 16, 20, 60]) {
-        await Bun.sleep(gap * 1000);
-        runs.push(await attempt(page, fleet));
-      }
-      expect(runs.map(measured)).toEqual(runs.map(() => ({ outcome: "complete", failures: [] })));
-      checkBudget(runs);
-    } finally {
-      await fleet.close();
+    await using fleet = await shapedFleet([link(20, 200)], { signIn: true });
+    await openApp(page, fleet, runConfig("transport:webtransport"));
+    const runs: Attempt[] = [];
+    for (const gap of [5, 16, 20, 60]) {
+      await Bun.sleep(gap * 1000);
+      runs.push(await attempt(page, fleet));
     }
+    expect(runs.map(measured)).toEqual(runs.map(() => ({ outcome: "complete", failures: [] })));
+    checkBudget(runs);
   },
   { timeout: 300_000 },
 );

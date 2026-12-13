@@ -120,6 +120,7 @@ impl Http3 {
         arrival: Arrival,
         peer: SocketAddr,
     ) -> impl Future<Output = ()> + Send + use<> {
+        let accepted = self.app.quic_accepted(peer);
         let floor = floor_bytes(self.certificates.handshake_bytes());
         let budget = self
             .app
@@ -133,6 +134,7 @@ impl Http3 {
             handshake,
         } = arrival;
         async move {
+            let _accepted = accepted;
             let _occupant = occupant;
             let Some((budget, config)) = budget else {
                 return incoming.refuse();

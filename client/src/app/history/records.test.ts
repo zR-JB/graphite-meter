@@ -3,6 +3,7 @@ import type { LatencySummary } from "../../engine/measure/latency";
 import type { WireModel } from "../../engine/measure/overhead";
 import type { RunResult, StagePlans } from "../../engine/run/result";
 import type { Stage } from "../../engine/run/schedule";
+import { flat } from "./fixtures.testutil";
 import {
   historyRecord,
   readHistoryRecord,
@@ -184,11 +185,17 @@ test("a stored row is readable only when every field History dereferences holds,
     expect(readHistoryRecord(altered(full, path, value)), path).not.toBeNull();
   for (const [path, value] of [
     ["schemaVersion", 5],
+    ["id", String.fromCharCode(0xd800)],
+    ["result.multiServer.participants", 123],
+    ["result.bidirectional.wire", { factors: 1 }],
+    ["result.latency.jitterMs", "2.1"],
     ["completedAt", 8.64e15 + 1],
     ["result.outcome", "aborted"],
     ["result.durationMs", "31000"],
     ["result.latency.stabilityPct", undefined],
     ["result.latencyByStage.upload.p50Ms", "25"],
+    ["result.latencyByStage.upload.timeoutCount", "10"],
+    ["result.latencyByStage.download.reflectorTiming", {}],
     ["result.addedLatency.download", "18"],
     ["result.download.peakBytesPerSec", null],
     ["result.download.wire.factors.0.contributionPct", null],
@@ -207,6 +214,7 @@ test("a stored row is readable only when every field History dereferences holds,
     ["result.startedAt", Number.POSITIVE_INFINITY],
     ["result.multiServer.failures.0.atMs", Number.NaN],
     ["extra", 1n],
+    ["extra", new Uint8Array(8)],
   ] as const)
     expect(readHistoryRecord(altered(full, path, value)), path).toBeNull();
   for (const value of [null, "record", [full]]) expect(readHistoryRecord(value)).toBeNull();
@@ -222,43 +230,31 @@ const v5 = {
 
 /** Frankfurt measured every stage; Oslo, as older builds saved it, lost in Download and absent after it, or dropped at Start. */
 function twoServers(oslo: "left" | "dropped", schemaVersion: 5 | 6): unknown {
-  const { engineVersion: _, ...frankfurt } = {
-    ...full.result.multiServer.servers[0]!,
-    stages: { ...stages, bidirectional: "complete" },
-  };
-  const osloId = { id: "b", name: "Oslo", url: "https://b.example" };
-  const left = {
-    ...frankfurt,
-    server: osloId,
-    upload: null,
-    bidirectional: null,
-    stages: {
-      ...frankfurt.stages,
-      download: "failed",
-      upload: "not-run",
-      bidirectional: "not-run",
-    },
-  };
-  const failure = { ...full.result.multiServer.failures[0]!, serverId: "b", stage: "download" };
-  const servers = oslo === "left" ? [frankfurt, left] : [frankfurt];
-  return {
-    ...full,
-    ...(schemaVersion === 5 && { schemaVersion, engine: "1.2.3" }),
-    result: {
-      ...full.result,
-      stages: { ...stages, download: "partial", bidirectional: "complete" },
-      outcome: "partial",
-      multiServer: {
-        ...full.result.multiServer,
-        selection: [identity, osloId],
-        servers:
-          schemaVersion === 5
-            ? servers
-            : servers.map((each) => ({ ...each, engineVersion: "1.2.3" })),
-        failures: [failure],
+  const row = structuredClone(schemaVersion === 5 ? v5 : full);
+  const { result } = row;
+  const { selection, servers, failures } = result.multiServer;
+  const second = { id: "b", name: "Oslo", url: "https://b.example" };
+  selection.push(second);
+  const frankfurt = servers[0]!;
+  frankfurt.stages.bidirectional = "complete";
+  result.stages.download = "partial";
+  result.stages.bidirectional = "complete";
+  failures[0]!.serverId = "b";
+  failures[0]!.stage = "download";
+  if (oslo === "left")
+    servers.push({
+      ...frankfurt,
+      server: second,
+      upload: null,
+      bidirectional: null,
+      stages: {
+        ...frankfurt.stages,
+        download: "failed",
+        upload: "not-run",
+        bidirectional: "not-run",
       },
-    },
-  };
+    });
+  return row;
 }
 
 test("an older record's failure reads as a sentence naming its server and stage, its own text kept as detail", () => {
@@ -374,62 +370,9 @@ test("schema 5's engine version moves to the server it belonged to: the latency 
   ]);
 });
 
-const lane4 = (center: number) => ({
-  min: 9,
-  max: 30,
-  p10: 10,
-  p90: 20,
-  center,
-  jitter: 2,
-  timeoutRatio: 0,
-  accountingComplete: true,
-  count: 50,
-  timeoutCount: 1,
-  unresolvedCount: 2,
-  sendFailureCount: 3,
-});
-const breakdown = { factors: [], mtuBytes: 1_500, transport: "http2" };
-const latency4 = { reportedMs: 12, jitterMs: 2, stabilityScore: 1, band: "high" };
-const download4 = {
-  reportedBytesPerSec: 1_000,
-  peakBytesPerSec: 1_100,
-  totalBytes: 5_000,
-  stabilityPct: 3,
-};
-const flat = {
-  schemaVersion: 4,
-  id: "old",
-  startedAt: 100,
-  completedAt: 200,
-  durationMs: 100,
-  stages: {
-    latency: {
-      status: "complete",
-      result: latency4,
-      lanes: { ...none, latency: lane4(12), download: lane4(18) },
-    },
-    download: { status: "complete", result: download4 },
-    upload: { status: "failed", result: null },
-    bidirectional: { status: "not-run", down: null, up: null },
-  },
-  bufferbloat: { idleMs: 12, loadedMs: 18, increaseMs: 6, grade: "A", addedMs: { download: 6 } },
-  totalBytes: 5_000,
-  server: { name: "Home", location: "Here", engine: "e4" },
-  transport: {
-    throughput: { protocol: "h2", kind: "fetch-stream" },
-    latency: { protocol: null, kind: "websocket" },
-  },
-  ipVersion: 6,
-  client: { build: "v0.8.6" },
-  failures: [{ stage: "upload", direction: "up", reason: "timeout" }],
-  wireEstimates: {
-    version: 2,
-    breakdown: { download: breakdown, upload: null, bidirectional: breakdown },
-    downloadBytesPerSec: 1_050,
-    uploadBytesPerSec: null,
-    bidirectionalBytesPerSec: 3_300,
-  },
-};
+const { result: download4 } = flat.stages.download;
+const { download: breakdown } = flat.wireEstimates.breakdown;
+
 test("a schema 4 row keeps measured lanes, probe accounting, wire model and outcome", () => {
   const migrated = upgradeRecord(flat)!;
   expect(readHistoryRecord(migrated)).not.toBeNull();

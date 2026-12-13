@@ -101,7 +101,7 @@ export function statusLabel(
   if (preparation === "failed") return PHASE["start-failed"];
   if (preparation === "waiting") return PHASE.waiting;
   if (preparation === "authenticating") return PHASE.authenticating;
-  if (preparation === "checking" || preparation === "launching") return PHASE.connecting;
+  if (preparation === "checking") return PHASE.connecting;
   if (phase === "complete") return result ? runWord(result).label : OUTCOME.complete.label;
   if (phase === "aborted") return PHASE.stopped;
   return PHASE[phase];
@@ -131,21 +131,6 @@ export const runWord = (result: RunResult): Word =>
 /** A stage the next run includes but the shown run did not run, as its chip names it. */
 export const NEXT_RUN = { label: "Next test", tone: null } as const satisfies Word;
 export const NEXT_TEST = "Applies to the next test";
-
-/** States a chip's tag names in place of its time. */
-export const TAGGED: ReadonlySet<StageState> = new Set([
-  "partial",
-  "failed",
-  "stopped",
-  "unreached",
-]);
-
-/** The word on a chip's tag: off, queued for the next test, or how its stage fared; null leaves its time or check. */
-export function chipTag(state: StageState, selected: boolean, nextRun: boolean): string | null {
-  if (!selected) return STAGE_STATE.skipped.label;
-  if (nextRun) return NEXT_RUN.label;
-  return TAGGED.has(state) ? STAGE_STATE[state].label : null;
-}
 
 /** What the runner has said about one stage of the shown run. */
 export interface StageFacts {

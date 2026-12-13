@@ -2,7 +2,7 @@
 
 use super::{
     App, Connection,
-    finalize::{close, harden},
+    finalize::{Access, close, harden},
     response,
 };
 use crate::{
@@ -19,7 +19,7 @@ use http::{Method, Request, Response, StatusCode, Version, header};
 pub(crate) const MAX_HEAD_BYTES: usize = 32 << 10;
 
 /// Dispatch a request to the route this endpoint mounts at its path, if any, as `peer`'s; or the gate's answer.
-pub(super) type Gate = Result<(Option<Route>, Peer), Response<Body>>;
+pub(super) type Gate = Result<(Option<Route>, Peer, Option<Access>), Response<Body>>;
 
 impl App {
     pub(super) fn gate<B: http_body::Body>(
@@ -62,7 +62,10 @@ impl App {
                 }
                 Err(answer)
             }
-            _ => Ok((route, peer)),
+            _ => {
+                let access = self.auth.access(route, peer.auth(), request.headers());
+                Ok((route, peer, access))
+            }
         }
     }
 }

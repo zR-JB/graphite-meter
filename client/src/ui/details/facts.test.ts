@@ -1,25 +1,9 @@
 import { expect, test } from "bun:test";
 import { classify } from "../../engine/net/paths";
-import type { Discovery } from "../../engine/types";
-import type { Preflight } from "../../protocol/documents";
+import { page, h, wt, preflight as advertised } from "../../engine/net/fakes.testutil";
+import { preflight } from "../../protocol/documents";
 import { MISSING } from "../../view/format";
 import { capabilities, evidence, httpPaths, loadSummary } from "./facts";
-
-const page = { origin: "https://ui.example", secure: true, webTransport: "available" as const };
-function offer(throughput: object[], latency: object[]): Discovery {
-  return {
-    generation: "g1",
-    engineVersion: "",
-    server: { name: "" },
-    maxStageMs: 300_000,
-    maxMeasurements: 32,
-    origin: page.origin,
-    protocol: null,
-    readAt: 0,
-    requestMs: 0,
-    ...classify({ throughput, latency } as Preflight["capabilities"], page.origin, page),
-  };
-}
 
 test("load reads busy only past half the slots, and not at all without a limit", () => {
   const busy = (active: number, max: number) => loadSummary({ active, max })?.includes("busy");
@@ -36,13 +20,10 @@ test("each side's HTTP version reads on its own, unknown until either reports", 
 });
 
 test("a server supports what it advertises; latency targets are no HTTP paths", () => {
-  const discovery = offer(
-    [
-      { baseUrl: ".", transport: "fetch-stream", protocol: "http2" },
-      { baseUrl: "http://clear.example", transport: "fetch-stream", protocol: "http1" },
-    ],
-    [{ baseUrl: ".", transport: "webtransport" }],
+  const { capabilities: targets } = preflight(
+    advertised([h(".", "http2"), h("http://clear.example", "http1")], [wt(".")]),
   );
+  const discovery = classify(targets, page.origin, page);
   expect(httpPaths(discovery)).toEqual(["HTTP/2 (TLS)", "HTTP/1.1 (clear)"]);
   expect(capabilities(discovery, "throughput")).toEqual([
     "Fetch streams",

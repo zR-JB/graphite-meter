@@ -1,7 +1,16 @@
 // The instrument's drawing helpers on the shared frame clock.
 import { animate, pageMs } from "../../lib/frame";
 import { SVG_NS } from "../../lib/jsx-runtime";
-import { batch, effect, onCleanup, signal, untrack, type Read } from "../../lib/signal";
+import {
+  batch,
+  effect,
+  onCleanup,
+  signal,
+  untrack,
+  type Read,
+  type Signal,
+} from "../../lib/signal";
+import { warmTips } from "../kit/tip";
 
 /** A live view redraws at most this often: past 100 frames a second a needle, a plot or a digit looks no smoother. */
 const LIVE_FRAME_MS = 10;
@@ -36,9 +45,7 @@ export function painter(
   beat?: () => number | null,
 ): (resized?: boolean) => void {
   let stop: (() => void) | null = null;
-  // A change waits to be drawn; the last draw is still moving; a draw is queued before the next layout.
   let due = false;
-  let moving = false;
   let queued = false;
   let disposed = false;
   const halt = () => {
@@ -47,49 +54,41 @@ export function painter(
   };
   const paint = (now: number) => {
     due = false;
-    moving = untrack(() => draw(now));
-    return moving;
+    return untrack(() => draw(now));
   };
-  const start = () => {
-    stop ??= animate((now) => {
-      if (!due && !moving) {
-        stop = null;
-        return false;
-      }
-      if (!liveFrame(now) || (beat && !beatFrame(now, beat()) && !due)) return true;
-      if (paint(now)) return true;
-      stop = null;
-      return false;
-    });
+  const frame = (now: number) => {
+    if (!liveFrame(now) || (beat && !beatFrame(now, beat()) && !due)) return true;
+    if (paint(now)) return true;
+    stop = null;
+    return false;
   };
   const wake = (resized = false) => {
     if (disposed || away?.peek()) return;
     due = true;
-    if (!resized) return start();
-    if (queued) return;
-    queued = true;
-    // After the callback or batch that resized the view, so every wake it caused is drawn in one go.
-    queueMicrotask(() => {
-      queued = false;
-      if (!disposed && due && !away?.peek() && paint(pageMs())) start();
-    });
+    if (!resized) {
+      stop ??= animate(frame);
+    } else if (!queued) {
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        if (disposed || !due || away?.peek()) return;
+        if (paint(pageMs())) stop ??= animate(frame);
+        else halt();
+      });
+    }
   };
   onCleanup(() => {
     disposed = true;
     halt();
   });
-  if (!away) return wake;
-  let gone = false;
-  effect(() => {
-    if (away()) {
-      gone = true;
-      halt();
-    } else if (gone) {
-      gone = false;
-      due = true;
-      start();
-    }
-  });
+  if (away) {
+    let hidden = false;
+    effect(() => {
+      if (away()) halt();
+      else if (hidden) wake();
+      hidden = away.peek();
+    });
+  }
   return wake;
 }
 
@@ -113,16 +112,17 @@ export function inView(element: Element, initial: boolean): Read<boolean> {
 
 type Size = { width: number; height: number };
 
-const measured = new Map<HTMLElement, { size: Size; follow: Set<(size: Size) => void> }>();
+const measured = new Map<HTMLElement, Signal<Size>>();
 const fresh = new Set<HTMLElement>();
 let sizer: ResizeObserver | null = null;
 
 export function resized(element: HTMLElement): boolean {
-  const entry = measured.get(element);
-  const [width, height] = [element.offsetWidth, element.offsetHeight];
-  if (!entry || (entry.size.width === width && entry.size.height === height)) return false;
-  entry.size = { width, height };
-  for (const follow of entry.follow) follow(entry.size);
+  const size = measured.get(element);
+  if (!size) return false;
+  const width = element.offsetWidth;
+  const height = element.offsetHeight;
+  if (size.peek().width === width && size.peek().height === height) return false;
+  size.set({ width, height });
   return true;
 }
 
@@ -133,44 +133,94 @@ function seed() {
 }
 
 /** Each element's whole-px size, read before the first frame (Chrome counts a 0x0 start's relayout as a shift), then by one observer. */
-export function measure<K extends string>(elements: Record<K, HTMLElement>): Record<K, Read<Size>> {
+export function measure(element: HTMLElement): Read<Size> {
   sizer ??= new ResizeObserver((records) =>
     batch(() => {
       for (const record of records) resized(record.target as HTMLElement);
     }),
   );
-  const sizes = {} as Record<K, Read<Size>>;
-  for (const key in elements) {
-    const element = elements[key];
-    let entry = measured.get(element);
-    if (!entry) {
-      entry = { size: { width: 0, height: 0 }, follow: new Set() };
-      measured.set(element, entry);
-      sizer.observe(element);
-      if (!fresh.size) queueMicrotask(seed);
-      fresh.add(element);
-    }
-    const size = signal(entry.size);
-    const follow = (next: Size) => size.set(next);
-    const { follow: views } = entry;
-    views.add(follow);
-    onCleanup(() => {
-      views.delete(follow);
-      if (views.size) return;
-      measured.delete(element);
-      fresh.delete(element);
-      sizer!.unobserve(element);
-    });
-    sizes[key] = size;
+  const size = signal({ width: 0, height: 0 });
+  measured.set(element, size);
+  sizer.observe(element);
+  if (!fresh.size) queueMicrotask(seed);
+  fresh.add(element);
+  onCleanup(() => {
+    measured.delete(element);
+    fresh.delete(element);
+    sizer!.unobserve(element);
+  });
+  return size;
+}
+
+export function stepIndex(key: string, index: number, count: number): number {
+  const last = count - 1;
+  switch (key) {
+    case "Home":
+      return 0;
+    case "End":
+      return last;
+    case "ArrowUp":
+    case "ArrowRight":
+      return Math.min(last, index + 1);
+    case "ArrowDown":
+    case "ArrowLeft":
+      return index < 0 ? last : Math.max(0, index - 1);
+    default:
+      return -1;
   }
-  return sizes;
 }
 
 /** A plot answers a mouse at once; a finger reads on a tap or sideways drag, and a vertical swipe scrolls past. */
-export function scrub(read: (event: PointerEvent) => void, clear: (event: PointerEvent) => void) {
+export function scrub<T extends string | number>(options: {
+  edge?: number;
+  points: () => readonly T[];
+  selected: () => T | null;
+  nearest: (ratio: number) => T | undefined;
+  focus: () => T | undefined;
+  select: (point: T | null) => void;
+}) {
+  const { edge = 0, selected, select } = options;
   const DRAG_PX = 8;
+  const byKey = (event: Event) => (event.currentTarget as HTMLElement).matches(":focus-visible");
+  const release = () => select(null);
+  const clear = (event: PointerEvent) => {
+    if (!byKey(event)) release();
+  };
+  const read = (event: PointerEvent) => {
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const ratio = (event.clientX - box.left - edge) / Math.max(1, box.width - 2 * edge);
+    const point = options.nearest(Math.min(1, Math.max(0, ratio)));
+    if (point !== undefined) select(point);
+    else clear(event);
+  };
+  onCleanup(release);
   let touch: { id: number; x: number; y: number; dragging: boolean } | null = null;
   return {
+    onpointerleave(event: PointerEvent) {
+      if (event.pointerType === "touch") return;
+      if (selected() !== null) warmTips();
+      clear(event);
+    },
+    onfocus(event: FocusEvent) {
+      if (!byKey(event)) return;
+      const point = options.focus();
+      if (point !== undefined) select(point);
+    },
+    onblur: release,
+    onkeydown(event: KeyboardEvent) {
+      const current = selected();
+      if (event.key === "Escape") {
+        if (current === null) return;
+        release();
+      } else {
+        const points = options.points();
+        const index = current === null ? -1 : points.indexOf(current);
+        const point = points[stepIndex(event.key, index, points.length)];
+        if (point === undefined) return;
+        select(point);
+      }
+      event.preventDefault();
+    },
     onpointerdown(event: PointerEvent) {
       if (event.pointerType !== "touch") return read(event);
       touch = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging: false };

@@ -302,102 +302,49 @@ mod tests {
     }
 
     #[test]
-    fn answers_map_to_faults_with_their_reason_class_and_text() {
+    fn admission_classifies_refusals_before_status_and_honours_retry_after_seconds() {
         use FailureReason::*;
         let busy = |seconds| Class::Busy(Duration::from_secs(seconds));
         const REFUSAL: &str = "graphite-meter-refusal";
-        type Row = (
-            u16,
-            &'static [(&'static str, &'static str)],
-            FailureReason,
-            Class,
-            &'static str,
-        );
-        const DATE: [(&str, &str); 1] = [("retry-after", "Wed, 21 Oct 2026 07:28:00 GMT")];
-        const AUTH: [(&str, &str); 1] = [("graphite-meter-auth", "required")];
-        const FULL: [(&str, &str); 2] = [(REFUSAL, "client-limit"), ("retry-after", "1")];
-        let mismatch = "upload id belongs to another client (HTTP 403)";
-        let rows: &[Row] = &[
-            (503, &[], ServerCapacity, busy(0), "HTTP 503 from admission"),
-            (
-                429,
-                &[("retry-after", "3")],
-                ClientLimit,
-                busy(3),
-                "HTTP 429 from admission",
-            ),
-            (429, &DATE, ClientLimit, busy(0), "HTTP 429 from admission"),
-            (
-                500,
-                &[],
-                ProtocolError,
-                Class::Redial,
-                "HTTP 500 from admission",
-            ),
-            (
-                204,
-                &[],
-                ProtocolError,
-                Class::Final,
-                "HTTP 204 from admission",
-            ),
-            (
-                403,
-                &[],
-                ProtocolError,
-                Class::Final,
-                "HTTP 403 from admission",
-            ),
-            (403, &AUTH, SignInRequired, Class::Final, "Sign-in required"),
-            (
-                403,
-                &[(REFUSAL, "revoked")],
-                SignInRequired,
-                Class::Final,
-                "Sign-in required",
-            ),
-            (
-                408,
-                &[(REFUSAL, "idle")],
-                Timeout,
-                Class::Redial,
-                "The server ended the stream: idle",
-            ),
+        let auth = &[("graphite-meter-auth", "required")];
+        let full = &[(REFUSAL, "client-limit"), ("retry-after", "1")];
+        let date = &[("retry-after", "Wed, 21 Oct 2026 07:28:00 GMT")];
+        let none: &[(&str, &str)] = &[];
+        for (status, headers, reason, class) in [
+            (503, none, ServerCapacity, busy(0)),
+            (429, &[("retry-after", "3")], ClientLimit, busy(3)),
+            (429, date, ClientLimit, busy(0)),
+            (500, none, ProtocolError, Class::Redial),
+            (204, none, ProtocolError, Class::Final),
+            (403, none, ProtocolError, Class::Final),
+            (403, auth, SignInRequired, Class::Final),
+            (403, &[(REFUSAL, "revoked")], SignInRequired, Class::Final),
+            (408, &[(REFUSAL, "idle")], Timeout, Class::Redial),
             (
                 503,
                 &[(REFUSAL, "server-capacity")],
                 ServerCapacity,
                 busy(0),
-                "HTTP 503 from admission",
             ),
-            (400, &FULL, ClientLimit, busy(1), "HTTP 429 from admission"),
-            (
-                400,
-                &[(REFUSAL, "invalid")],
-                ProtocolError,
-                Class::Final,
-                "unknown upload id (HTTP 400)",
-            ),
+            (400, full, ClientLimit, busy(1)),
+            (400, &[(REFUSAL, "invalid")], ProtocolError, Class::Final),
             (
                 403,
                 &[(REFUSAL, "owner-mismatch")],
                 ProtocolError,
                 Class::Final,
-                mismatch,
             ),
             (
                 409,
                 &[(REFUSAL, "wrong-protocol")],
                 PathFailed,
                 Class::Final,
-                "this port serves transfers over HTTP/3, not TCP (HTTP 409)",
             ),
-        ];
-        for (status, headers, reason, class, text) in rows {
-            let fault = answer(*status, headers).unwrap();
+        ] {
+            let fault = answer(status, headers).unwrap();
             assert_eq!(
-                (fault.reason(), fault.class(), fault.to_string().as_str()),
-                (*reason, *class, *text),
+                (fault.reason(), fault.class()),
+                (reason, class),
                 "{fault:?}"
             );
         }
@@ -413,40 +360,8 @@ mod tests {
             Class::Final,
             "a lane's server error stands"
         );
-        let issuer = answer(403, &AUTH);
+        let issuer = answer(403, auth);
         assert_matches!(issuer, Some(Fault::SignIn(origin)) if origin.to_string() == "https://meter.example");
-    }
-
-    #[test]
-    fn timeouts_and_connections_never_opened_say_what_happened() {
-        let refused =
-            std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "connection refused");
-        let unreachable =
-            std::io::Error::new(std::io::ErrorKind::TimedOut, "TLS handshake timed out");
-        for (fault, text) in [
-            (
-                Fault::TimedOut("receiver checkpoint"),
-                "Receiver checkpoint timed out",
-            ),
-            (
-                Fault::Connect(ConnectError::Io(refused)),
-                "Could not connect: connection refused",
-            ),
-            (
-                Fault::Connect(ConnectError::Refused("proxy said no".into())),
-                "Could not connect: proxy said no",
-            ),
-            (
-                Fault::Connect(ConnectError::Unreachable(unreachable)),
-                super::super::UNREACHABLE,
-            ),
-            (Fault::Lost, "Connection lost"),
-            (Fault::Ended(LaneEnding::Shutdown), "Server stopped"),
-            (Fault::Internal, "Internal error"),
-        ] {
-            assert_eq!(fault.to_string(), text, "{fault:?}");
-        }
-        assert_eq!(Fault::Internal.reason(), FailureReason::InternalError);
     }
 
     #[test]

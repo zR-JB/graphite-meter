@@ -3,7 +3,8 @@ import type { Readiness, ServerView } from "../../engine/net/connection";
 import type { PageConfig } from "../../engine/net/page";
 import { classify } from "../../engine/net/paths";
 import type { Discovery } from "../../engine/types";
-import type { Preflight } from "../../protocol/documents";
+import { h, ws, wt, preflight as advertised, PROBE } from "../../engine/net/fakes.testutil";
+import { preflight, probe } from "../../protocol/documents";
 import { choices, describePath, roleLine } from "./paths";
 
 type Browser = Pick<PageConfig, "origin" | "secure" | "webTransport">;
@@ -15,13 +16,15 @@ function offer(
   latency: object[] = [],
   page = PAGE,
 ): Discovery {
-  const capabilities = { throughput, latency } as Preflight["capabilities"];
+  const { capabilities, server, generation, engineVersion, lease } = preflight(
+    advertised(throughput, latency),
+  );
   return {
-    generation: "g1",
-    engineVersion: "",
-    server: { name: "" },
-    maxStageMs: 300_000,
-    maxMeasurements: 32,
+    generation,
+    engineVersion,
+    server,
+    maxStageMs: capabilities.maxStageMs,
+    maxMeasurements: lease.maxMeasurements,
     origin,
     protocol: null,
     readAt: 0,
@@ -30,8 +33,8 @@ function offer(
   };
 }
 
-const role = (selection = "auto") => ({
-  selection,
+const role = () => ({
+  selection: "auto",
   state: "unchecked" as const,
   path: null,
   message: null,
@@ -60,31 +63,11 @@ const byValue = (list: ReturnType<typeof choices>) =>
 
 const a = "https://a.example";
 const b = "https://b.example";
+const offers = (origin: string, protocol: string) => offer(origin, [h(".", protocol)], [ws(".")]);
 const views = (readinessB: Readiness = "verified") =>
   new Map([
-    [
-      "a",
-      view(
-        "a",
-        offer(
-          a,
-          [{ baseUrl: ".", transport: "fetch-stream", protocol: "http1" }],
-          [{ baseUrl: ".", transport: "websocket" }],
-        ),
-      ),
-    ],
-    [
-      "b",
-      view(
-        "b",
-        offer(
-          b,
-          [{ baseUrl: ".", transport: "fetch-stream", protocol: "http2" }],
-          [{ baseUrl: ".", transport: "websocket" }],
-        ),
-        readinessB,
-      ),
-    ],
+    ["a", view("a", offers(a, "http1"))],
+    ["b", view("b", offers(b, "http2"), readinessB)],
   ]);
 const both = [...views().values()].map(({ server }) => server);
 
@@ -105,11 +88,7 @@ test("with several servers a group is available only where every answering serve
 });
 
 test("one server offers its own mechanisms, each with why it cannot be chosen", () => {
-  const discovery = offer(a, [
-    { baseUrl: ".", transport: "fetch-stream", protocol: "http1" },
-    { baseUrl: ".", transport: "webtransport" },
-    { baseUrl: ".", transport: "webtransport-datagram" },
-  ]);
+  const discovery = offer(a, [h(".", "http1"), wt("."), wt(".", "webtransport-datagram")]);
   const one = view("a", discovery);
   const offered = choices("throughput", [one.server], new Map([["a", one]]), "auto", PAGE);
   expect(offered.map(({ label, unavailable }) => [label, unavailable !== null])).toEqual([
@@ -145,10 +124,7 @@ test("a choice the browser's policy excludes names the remedy", () => {
     webTransport: "insecure-page",
   };
   const origin = "http://[::1]:7246";
-  const one = view(
-    "ipv6",
-    offer(origin, [{ baseUrl: ".", transport: "fetch-stream", protocol: "http1" }], [], page),
-  );
+  const one = view("ipv6", offer(origin, [h(".", "http1")], [], page));
   const offered = byValue(
     choices("throughput", [one.server], new Map([["ipv6", one]]), "auto", page),
   );
@@ -157,7 +133,7 @@ test("a choice the browser's policy excludes names the remedy", () => {
 });
 
 test("a WebSocket inherits the HTTP/1.1 carrier only from its own origin", () => {
-  const discovery = offer(a, [{ baseUrl: ".", transport: "fetch-stream", protocol: "http1" }]);
+  const discovery = offer(a, [h(".", "http1")]);
   const carrier = (origin: string) =>
     describePath(discovery, "latency", { transport: "websocket", origin, tls: true }).carrier;
   expect(carrier(a)).toBe("HTTP/1.1 (TLS)");
@@ -165,23 +141,20 @@ test("a WebSocket inherits the HTTP/1.1 carrier only from its own origin", () =>
 });
 
 test("a line on a fallback says what Automatic used and why, in place of a plain Ready", () => {
-  const discovery = offer(a, [], [{ baseUrl: ".", transport: "websocket" }]);
-  const target = {
-    id: a,
-    origin: a,
-    transport: "websocket",
-    protocol: "http1",
-    tls: true,
-  } as const;
+  const discovery = offer(a, [], [ws(".")]);
   const fellBack = view("a", discovery);
   fellBack.latency = {
     selection: "auto",
     state: "verified",
     message: null,
     path: {
-      target,
+      target: discovery.latency.get(a)!.targets[0]!,
+      generation: discovery.generation,
+      probe: probe(PROBE),
+      rttMs: null,
+      verifiedAt: 0,
       verifiedFor: { selection: "auto", head: `${a}::wt`, fallback: "WebTransport did not open" },
-    } as unknown as ServerView["latency"]["path"],
+    },
   };
   expect(roleLine("latency", [fellBack], false, PAGE)).toEqual({
     state: "verified",

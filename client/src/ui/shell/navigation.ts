@@ -1,5 +1,7 @@
 // Hash routes: a surface the app opened closes by stepping back, one reached by a link by replacing.
 
+import { onCleanup } from "../../lib/signal";
+
 export type Panel = "settings" | "details";
 export type Workspace = { kind: "measurement" } | { kind: "history"; id: string | null };
 export type Route =
@@ -10,10 +12,7 @@ const MEASUREMENT: Workspace = { kind: "measurement" };
 const MAX_HASH = 4_096;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PANEL_WORD: Record<Panel, string> = { settings: "settings", details: "endpoint" };
-const PANEL_OF = new Map<string, Panel>([
-  ["settings", "settings"],
-  ["endpoint", "details"],
-]);
+const PANEL_OF = new Map((Object.keys(PANEL_WORD) as Panel[]).map((key) => [PANEL_WORD[key], key]));
 
 export const appRoute = (
   workspace: Workspace = MEASUREMENT,
@@ -46,7 +45,7 @@ export function parseRoute(hash: string): Route {
     }
     return UUID.test(id) ? appRoute({ kind: "history", id }, panels, legal) : { kind: "not-found" };
   }
-  const panel = PANEL_OF.get(path.slice(1));
+  const panel = path.startsWith("/") && PANEL_OF.get(path.slice(1));
   if (panel) return appRoute(MEASUREMENT, [panel, ...panels], legal);
   if (path === "/legal") return appRoute(MEASUREMENT, panels, true);
   return { kind: "not-found" };
@@ -101,87 +100,51 @@ export const fitPanels = (route: Route, multiple: boolean): Route =>
     ? appRoute(route.workspace, route.panels.slice(-1), route.legal)
     : route;
 
-interface Marker {
-  graphiteRoute: boolean;
-  /** The hash this entry was pushed from. */
-  parent?: string;
-}
+export type Focus = HTMLElement | "workspace" | "keep";
 
-interface Navigator {
-  push(next: Route): void;
-  /** Rewrites the current entry, keeping where it was pushed from. */
-  replace(next: Route): void;
-  /** Closes a surface: back to the entry it was opened from, else a replace. */
-  close(next: Route): void;
-  /** Applies the location the page loaded with; `refit` re-applies the panel rule when the layout changes. */
-  start(): void;
-  refit(): void;
-  dispose(): void;
-}
-
-/** Owns the URL: `commit` renders a route for the input that asked; `fromHistory` marks the browser's own navigations. */
-export function createNavigator(env: {
-  location: Pick<Location, "hash">;
-  history: Pick<History, "state" | "pushState" | "replaceState" | "back">;
-  target: Pick<Window, "addEventListener" | "removeEventListener">;
-  multiple: () => boolean;
-  current: () => Route;
-  commit: (next: Route, fromHistory: boolean) => void;
-}): Navigator {
-  const { location, history } = env;
+export function createNavigator(
+  current: () => Route,
+  multiple: () => boolean,
+  commit: (next: Route, fromHistory: boolean, wanted?: Focus) => void,
+) {
   let traversing = false;
-  let queued: { route: Route; replace: boolean } | null = null;
-  const marker = (): Marker => {
-    const state = history.state as Marker | null;
-    return typeof state === "object" && state !== null && typeof state.graphiteRoute === "boolean"
-      ? state
-      : { graphiteRoute: false };
-  };
-  const fit = (route: Route) => fitPanels(route, env.multiple());
+  let queued: (() => void) | undefined;
 
-  // The parent is the entry being left: the URL still names it while its route already rendered.
-  const write = (route: Route, replace: boolean) => {
-    const hash = serializeRoute(route);
-    if (replace) history.replaceState(marker(), "", hash);
-    else if (location.hash !== hash)
-      history.pushState({ graphiteRoute: true, parent: location.hash }, "", hash);
-  };
-  const go = (next: Route, replace: boolean) => {
-    const route = fit(next);
-    env.commit(route, false);
-    if (traversing) queued = { route, replace };
-    else write(route, replace);
-  };
   const arrive = () => {
-    const route = fit(parseRoute(location.hash));
+    const route = fitPanels(parseRoute(location.hash), multiple());
     const hash = serializeRoute(route);
-    if (location.hash !== hash) history.replaceState(marker(), "", hash);
-    env.commit(route, true);
+    if (location.hash !== hash) history.replaceState(history.state, "", hash);
+    commit(route, true);
   };
   const popstate = () => {
     if (!traversing) return arrive();
     traversing = false;
-    if (queued) write(queued.route, queued.replace);
-    queued = null;
+    queued?.();
+    queued = undefined;
   };
-  env.target.addEventListener("popstate", popstate);
+  window.addEventListener("popstate", popstate);
+  onCleanup(() => window.removeEventListener("popstate", popstate));
 
-  return {
-    push: (next) => go(next, false),
-    replace: (next) => go(next, true),
-    close(next) {
-      const route = fit(next);
-      const { graphiteRoute, parent } = marker();
-      if (traversing || !graphiteRoute || parent !== serializeRoute(route)) return go(route, true);
+  function navigate(next: Route, how: "push" | "replace" | "close", wanted?: Focus) {
+    const route = fitPanels(next, multiple());
+    const hash = serializeRoute(route);
+    if (hash === serializeRoute(current())) return;
+    const state = history.state;
+    if (how === "close" && !traversing && state?.graphiteRoute === true && state.parent === hash) {
       traversing = true;
-      env.commit(route, true);
+      commit(route, true, wanted);
       history.back();
-    },
-    start: arrive,
-    refit() {
-      const route = env.current();
-      if (fit(route) !== route) go(route, true);
-    },
-    dispose: () => env.target.removeEventListener("popstate", popstate),
-  };
+      return;
+    }
+    commit(route, false, wanted);
+    // Render immediately, but write a rapid follow-up against the entry Back lands on.
+    const write = () => {
+      if (how !== "push") history.replaceState(history.state, "", hash);
+      else if (location.hash !== hash)
+        history.pushState({ graphiteRoute: true, parent: location.hash }, "", hash);
+    };
+    if (traversing) queued = write;
+    else write();
+  }
+  return { navigate, start: arrive };
 }

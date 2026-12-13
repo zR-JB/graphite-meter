@@ -148,39 +148,29 @@ test("a latency path needs its probe and a bus answering within 3.5 s; five repl
   expect(silent.opened.every(({ disposed }) => disposed)).toBe(true);
 });
 
-test("a failed latency dial ends its check and disposes the bus before it can redial", async () => {
-  const buses = new FakeBuses();
-  buses.rttMs = null;
-  buses.stallMs = 100;
-  const result = await check(
-    checkLatency,
-    "auto",
-    { throughput: [], latency: [ws(".")] },
-    () => ({ body: PROBE }),
-    buses,
-  );
-  expect("failure" in result && result.failure.message).toBe("Latency channel failed: dial failed");
-  expect("at" in result && result.at).toBeLessThan(3_500);
-  expect(buses.opened).toHaveLength(1);
-  expect(buses.opened[0]!.disposed).toBe(true);
-});
-
-test("a failed latency dial reports an ended sign-in", async () => {
-  const buses = new FakeBuses();
-  buses.rttMs = null;
-  buses.stallMs = 100;
-  const auth = { ...publicAuth(entry), ended: async () => true };
-  const result = await check(
-    checkLatency,
-    "auto",
-    { throughput: [], latency: [ws(".")] },
-    () => ({ body: PROBE }),
-    buses,
-    page,
-    auth,
-  );
-  expect("failure" in result && result.failure.signIn).toBe(true);
-  expect(buses.opened[0]!.disposed).toBe(true);
+test("losing a latency bus fails its check, even after five replies while HTTP is pending", async () => {
+  for (const [stallMs, ended] of [
+    [100, false],
+    [100, true],
+    [600, false],
+  ] as const) {
+    const buses = new FakeBuses();
+    buses.stallMs = stallMs;
+    const result = await check(
+      checkLatency,
+      "auto",
+      { throughput: [], latency: [ws(".")] },
+      () => ({ body: PROBE, afterMs: 900 }),
+      buses,
+      page,
+      { ...publicAuth(entry), ended: async () => ended },
+    );
+    expect(result).toMatchObject({
+      at: stallMs,
+      failure: { signIn: ended, reason: ended ? "sign-in-required" : "path-failed" },
+    });
+    expect(buses.opened[0]!.disposed).toBe(true);
+  }
 });
 
 test("a throttled page's Automatic latency uses WebSocket and says why; a chosen WebTransport waits for the user", async () => {
@@ -275,5 +265,38 @@ test("a transfer port whose probe names another API version is named and waits f
         retry: "needs-user",
       },
     });
+  }
+});
+
+test("an unanswered WebTransport handshake releases its admission even if close never settles", async () => {
+  const old = globalThis.WebTransport;
+  let closed = false;
+  Object.assign(globalThis, {
+    WebTransport: class {
+      ready = new Promise(() => {});
+      closed = new Promise(() => {});
+      close() {
+        closed = true;
+      }
+    },
+  });
+  try {
+    const result = await check(
+      checkThroughput,
+      "transport:webtransport",
+      { throughput: [wt(".")] },
+      () => ({ body: PROBE, hop: "h3" }),
+    );
+    expect(result).toMatchObject({
+      at: 3000,
+      failure: { message: "WebTransport session did not establish" },
+    });
+    expect(closed).toBe(true);
+    expect(JSON.parse(String(net!.requests.at(-1)!.init.body))).toMatchObject({
+      sessions: 0,
+      measurements: 1,
+    });
+  } finally {
+    Object.assign(globalThis, { WebTransport: old });
   }
 });

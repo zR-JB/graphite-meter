@@ -66,7 +66,7 @@ export function mountConsole(
       frame.style.gridTemplateColumns = `${left.column}px minmax(0, 1fr) ${right.column}px`;
     });
 
-    const away = computed(() => ctl.workspace() !== "measurement");
+    const { away } = shell;
     const previous = computed(
       () => app.run.preparation() === "failed" && app.run.phase() !== "idle",
     );
@@ -94,7 +94,7 @@ export function mountConsole(
     insert(frame, [
       <TopBar app={app} shell={shell} ctl={ctl} connectivity={views.connectivity(shell)} />,
       sheet(app, ctl, "settings", "Settings", () => views.settings(shell)),
-      <Show when={() => ctl.workspace() === "history"}>
+      <Show when={ctl.historyOpen}>
         {() => (
           <section
             class="stage history-stage"

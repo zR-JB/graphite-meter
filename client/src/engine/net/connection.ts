@@ -194,26 +194,27 @@ function connect(
   const loopback = isLoopback(new URL(entry.url).hostname);
   const offline = computed(() => !loopback && !env.online());
   const required = (role: Role) => selected() && (role === "throughput" || env.latencyNeeded());
-  const name = computed(() => discovery()?.server.name || entry.name);
-  const location = computed(() => {
-    const known = discovery();
-    return known ? known.server.location : entry.location;
+  const identity = computed(() => {
+    const known = discovery()?.server;
+    return identityOf({
+      ...entry,
+      name: known?.name || entry.name,
+      location: known ? known.location : entry.location,
+    });
   });
-  const identity = computed(() => identityOf({ ...entry, name: name(), location: location() }));
 
   function roleCheck<P extends ThroughputPath | LatencyPath>(
     role: Role,
-    verify: (
-      context: CheckContext,
-      discovery: Discovery,
-      selection: Selection,
-      signal: AbortSignal,
-      start: boolean,
-    ) => Promise<P>,
+    verify: (...args: Parameters<typeof checkThroughput>) => Promise<P>,
   ) {
     const task = signal<Task | null>(null);
     const outcome = signal<Outcome<P> | null>(null);
     const selection = env.selections[role];
+    const intent = computed(() => (required(role) ? selectionText(selection()) : null));
+    effect(() => {
+      intent();
+      untrack(() => cancel(task));
+    });
     const current = computed(() => {
       const result = outcome();
       const known = discovery();
@@ -230,7 +231,6 @@ function connect(
       if (running) return running.promise;
       const known = discovery.peek()!;
       const chosen = selection.peek();
-      const text = selectionText(chosen);
       return job(
         task,
         false,
@@ -242,7 +242,7 @@ function connect(
           outcome.set({
             state: "failed",
             fault: faultAfter(error),
-            selection: text,
+            selection: selectionText(chosen),
             generation: known.generation,
           }),
       );
@@ -258,6 +258,12 @@ function connect(
       path,
       probe,
       busy: computed(() => task() !== null),
+      due: computed(() => {
+        if (!required(role) || task()) return Infinity;
+        const result = current();
+        if (!result) return 0;
+        return result.state === "failed" ? result.fault.due : Infinity;
+      }),
       prove() {
         const verified = current.peek();
         if (verified?.state === "verified")
@@ -292,22 +298,13 @@ function connect(
       : null,
   );
 
-  // These say what falls due, in page ms. Infinity means nothing, or what waits on the user.
-  const roleDue = (role: Role): number => {
-    const check = roles[role];
-    if (!required(role) || check.busy()) return Infinity;
-    const result = check.current();
-    if (!result) return 0;
-    return result.state === "failed" ? result.fault.due : Infinity;
-  };
   const discoveryDue = computed((): number => {
     if (discovering() || (!selected() && !env.metadata())) return Infinity;
     const failed = fault();
     if (failed) return failed.due;
     const known = discovery();
     if (!known) return 0;
-    if (!selected()) return known.readAt + FRESH_MS;
-    return known.readAt + LIVENESS_MS;
+    return known.readAt + (selected() ? LIVENESS_MS : FRESH_MS);
   });
   const signedOut = () => auth.left() <= 0 && !fault.peek()?.failure.signIn;
   const dueAt = computed((): number => {
@@ -315,7 +312,7 @@ function connect(
     // A grant's end falls due on the page clock. Its wall-clock end is caught where anything is checked.
     if (!fault()?.failure.signIn) at = Math.min(at, now() + auth.left());
     if (discovery() && !fault() && !discovering())
-      for (const role of ROLES) at = Math.min(at, roleDue(role));
+      for (const role of ROLES) at = Math.min(at, roles[role].due());
     return at;
   });
 
@@ -333,7 +330,7 @@ function connect(
   }
 
   function faultAfter(error: unknown, readAgainMs = Infinity): Fault {
-    const failure = failureOf(error, name.peek());
+    const failure = failureOf(error, identity.peek().name);
     // The page's own login ends for the whole page; the app navigates to sign-in.
     if (failure.signIn && auth.kind === "session") env.session.end("expired");
     return { failure, due: failure.retry === "retryable" ? now() + readAgainMs : Infinity };
@@ -357,21 +354,17 @@ function connect(
         if (!disposed && !signal.aborted) apply();
         slot.set(null);
       });
-    const promise = (async () => {
-      let release: (() => void) | undefined;
-      try {
-        const value = await withinBudget(signal, budgetMs, async (bounded) => {
-          release = await env.limiter.acquire(entry.url, () => (selected.peek() ? 0 : 1), bounded);
-          bounded.throwIfAborted();
-          return run(bounded);
-        });
-        settle(() => succeeded(value));
-      } catch (error) {
-        settle(() => failed(error));
-      } finally {
-        release?.();
-      }
-    })();
+    let release: (() => void) | undefined;
+    const promise = withinBudget(signal, budgetMs, async (bounded) => {
+      release = await env.limiter.acquire(entry.url, () => (selected.peek() ? 0 : 1), bounded);
+      bounded.throwIfAborted();
+      return run(bounded);
+    })
+      .then(
+        (value) => settle(() => succeeded(value)),
+        (error) => settle(() => failed(error)),
+      )
+      .finally(() => release?.());
     slot.set({ abort, quiet, promise });
     return promise;
   }
@@ -429,34 +422,34 @@ function connect(
       !force && !fresh && selected.peek() && (discovery.peek() !== null || failed !== null);
     if (running) await running.promise;
     else if (reread) await rediscover(quiet, owner);
-    if (disposed || owner?.aborted || !selected.peek() || fault.peek() || !discovery.peek()) return;
+    const active = () =>
+      !disposed && !owner?.aborted && selected.peek() && !fault.peek() && discovery.peek();
+    if (!active()) return;
     const at = now();
-    const stale = since ?? at - FRESH_MS;
-    const due = ROLES.filter((each) =>
-      untrack(() => {
+    const due = untrack(() =>
+      ROLES.filter((each) => {
         if (!required(each)) return false;
-        if (forced(each) || roles[each].task()) return true;
-        const result = roles[each].current();
+        const check = roles[each];
+        if (forced(each) || check.busy()) return true;
+        const result = check.current();
         if (!result) return true;
-        if (result.state === "held") return force || fresh;
-        if (result.state === "verified") return (force || fresh) && result.path.verifiedAt < stale;
-        const { failure, due } = result.fault;
-        // Retrying one role leaves another role's failure alone.
-        return !role && failure.retry === "retryable" && (force || fresh || due <= at);
+        if (result.state === "failed")
+          return (
+            !role &&
+            result.fault.failure.retry === "retryable" &&
+            (force || fresh || check.due() <= at)
+          );
+        if (!force && !fresh) return false;
+        return result.state === "held" || result.path.verifiedAt < (since ?? at - FRESH_MS);
       }),
     );
-    await Promise.all(due.map((each) => roles[each].probe(owner, start)));
-    // A transient failure at Start gets one more attempt within the start's own deadline.
-    if (!start || disposed || owner?.aborted || !selected.peek()) return;
-    const retry = due.filter((each) => failureHere(each)?.failure.retry === "retryable");
-    if (!retry.length) return;
+    const probe = (each: Role) => roles[each].probe(owner, start);
+    await Promise.all(due.map(probe));
+    const retryable = (each: Role) =>
+      required(each) && failureHere(each)?.failure.retry === "retryable";
+    if (!start || !active() || !due.some(retryable)) return;
     await delay(300, owner ?? new AbortController().signal);
-    if (disposed || owner?.aborted || !selected.peek() || fault.peek() || !discovery.peek()) return;
-    await Promise.all(
-      retry
-        .filter((each) => required(each) && failureHere(each)?.failure.retry === "retryable")
-        .map((each) => roles[each].probe(owner, start)),
-    );
+    if (active()) await Promise.all(due.filter(retryable).map(probe));
   }
 
   function invalidate(which: readonly Role[], deferred = false): void {
@@ -474,7 +467,7 @@ function connect(
 
   function requireSignIn(message?: string): void {
     const failure: Failure = {
-      message: message ?? `Sign in to ${name.peek()}`,
+      message: message ?? `Sign in to ${identity.peek().name}`,
       retry: "needs-user",
       signIn: true,
       reason: "sign-in-required",
@@ -503,36 +496,19 @@ function connect(
       void check({ since: now() - FRESH_MS });
   }
 
-  // A changed choice cancels only its own role's check. The old outcome stays, answering the old choice.
-  for (const role of ROLES) {
-    const intent = computed(() => (required(role) ? selectionText(env.selections[role]()) : null));
-    effect(() => {
-      intent();
-      untrack(() => cancel(roles[role].task));
-    });
-  }
   effect(() => {
     if (!selected() && !env.metadata()) untrack(() => cancel(discovering));
   });
-  // A server selected again never promotes evidence older than FRESH_MS.
-  let wasSelected = false;
   effect(() => {
-    const isSelected = selected();
-    if (isSelected && !wasSelected)
-      untrack(() => {
-        const at = now();
-        batch(() => {
-          const known = discovery.peek();
-          if (known && at - known.readAt > FRESH_MS) discovery.set(null);
-          for (const role of ROLES) {
-            const { outcome } = roles[role];
-            const result = outcome.peek();
-            if (result?.state === "verified" && at - result.path.verifiedAt > FRESH_MS)
-              outcome.set(null);
-          }
-        });
-      });
-    wasSelected = isSelected;
+    if (!selected()) return;
+    const since = now() - FRESH_MS;
+    const known = discovery.peek();
+    if (known && known.readAt < since) discovery.set(null);
+    for (const role of ROLES) {
+      const { outcome } = roles[role];
+      const result = outcome.peek();
+      if (result?.state === "verified" && result.path.verifiedAt < since) outcome.set(null);
+    }
   });
   // Paths proven before the network went away are no evidence for the one that comes back.
   let wasOnline = env.online.peek();
@@ -653,17 +629,14 @@ function connect(
     };
     const throughputView = shown("throughput", roles.throughput.path());
     const latencyView = shown("latency", roles.latency.path());
-    const roleViews = ROLES.filter(required).map((role) =>
-      role === "throughput" ? throughputView : latencyView,
-    );
-    const message = standing ?? roleViews.find((each) => each.message)?.message ?? null;
+    const message = standing ?? throughputView.message ?? latencyView.message;
     const signIn =
-      !!failed?.failure.signIn ||
-      ROLES.some(
-        (role) => required(role) && !roles[role].busy() && failureHere(role)?.failure.signIn,
-      );
+      failed?.failure.signIn ||
+      throughputView.reason === "sign-in-required" ||
+      latencyView.reason === "sign-in-required";
     const ready = paths(-Infinity) !== null && (!env.latencyNeeded() || !!roles.latency.path());
-    const checking = loud() || ROLES.some((role) => required(role) && roles[role].busy());
+    const checking =
+      loud() || throughputView.state === "checking" || latencyView.state === "checking";
     return {
       server: identity(),
       discovery: known,

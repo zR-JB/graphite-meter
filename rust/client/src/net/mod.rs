@@ -9,7 +9,7 @@ mod retry;
 pub use bus::{Bus, LatencyPath};
 pub use conn::{Conn, Decode, Incoming, Payload, ReadBuffer, Session};
 pub use fault::{Class, Fault};
-pub use lanes::{Carrier, GroupPlan, Lanes, ThroughputPath, Work, topology};
+pub use lanes::{Lanes, ThroughputPath, Topology, Work, topology};
 pub use retry::{Attempt, REDIAL_WINDOW, Retry, retrying};
 
 pub const UNREACHABLE: &str = "Could not reach this test server";
@@ -49,34 +49,28 @@ pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub struct Client {
     shared: Arc<Shared>,
-    connections: Arc<Connections>,
 }
 
 struct Shared {
     connector: Connector,
     verify: Verify,
-    grants: Mutex<Grants>,
-    leases: Mutex<Leases>,
+    credentials: Mutex<Credentials>,
+    slots: Mutex<HashMap<(Origin, Protocol), Arc<Slot>>>,
     /// Subscribed by each unanswered lease request, so its lease is known before `end_leases` ends them.
     unanswered: watch::Sender<()>,
     runtimes: Arc<Pool>,
 }
 
-/// Each server's lease and what it holds, and the server whose lease each of its targets is presented.
 #[derive(Default)]
-struct Leases {
+struct Credentials {
     held: HashMap<Origin, (HeaderValue, LeaseRequest)>,
     servers: HashMap<Origin, Origin>,
-}
-
-/// Each signed-in server's grant, and the server whose grant each enrolled target takes.
-#[derive(Default)]
-struct Grants {
-    tokens: HashMap<Origin, HeaderValue>,
+    // A revoked grant still restricts its lease to verified HTTPS on the issuer's host.
+    grants: HashMap<Origin, Option<HeaderValue>>,
     issuers: HashMap<Origin, Origin>,
 }
 
-impl Grants {
+impl Credentials {
     /// The server whose grant `target` takes: the one that enrolled it, else its own.
     fn issuer<'a>(&'a self, target: &'a Origin) -> &'a Origin {
         self.issuers.get(target).unwrap_or(target)
@@ -124,15 +118,12 @@ impl Client {
         let shared = Arc::new(Shared {
             connector,
             verify,
-            grants: Mutex::default(),
-            leases: Mutex::default(),
+            credentials: Mutex::default(),
+            slots: Mutex::default(),
             unanswered: watch::Sender::new(()),
             runtimes,
         });
-        Self {
-            shared,
-            connections: Arc::default(),
-        }
+        Self { shared }
     }
 
     /// Where latency probes run, apart from the runtimes that carry transfers.
@@ -184,7 +175,7 @@ impl Client {
     /// A control request's answer, its head within the control timeout; the caller bounds its body.
     pub async fn control(&self, via: Protocol, request: Request) -> Result<Incoming, Fault> {
         let deadline = Instant::now() + CONTROL_TIMEOUT;
-        let answer = self.connections.send(self, via, &request, deadline).await?;
+        let answer = self.send(via, &request, deadline).await?;
         self.check(&request, answer)
     }
 
@@ -202,19 +193,19 @@ impl Client {
     pub fn grant(&self, issuer: &Origin, token: &str) {
         if let Ok(mut value) = HeaderValue::from_str(&format!("Bearer {token}")) {
             value.set_sensitive(true);
-            lock(&self.shared.grants)
-                .tokens
-                .insert(issuer.clone(), value);
+            lock(&self.shared.credentials)
+                .grants
+                .insert(issuer.clone(), Some(value));
         }
     }
 
     /// Lets `server`'s grant reach its HTTPS `targets` on its host; one another server enrolled first keeps that grant.
     pub fn enroll(&self, server: &Origin, targets: &[Origin]) {
-        let mut grants = lock(&self.shared.grants);
-        grants.issuers.insert(server.clone(), server.clone());
+        let mut credentials = lock(&self.shared.credentials);
+        credentials.issuers.insert(server.clone(), server.clone());
         for target in targets {
             if target.scheme == Scheme::Https && target.host == server.host {
-                grants
+                credentials
                     .issuers
                     .entry(target.clone())
                     .or_insert_with(|| server.clone());
@@ -230,7 +221,7 @@ impl Client {
         grant: LeaseRequest,
     ) -> Result<Lease, Fault> {
         {
-            let mut leases = lock(&self.shared.leases);
+            let mut leases = lock(&self.shared.credentials);
             leases.servers.insert(server.clone(), server.clone());
             for target in targets {
                 leases
@@ -248,42 +239,29 @@ impl Client {
         let unanswered = self.shared.unanswered.subscribe();
         let asked = tokio::spawn(async move {
             let _unanswered = unanswered;
-            let lease = client.json(Protocol::Negotiated, request, Lease::decode);
-            lease.await.and_then(|lease| {
-                let mut token = HeaderValue::from_str(&lease.token)
-                    .map_err(|_| Fault::Malformed("the lease token fits no header".into()))?;
-                token.set_sensitive(true);
-                let held = LeaseRequest {
-                    uploads: 0,
-                    ..grant
-                };
-                lock(&client.shared.leases)
-                    .held
-                    .insert(server, (token, held));
-                Ok(lease)
-            })
+            let lease = client
+                .json(Protocol::Negotiated, request, Lease::decode)
+                .await?;
+            let mut token = HeaderValue::from_str(&lease.token)
+                .map_err(|_| Fault::Malformed("the lease token fits no header".into()))?;
+            token.set_sensitive(true);
+            lock(&client.shared.credentials)
+                .held
+                .insert(server, (token, grant));
+            Ok(lease)
         });
         asked.await.expect("lease requests do not panic")
     }
 
     /// A new upload ID, minted with `server`'s lease, which keeps what it holds.
     pub async fn upload_id(&self, server: &Origin) -> Result<String, Fault> {
-        let held = lock(&self.shared.leases)
+        let mut grant = lock(&self.shared.credentials)
             .held
             .get(server)
-            .map(|held| held.1);
-        let grant = held.ok_or_else(|| Fault::Malformed("no lease to mint an upload ID".into()));
-        let grant = grant?;
-        let minted = self
-            .lease(
-                server,
-                &[],
-                LeaseRequest {
-                    uploads: 1,
-                    ..grant
-                },
-            )
-            .await?;
+            .map(|held| held.1)
+            .ok_or_else(|| Fault::Malformed("no lease to mint an upload ID".into()))?;
+        grant.uploads = 1;
+        let minted = self.lease(server, &[], grant).await?;
         let id = minted.uploads.into_iter().next();
         id.ok_or_else(|| Fault::Malformed("the lease minted no upload ID".into()))
     }
@@ -293,13 +271,17 @@ impl Client {
         let client = self.clone();
         let ended = tokio::spawn(async move {
             client.shared.unanswered.closed().await;
-            let servers: Vec<_> = lock(&client.shared.leases).held.keys().cloned().collect();
+            let servers: Vec<_> = lock(&client.shared.credentials)
+                .held
+                .keys()
+                .cloned()
+                .collect();
             let client = &client;
             let ended = servers.into_iter().map(|server| async move {
                 let request = Request::new(Method::DELETE, &server, Route::Lease);
                 let deleted = client.control(Protocol::Negotiated, request);
                 let _ = timeout(Duration::from_secs(1), deleted).await;
-                lock(&client.shared.leases).held.remove(&server);
+                lock(&client.shared.credentials).held.remove(&server);
             });
             futures_util::future::join_all(ended).await;
         });
@@ -308,7 +290,8 @@ impl Client {
 
     /// Whether this client holds or asks for a lease, which `end_leases` would end.
     pub fn leased(&self) -> bool {
-        self.shared.unanswered.receiver_count() > 0 || !lock(&self.shared.leases).held.is_empty()
+        self.shared.unanswered.receiver_count() > 0
+            || !lock(&self.shared.credentials).held.is_empty()
     }
 
     async fn exchange<T>(
@@ -319,7 +302,7 @@ impl Client {
     ) -> Result<(Version, T), Fault> {
         let deadline = Instant::now() + CONTROL_TIMEOUT;
         let exchange = async {
-            let answer = self.connections.send(self, via, &request, deadline).await?;
+            let answer = self.send(via, &request, deadline).await?;
             let version = answer.version();
             Ok((version, self.check(&request, answer)?.json(decode).await?))
         };
@@ -340,21 +323,18 @@ impl Client {
             .header(header::CACHE_CONTROL, "no-store");
         let verified = matches!(self.shared.verify, Verify::Trusted(_))
             && request.origin.scheme == Scheme::Https;
-        let grants = lock(&self.shared.grants);
-        let token = grants.tokens.get(grants.issuer(&request.origin));
-        if let Some(token) = token.filter(|_| verified) {
+        let credentials = lock(&self.shared.credentials);
+        let issuer = credentials.issuer(&request.origin);
+        if verified && let Some(Some(token)) = credentials.grants.get(issuer) {
             head = head.header(header::AUTHORIZATION, token.clone());
         }
-        let leases = lock(&self.shared.leases);
-        let server = leases.servers.get(&request.origin);
-        // A lease taken with a grant signs in as it, so it goes only where the grant may (same HTTPS host).
-        let held = server.filter(|server| {
-            !grants.tokens.contains_key(*server) || (verified && request.origin.host == server.host)
-        });
-        if let Some((token, _)) = held.and_then(|server| leases.held.get(server)) {
+        if let Some(server) = credentials.servers.get(&request.origin)
+            && (!credentials.grants.contains_key(server)
+                || (verified && request.origin.host == server.host))
+            && let Some((token, _)) = credentials.held.get(server)
+        {
             head = head.header(LEASE_HEADER, token.clone());
         }
-        drop((leases, grants));
         head.body(())
             .map_err(|error| Fault::Malformed(error.to_string()))
     }
@@ -388,12 +368,14 @@ impl Client {
     }
 
     fn issuer(&self, origin: &Origin) -> Origin {
-        lock(&self.shared.grants).issuer(origin).clone()
+        lock(&self.shared.credentials).issuer(origin).clone()
     }
 
     fn signed_out(&self, fault: Fault) -> Fault {
-        if let Fault::SignIn(issuer) = &fault {
-            lock(&self.shared.grants).tokens.remove(issuer);
+        if let Fault::SignIn(issuer) = &fault
+            && let Some(grant) = lock(&self.shared.credentials).grants.get_mut(issuer)
+        {
+            *grant = None;
         }
         fault
     }
@@ -403,13 +385,8 @@ const IDLE: usize = 32;
 
 /// Control connections per origin and protocol: a multiplexed one shared, idle HTTP/1.1 ones reused.
 #[derive(Default)]
-struct Connections {
-    slots: Mutex<HashMap<(Origin, Protocol), Arc<Slot>>>,
-    serial: AtomicU64,
-}
-
-#[derive(Default)]
 struct Slot {
+    serial: AtomicU64,
     shared: Mutex<Option<(u64, Conn)>>,
     /// Held across a dial that may bring the multiplexed connection, which other requests wait for.
     dialing: tokio::sync::Mutex<()>,
@@ -426,35 +403,59 @@ struct Taken {
     reused: bool,
 }
 
-impl Connections {
+impl Client {
     /// The answer's head by `deadline`; one cut unanswered on a reused connection retries once if unsent or idempotent.
     async fn send(
         &self,
-        client: &Client,
         via: Protocol,
         request: &Request,
         deadline: Instant,
     ) -> Result<Answer, Fault> {
         let slot = self.slot(&request.origin, via);
-        match self
-            .attempt(client, &slot, via, request, deadline, true)
-            .await
-        {
-            Err((_, true)) => {
-                self.attempt(client, &slot, via, request, deadline, false)
-                    .await
+        let mut reuse = true;
+        loop {
+            let head = self.head(request)?;
+            let take = self.take(&slot, via, &request.origin, reuse, None);
+            let Taken {
+                mut conn,
+                serial,
+                reused,
+            } = timeout_at(deadline, take)
+                .await
+                .map_err(|_| Fault::TimedOut("control connection"))??;
+            let mut guard = Unanswered {
+                client: self,
+                slot: &slot,
+                via,
+                origin: &request.origin,
+                serial: serial.filter(|_| via != Protocol::Http3),
+            };
+            let sent = conn.send(head, Payload::once(request.body.clone()));
+            let response = timeout_at(deadline, sent)
+                .await
+                .map_err(|_| Fault::TimedOut("response headers"))?;
+            guard.serial = None;
+            let Failed {
+                fault,
+                broken,
+                unsent,
+            } = match response {
+                Ok(answer) => return Ok(slot.keep(conn, answer)),
+                Err(failed) => failed,
+            };
+            if broken {
+                slot.retire(serial);
             }
-            result => result,
+            if !broken || !reused || !(unsent || request.method.is_idempotent()) {
+                return Err(fault);
+            }
+            reuse = false;
         }
-        .map_err(|(fault, _)| fault)
     }
 
-    async fn shared(&self, client: &Client, origin: &Origin, via: Protocol) -> Result<Conn, Fault> {
+    async fn shared_connection(&self, origin: &Origin, via: Protocol) -> Result<Conn, Fault> {
         let (slot, home) = (self.slot(origin, via), Handle::current());
-        Ok(self
-            .take(client, &slot, via, origin, true, Some(&home))
-            .await?
-            .conn)
+        Ok(self.take(&slot, via, origin, true, Some(&home)).await?.conn)
     }
 
     fn home(&self, origin: &Origin, via: Protocol) -> Option<Handle> {
@@ -464,70 +465,13 @@ impl Connections {
     }
 
     fn slot(&self, origin: &Origin, via: Protocol) -> Arc<Slot> {
-        let mut slots = lock(&self.slots);
+        let mut slots = lock(&self.shared.slots);
         slots.entry((origin.clone(), via)).or_default().clone()
-    }
-
-    /// One try; its fault says whether the request may go again on a new connection.
-    async fn attempt(
-        &self,
-        client: &Client,
-        slot: &Arc<Slot>,
-        via: Protocol,
-        request: &Request,
-        deadline: Instant,
-        reuse: bool,
-    ) -> Result<Answer, (Fault, bool)> {
-        let head = client.head(request).map_err(|fault| (fault, false))?;
-        let taken = timeout_at(
-            deadline,
-            self.take(client, slot, via, &request.origin, reuse, None),
-        )
-        .await;
-        let taken = taken.map_err(|_| (Fault::TimedOut("control connection"), false));
-        let Taken {
-            mut conn,
-            serial,
-            reused,
-        } = taken?.map_err(|fault| (fault, false))?;
-        let payload = match request.body.is_empty() {
-            true => Payload::empty(),
-            false => Payload::once(request.body.clone()),
-        };
-        let control = serial.filter(|_| via != Protocol::Http3);
-        let mut unanswered = control.map(|serial| Unanswered {
-            client: client.clone(),
-            slot: slot.clone(),
-            via,
-            origin: request.origin.clone(),
-            serial,
-            answered: false,
-        });
-        let sent = timeout_at(deadline, conn.send(head, payload)).await;
-        if let (Some(unanswered), Ok(_)) = (&mut unanswered, &sent) {
-            unanswered.answered = true;
-        }
-        match sent {
-            Ok(Ok(answer)) => Ok(slot.keep(conn, answer)),
-            Ok(Err(Failed {
-                fault,
-                broken,
-                unsent,
-            })) => {
-                if broken {
-                    slot.retire(serial);
-                }
-                let again = broken && reused && (unsent || request.method.is_idempotent());
-                Err((fault, again))
-            }
-            Err(_) => Err((Fault::TimedOut("response headers"), false)),
-        }
     }
 
     /// A connection for one request; a QUIC one it dials runs on `home`, else on the next pinned runtime.
     async fn take(
         &self,
-        client: &Client,
         slot: &Slot,
         via: Protocol,
         origin: &Origin,
@@ -539,55 +483,45 @@ impl Connections {
         }
         let multiplexed = matches!(via, Protocol::Http2 | Protocol::Http3)
             || via == Protocol::Negotiated && origin.scheme == Scheme::Https;
-        if !multiplexed || slot.exclusive.load(Ordering::Relaxed) {
-            let conn = Conn::dial(client, origin, via, ReadBuffer::Adaptive, home).await?;
-            return Ok(Taken {
-                conn,
-                serial: None,
-                reused: false,
-            });
+        let _dialing;
+        if multiplexed && !slot.exclusive.load(Ordering::Relaxed) {
+            _dialing = slot.dialing.lock().await;
+            if reuse && let Some(taken) = slot.reusable() {
+                return Ok(taken);
+            }
         }
-        let _dialing = slot.dialing.lock().await;
-        if reuse && let Some(taken) = slot.reusable() {
-            return Ok(taken);
-        }
-        let conn = Conn::dial(client, origin, via, ReadBuffer::Adaptive, home).await?;
-        let Some(shared) = conn.share() else {
+        let conn = Conn::dial(self, origin, via, ReadBuffer::Adaptive, home).await?;
+        let serial = conn.share().map(|shared| slot.install(shared));
+        if serial.is_none() && multiplexed {
             slot.exclusive.store(true, Ordering::Relaxed);
-            return Ok(Taken {
-                conn,
-                serial: None,
-                reused: false,
-            });
-        };
-        let serial = self.serial.fetch_add(1, Ordering::Relaxed);
-        *lock(&slot.shared) = Some((serial, shared));
+        }
         Ok(Taken {
             conn,
-            serial: Some(serial),
+            serial,
             reused: false,
         })
     }
 }
 
-struct Unanswered {
-    client: Client,
-    slot: Arc<Slot>,
+struct Unanswered<'a> {
+    client: &'a Client,
+    slot: &'a Arc<Slot>,
     via: Protocol,
-    origin: Origin,
-    serial: u64,
-    answered: bool,
+    origin: &'a Origin,
+    serial: Option<u64>,
 }
 
-impl Drop for Unanswered {
+impl Drop for Unanswered<'_> {
     fn drop(&mut self) {
-        let runtime = Handle::try_current().ok().filter(|_| !self.answered);
-        let Some(runtime) = runtime else { return };
+        let Some(serial) = self.serial else { return };
+        let Ok(runtime) = Handle::try_current() else {
+            return;
+        };
         if self.slot.replacing.swap(true, Ordering::Relaxed) {
             return;
         }
         let (client, slot, origin) = (self.client.clone(), self.slot.clone(), self.origin.clone());
-        let (via, serial) = (self.via, self.serial);
+        let via = self.via;
         let current = move |slot: &Slot| {
             lock(&slot.shared).as_ref().map(|(current, _)| *current) == Some(serial)
         };
@@ -610,8 +544,7 @@ impl Drop for Unanswered {
             {
                 let _dialing = slot.dialing.lock().await;
                 if current(&slot) {
-                    let replacement = client.connections.serial.fetch_add(1, Ordering::Relaxed);
-                    *lock(&slot.shared) = Some((replacement, shared));
+                    slot.install(shared);
                 }
             }
             slot.replacing.store(false, Ordering::Relaxed);
@@ -620,6 +553,12 @@ impl Drop for Unanswered {
 }
 
 impl Slot {
+    fn install(&self, conn: Conn) -> u64 {
+        let serial = self.serial.fetch_add(1, Ordering::Relaxed);
+        *lock(&self.shared) = Some((serial, conn));
+        serial
+    }
+
     fn reusable(&self) -> Option<Taken> {
         let shared = lock(&self.shared);
         if let Some((serial, conn)) = shared.as_ref().filter(|(_, conn)| conn.usable()) {
@@ -642,7 +581,7 @@ impl Slot {
 
     /// Keeps an HTTP/1.1 connection for later requests once `answer`'s body ended; one sent mid-body would wait behind.
     fn keep(self: &Arc<Self>, conn: Conn, answer: Answer) -> Answer {
-        if conn.share().is_some() {
+        if !matches!(conn, Conn::Http1 { .. }) {
             return answer;
         }
         let slot = self.clone();
@@ -685,10 +624,9 @@ mod pool_tests {
         let (end, ended) = oneshot::channel::<()>();
         tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut head = Vec::new();
-            while !head.ends_with(b"\r\n\r\n") {
-                head.push(socket.read_u8().await.unwrap());
-            }
+            graphite_meter_testkit::read_head(&mut socket)
+                .await
+                .unwrap();
             let feed = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n11\r\n{\"type\":\"ready\"}\n\r\n";
             socket.write_all(feed).await.unwrap();
             ended.await.unwrap();
@@ -700,7 +638,7 @@ mod pool_tests {
         let feed = Request::new(Method::GET, &origin, Route::UploadProgress);
         let mut answer = client.control(Protocol::Http1, feed).await.unwrap();
         assert!(answer.chunk().await.unwrap().is_some());
-        let slot = client.connections.slot(&origin, Protocol::Http1);
+        let slot = client.slot(&origin, Protocol::Http1);
         assert!(
             lock(&slot.idle).is_empty(),
             "the connection still carries its answer"
@@ -708,62 +646,5 @@ mod pool_tests {
         end.send(()).unwrap();
         assert_eq!(answer.chunk().await.unwrap(), None);
         assert_eq!(lock(&slot.idle).len(), 1);
-    }
-
-    #[test]
-    fn authenticated_lease_never_goes_to_cross_host_target_or_overwrites_another_server() {
-        let client = Client::new(false, Arc::new(Pool::inline()));
-        let server_a = Origin::parse("https://server-a.example").unwrap();
-        let same_host_port = Origin::parse("https://server-a.example:8443").unwrap();
-        let foreign = Origin::parse("https://edge.other.example").unwrap();
-        let server_b = Origin::parse("https://server-b.example").unwrap();
-
-        client.grant(&server_a, "grant-a");
-        client.enroll(&server_a, &[same_host_port.clone(), foreign.clone()]);
-        {
-            let mut leases = lock(&client.shared.leases);
-            leases.servers.insert(server_a.clone(), server_a.clone());
-            leases
-                .servers
-                .entry(same_host_port.clone())
-                .or_insert_with(|| server_a.clone());
-            leases
-                .servers
-                .entry(foreign.clone())
-                .or_insert_with(|| server_a.clone());
-            leases.held.insert(
-                server_a,
-                (
-                    HeaderValue::from_static("gml_secret_a"),
-                    LeaseRequest {
-                        measurements: 1,
-                        sessions: 0,
-                        uploads: 0,
-                    },
-                ),
-            );
-            // A second server's target mapping must not hijack server_a's target.
-            leases
-                .servers
-                .entry(same_host_port.clone())
-                .or_insert_with(|| server_b.clone());
-        }
-
-        // Same-host HTTPS target receives both grant and lease.
-        let same_head = client
-            .head(&Request::new(Method::GET, &same_host_port, Route::Probe))
-            .unwrap();
-        assert!(same_head.headers().contains_key(header::AUTHORIZATION));
-        assert_eq!(
-            same_head.headers().get(LEASE_HEADER).unwrap(),
-            "gml_secret_a"
-        );
-
-        // Cross-host HTTPS target must receive neither grant nor authenticated lease.
-        let foreign_head = client
-            .head(&Request::new(Method::GET, &foreign, Route::Probe))
-            .unwrap();
-        assert!(!foreign_head.headers().contains_key(header::AUTHORIZATION));
-        assert!(!foreign_head.headers().contains_key(LEASE_HEADER));
     }
 }

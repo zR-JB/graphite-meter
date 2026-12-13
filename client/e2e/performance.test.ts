@@ -1,5 +1,4 @@
 import {
-  baseConfig,
   closeSettings,
   home,
   open,
@@ -10,7 +9,7 @@ import {
   runButton,
   savedResult,
 } from "./fleet";
-import { expect, settled, test } from "./webview";
+import { expect, settled, test, type Page } from "./webview";
 
 // Flush native dialog and popover events without waiting for transitions: each reversal interrupts the last, like rapid input.
 async function churnSurfaces() {
@@ -79,6 +78,12 @@ async function churnSurfaces() {
   await assertClosed();
 }
 
+async function domCounters(page: Page) {
+  await page.evaluate(settled);
+  await page.cdp("HeapProfiler.collectGarbage");
+  return page.cdp("Memory.getDOMCounters");
+}
+
 const CYCLES = 3;
 
 for (const width of [1600, 1000, 390]) {
@@ -106,17 +111,15 @@ for (const width of [1600, 1000, 390]) {
       });
       await open(page, home.http, {
         config: {
-          stages: { ...baseConfig.stages, latency: false, upload: false },
-          duration: { ...baseConfig.duration, downloadMs: 5000 },
+          stages: { latency: false, upload: false },
+          duration: { downloadMs: 5000 },
         },
       });
       await ready(page);
       await run(page);
       await page.cdp("Emulation.setCPUThrottlingRate", { rate: 4 });
       await page.evaluate(churnSurfaces);
-      await page.evaluate(settled);
-      await page.cdp("HeapProfiler.collectGarbage");
-      const before = await page.cdp("Memory.getDOMCounters");
+      const before = await domCounters(page);
       const started = Date.now();
       await runButton(page, "Run again").click();
       await expect(phase(page, "download")).toHaveCount(1);
@@ -127,28 +130,19 @@ for (const width of [1600, 1000, 390]) {
         await page.evaluate(churnSurfaces);
       const saved = await savedResult(page, started, 30_000);
       expect(saved.result.outcome).toBe("complete");
-      const counted = async () => {
-        await page.evaluate(settled);
-        await page.cdp("HeapProfiler.collectGarbage");
-        return page.cdp("Memory.getDOMCounters");
-      };
-      const finished = await counted();
+      const finished = await domCounters(page);
       for (let cycle = 0; cycle < CYCLES; cycle++) await page.evaluate(churnSurfaces);
-      const after = await counted();
+      const after = await domCounters(page);
       expect(finished.nodes - before.nodes).toBeLessThan(100);
       expect(finished.jsEventListeners - before.jsEventListeners).toBeLessThan(10);
       // A leak grows with each cycle; a settled page measures the same after any number of them.
       expect(after.nodes - finished.nodes).toBeLessThan(2 * CYCLES);
       expect(after.jsEventListeners - finished.jsEventListeners).toBeLessThan(CYCLES);
-      expect(await page.evaluate(() => (window as any).surfaceFrames.size)).toBe(0);
+      expect(await page.evaluate("window.surfaceFrames.size")).toBe(0);
+      expect(await page.locator("dialog[open], :popover-open:not(.tooltip)").count()).toBe(0);
       expect(
         await page.evaluate(
-          () => document.querySelectorAll("dialog[open], :popover-open:not(.tooltip)").length,
-        ),
-      ).toBe(0);
-      expect(
-        await page.evaluate(
-          () => !!document.activeElement?.isConnected && !document.activeElement.closest("[inert]"),
+          () => document.activeElement?.isConnected && !document.activeElement.closest("[inert]"),
         ),
       ).toBe(true);
     },
@@ -163,10 +157,8 @@ for (const width of [1000, 390]) {
     await open(page, home.http);
     await ready(page);
     const settings = await openSettings(page);
-    await settings.getByRole("button", { name: "Close Settings" }).click();
-    await expect
-      .poll(() => settings.all((nodes: HTMLElement[]) => nodes.every((node) => node.inert)))
-      .toBe(true);
+    await settings.button("Close Settings").click();
+    await expect(settings).toHaveCount(0);
     const button = runButton(page, "Start test");
     const target = await button.evaluate((node: HTMLElement) => {
       const box = node.getBoundingClientRect();
@@ -190,8 +182,8 @@ for (const width of [1000, 390]) {
 test("the measurement workspace's painters rest while History covers it mid-run and draw again on return", async (page) => {
   await open(page, home.http, {
     config: {
-      stages: { ...baseConfig.stages, upload: false },
-      duration: { ...baseConfig.duration, downloadMs: 10_000 },
+      stages: { upload: false },
+      duration: { downloadMs: 10_000 },
     },
   });
   await ready(page);
@@ -221,10 +213,10 @@ test("the measurement workspace's painters rest while History covers it mid-run 
   await runButton(page, "Start test").click();
   await expect(phase(page, "download")).toHaveCount(1, { timeout: 10_000 });
   expect(await painted()).toBeGreaterThan(30);
-  await page.getByRole("button", { name: "History", exact: true }).click();
+  await page.button("History").click();
   await expect(page.locator(".measurement-stage.away")).toHaveCount(1);
   expect(await painted()).toBe(0);
-  await page.getByRole("button", { name: "Close History", exact: true }).click();
+  await page.button("Close History").click();
   await expect(page.locator(".measurement-stage:not(.away)")).toHaveCount(1);
   await expect(phase(page, "download")).toHaveCount(1);
   expect(await painted()).toBeGreaterThan(30);
@@ -236,26 +228,26 @@ test("panels are ready at pointer intent and retain their state after closing", 
   await expect(page.locator("#console")).toHaveCount(1);
   const presets = page.locator('[aria-label="Duration preset"]');
   await expect(page.locator(".infra")).toHaveCount(0);
-  await page.getByRole("button", { name: "Settings", exact: true }).hover();
+  await page.button("Settings").hover();
   await expect(presets).toHaveCount(1);
   expect(
     await presets.all((els) => els.some((el) => el.checkVisibility({ visibilityProperty: true }))),
   ).toBe(false);
-  await page.getByRole("button", { name: "Details", exact: true }).hover();
+  await page.button("Details").hover();
   await expect(page.locator(".infra")).toHaveCount(1);
   const settings = await openSettings(page);
   const duration = page.locator('.settings input[aria-label="Download stage time"]');
   await expect(duration).toHaveCount(0);
-  await settings.getByRole("button", { name: "Custom", exact: true }).click();
+  await settings.button("Custom").click();
   await duration.fill("2");
   await closeSettings(page);
   await expect(duration).toHaveCount(1);
   await openSettings(page);
   await expect(duration).toHaveAttribute("aria-valuenow", "2");
   await closeSettings(page);
-  await page.getByRole("button", { name: "Details", exact: true }).click();
+  await page.button("Details").click();
   await expect(page.locator(".infra")).toHaveCount(1);
-  await page.getByRole("button", { name: "Close Details", exact: true }).click();
+  await page.button("Close Details").click();
   await expect(page.locator(".infra")).toHaveCount(1);
 });
 
@@ -268,12 +260,11 @@ test.chrome(
     const cycle = async (repetitions: number) => {
       const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
       const presets = document.querySelector('[aria-label="Duration preset"]')!;
-      const medium = Array.from(presets.querySelectorAll("button")).find(
-        (button) => button.textContent?.trim() === "Medium",
-      )!;
-      const custom = Array.from(presets.querySelectorAll("button")).find(
-        (button) => button.textContent?.trim() === "Custom",
-      )!;
+      const buttons = [...presets.querySelectorAll("button")];
+      const preset = (name: string) =>
+        buttons.find((button) => button.textContent?.trim() === name)!;
+      const medium = preset("Medium");
+      const custom = preset("Custom");
       for (let i = 0; i < repetitions; i++) {
         custom.click();
         await frame();
@@ -288,59 +279,48 @@ test.chrome(
       }
     };
     await page.evaluate(cycle, 1);
-    await page.evaluate(settled);
-    await page.cdp("HeapProfiler.collectGarbage");
-    const before = await page.cdp("Memory.getDOMCounters");
+    const before = await domCounters(page);
     await page.cdp("Emulation.setCPUThrottlingRate", { rate: 4 });
     await page.evaluate(cycle, 30);
-    await page.evaluate(settled);
-    await page.cdp("HeapProfiler.collectGarbage");
-    const after = await page.cdp("Memory.getDOMCounters");
+    const after = await domCounters(page);
     expect(after.nodes - before.nodes).toBeLessThan(50);
     expect(after.jsEventListeners - before.jsEventListeners).toBeLessThan(5);
+    const section = page.locator('[aria-label="Duration preset"]');
     expect(
-      await page.evaluate(() => {
-        const presets = document.querySelector('[aria-label="Duration preset"]')!;
-        return presets.closest("section")!.querySelectorAll(".stage-row").length;
-      }),
-    ).toBe(1);
-    expect(
-      await page.evaluate(() =>
-        Array.from(document.querySelectorAll(".picker button.fold"), (button) =>
-          button.getAttribute("aria-expanded"),
-        ),
+      await section.evaluate(
+        (el: Element) => el.closest("section")!.querySelectorAll(".stage-row").length,
       ),
-    ).not.toContain("true");
+    ).toBe(1);
+    expect(await page.locator('.picker button.fold[aria-expanded="true"]').count()).toBe(0);
   },
 );
 
 test("reopening legal notices retains the loaded rows", async (page) => {
   await open(page, home.http);
-  await page.getByRole("button", { name: "Details", exact: true }).click();
+  await page.button("Details").click();
   await page.getByRole("button", { name: "About & legal" }).click();
   const legal = page.getByRole("dialog", { name: "About & legal" });
   await expect(legal).toContainText("Third-party software");
   await page.evaluate(() => {
     const thirdParty = document.querySelector(".legal-dialog .third-party")!;
-    const removed: Node[] = [];
+    const rows = { thirdParty, removed: 0 };
     const observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) removed.push(...mutation.removedNodes);
+      for (const mutation of mutations) rows.removed += mutation.removedNodes.length;
     });
     observer.observe(thirdParty.parentNode!, {
       childList: true,
       subtree: true,
     });
-    Object.assign(window, { legalRows: { thirdParty, removed, observer } });
+    Object.assign(window, { legalRows: rows });
   });
   await page.getByRole("button", { name: "Close About & legal" }).click();
   await page.getByRole("button", { name: "About & legal" }).click();
   await expect(legal).toContainText("Third-party software");
   const retained = await page.evaluate(() => {
     const rows = (window as any).legalRows;
-    rows.observer.disconnect();
     return {
       same: rows.thirdParty === document.querySelector(".legal-dialog .third-party"),
-      removed: rows.removed.length,
+      removed: rows.removed,
     };
   });
   expect(retained).toEqual({ same: true, removed: 0 });
@@ -350,34 +330,35 @@ test.chrome(
   "a live stage keeps its open tooltip through progress and phase changes",
   async (page) => {
     await open(page, home.http, {
-      config: { duration: { ...baseConfig.duration, downloadMs: 2_500 } },
+      config: { duration: { downloadMs: 2_500 } },
     });
     await ready(page);
     await runButton(page, "Start test").click();
     await expect(phase(page, "download")).toHaveCount(1);
     await expect(page.locator('[role="tooltip"]')).toHaveCount(0);
     const chip = page.locator('.stage-track [data-tone="download"][role="switch"]');
-    const point = await chip.evaluate((node: Element) => {
-      const box = node.getBoundingClientRect();
-      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    });
-    await page.cdp("Input.dispatchMouseEvent", {
-      type: "mouseMoved",
-      ...point,
-    });
+    await chip.hover();
     const tip = page.locator('[role="tooltip"]');
     await expect(tip).toHaveCount(1);
     const id = await tip.getAttribute("id");
     await expect(phase(page, "upload")).toHaveCount(1, { timeout: 10_000 });
     expect(await tip.getAttribute("id")).toBe(id);
-    await page.cdp("Input.dispatchMouseEvent", {
-      type: "mouseMoved",
-      x: 0,
-      y: 0,
-    });
+    await page.hover(0, 0);
     await expect(tip).toHaveCount(0);
   },
 );
+
+function observeShifts(buffered = false) {
+  const page = Object.assign(window, { shift: 0 });
+  if (!PerformanceObserver.supportedEntryTypes.includes("layout-shift")) return;
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries() as (PerformanceEntry & {
+      value: number;
+      hadRecentInput: boolean;
+    })[])
+      if (!entry.hadRecentInput) page.shift += entry.value;
+  }).observe({ type: "layout-shift", buffered });
+}
 
 // A link straight to Settings on a slow mobile network: the catalog and each server's check answer one by one.
 for (const [width, height] of [
@@ -395,16 +376,7 @@ for (const [width, height] of [
         downloadThroughput: 200_000,
         uploadThroughput: 93_750,
       });
-      await page.addInitScript(() => {
-        const shifts: number[] = ((window as any).shifts = []);
-        new PerformanceObserver((list) => {
-          for (const entry of list.getEntries() as (PerformanceEntry & {
-            value: number;
-            hadRecentInput: boolean;
-          })[])
-            if (!entry.hadRecentInput) shifts.push(entry.value);
-        }).observe({ type: "layout-shift", buffered: true });
-      });
+      await page.addInitScript(observeShifts, true);
       await open(page, `${home.url}/#/settings`);
       const settings = page.locator('dialog[aria-label="Settings"]');
       await expect(settings.locator('[data-readiness="verified"]')).toBeVisible({
@@ -412,22 +384,21 @@ for (const [width, height] of [
       });
       await expect(settings.locator(".server-preflight")).toHaveCount(4, { timeout: 30_000 });
       await page.evaluate(settled);
-      const shifts: number[] = await page.evaluate(() => (window as any).shifts);
-      expect(shifts.reduce((sum, value) => sum + value, 0)).toBeLessThan(0.01);
+      expect(await page.evaluate("window.shift")).toBeLessThan(0.01);
     },
   );
 
 test("frames keep their pace through each stage's warmup and window, and nothing shifts as they change", async (page) => {
   await open(page, home.http, {
     config: {
-      stages: { ...baseConfig.stages, upload: false },
-      duration: { ...baseConfig.duration, warmupMs: 1500, latencyMs: 1500, downloadMs: 1500 },
+      stages: { upload: false },
+      duration: { warmupMs: 1500, latencyMs: 1500, downloadMs: 1500 },
     },
   });
   await ready(page);
+  await page.evaluate(observeShifts);
   await page.evaluate(() => {
     const frames: Record<string, number[]> = {};
-    const shifts: number[] = [];
     let last = 0;
     const sample = (now: number) => {
       const phase = document.getElementById("console")!.dataset.phase!;
@@ -438,19 +409,10 @@ test("frames keep their pace through each stage's warmup and window, and nothing
       if (phase !== "complete") requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
-    // Layout shift is Chrome's to report; another browser reports none.
-    if (PerformanceObserver.supportedEntryTypes.includes("layout-shift"))
-      new PerformanceObserver((list) => {
-        for (const entry of list.getEntries() as (PerformanceEntry & {
-          value: number;
-          hadRecentInput: boolean;
-        })[])
-          if (!entry.hadRecentInput) shifts.push(entry.value);
-      }).observe({ type: "layout-shift" });
-    Object.assign(window, { pacing: { frames, shifts } });
+    Object.assign(window, { pacing: frames });
   });
   await run(page, 30_000);
-  const { frames, shifts } = await page.evaluate(() => (window as any).pacing);
+  const frames = await page.evaluate<Record<string, number[]>>("window.pacing");
   expect(Object.keys(frames).sort()).toEqual([
     "download:download",
     "latency:latency",
@@ -458,9 +420,9 @@ test("frames keep their pace through each stage's warmup and window, and nothing
     "warmup:latency",
   ]);
   // A long frame is one a 60 Hz display shows three times; a steady phase has almost none.
-  for (const [segment, deltas] of Object.entries(frames) as [string, number[]][]) {
+  for (const [segment, deltas] of Object.entries(frames)) {
     const long = deltas.filter((ms) => ms > 50).length;
     expect(long / deltas.length, segment).toBeLessThan(0.05);
   }
-  expect(shifts.reduce((sum: number, value: number) => sum + value, 0)).toBeLessThan(0.01);
+  expect(await page.evaluate("window.shift")).toBeLessThan(0.01);
 });

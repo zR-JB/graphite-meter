@@ -14,7 +14,7 @@ import type { PageConfig } from "./page";
 import { THROTTLED } from "./webtransport";
 
 type Target = ThroughputTarget | LatencyTarget;
-type TargetOf<R extends Role> = R extends "throughput" ? ThroughputTarget : LatencyTarget;
+export type TargetOf<R extends Role> = R extends "throughput" ? ThroughputTarget : LatencyTarget;
 type Transport = Target["transport"];
 type Browser = Pick<PageConfig, "origin" | "secure" | "webTransport">;
 

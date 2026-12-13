@@ -9,21 +9,9 @@ const MAX_QUEUED = 8;
 const RETRYING = "Could not save this result locally. Future writes will be retried.";
 const UNORDERED = "Could not save this result: History did not answer when it finished.";
 
-interface HistorySaving {
-  /** The latest finished result: saved while saving is on, or once it turns on in any tab, until withdrawn. */
-  offer(record: HistoryRecord): void;
-  /** A new Start or Start over: the result shown before can no longer be saved, though queued writes go on. */
-  withdraw(): void;
-  /** Writes are queued or retrying; signing out waits for them. */
-  readonly pending: Read<boolean>;
-  /** The offered result is not in History: saving is off, its write is queued or failed, or it is gone since. */
-  readonly unsaved: Read<boolean>;
-  canEnable(): boolean;
-  /** The offered result's write was refused or given up: not saved, though saving is on and nothing removed it. */
-  readonly failed: Read<boolean>;
-  readonly warning: Read<string>;
-  dispose(): void;
-}
+type Offer =
+  | { id: string; status: "waiting"; record: HistoryRecord }
+  | { id: string; status: "queued" | "saved" | "removed" | "failed" };
 
 interface Entry {
   record: HistoryRecord;
@@ -35,12 +23,11 @@ export function createHistorySaving(
   repository: Pick<HistoryRepository, "clears" | "put" | "inspect" | "onChange">,
   saving: Read<boolean>,
   target: Pick<Window, "addEventListener" | "removeEventListener">,
-): HistorySaving {
+) {
   const pending = signal(false);
   const warning = signal("");
   const queue: Entry[] = [];
-  const status = signal<"empty" | "waiting" | "queued" | "saved" | "removed" | "failed">("empty");
-  let offered: HistoryRecord | null = null;
+  const offered = signal<Offer | null>(null);
   let draining = false;
   let disposed = false;
   let stopRetries: (() => void) | null = null;
@@ -55,10 +42,8 @@ export function createHistorySaving(
     return clears;
   };
 
-  const enqueue = () => {
-    const record = offered;
-    if (!record || status.peek() !== "waiting") return;
-    status.set("queued");
+  const enqueue = (record: HistoryRecord) => {
+    offered.set({ id: record.id, status: "queued" });
     if (queue.some((entry) => entry.record.id === record.id)) return;
     // The head may be mid-write; the oldest behind it goes.
     if (queue.length >= MAX_QUEUED) queue.splice(1, 1);
@@ -73,14 +58,13 @@ export function createHistorySaving(
     void drain();
   };
 
-  const settle = (entry: Entry, written: boolean, message: string) =>
-    batch(() => {
-      queue.shift();
-      if (offered?.id === entry.record.id)
-        status.set(written ? "saved" : message ? "failed" : "removed");
-      pending.set(queue.length > 0);
-      warning.set(message);
-    });
+  const write = async (entry: Entry) => {
+    let count = await entry.clears;
+    if (count instanceof HistoryRefusal) throw count;
+    if (count === null && !disposed && entry.queuedAt === changes) count = await read();
+    if (count === null) throw new HistoryRefusal(UNORDERED);
+    return !disposed && repository.put(entry.record, count);
+  };
 
   const drain = async () => {
     if (draining) return;
@@ -88,30 +72,27 @@ export function createHistorySaving(
     try {
       while (!disposed && queue.length) {
         const entry = queue[0]!;
+        let message = "";
+        let written = false;
         try {
-          let clears = await entry.clears;
-          if (disposed) return;
-          if (clears instanceof HistoryRefusal) throw clears;
-          if (clears === null) {
-            // A count read now is the one it was queued under while nothing has changed History since.
-            if (changes === entry.queuedAt) clears = await read();
-            if (disposed) return;
-            if (clears === null || changes !== entry.queuedAt) {
-              settle(entry, false, UNORDERED);
-              continue;
-            }
-          }
-          const written = await repository.put(entry.record, clears);
-          if (disposed) return;
-          settle(entry, written, "");
+          written = await write(entry);
         } catch (error) {
           if (disposed) return;
           if (!(error instanceof HistoryRefusal)) {
             warning.set(RETRYING);
             return retryUntilSaved();
           }
-          settle(entry, false, error.message);
+          message = error.message;
         }
+        if (disposed) return;
+        queue.shift();
+        batch(() => {
+          const { id } = entry.record;
+          if (offered.peek()?.id === id)
+            offered.set({ id, status: written ? "saved" : message ? "failed" : "removed" });
+          pending.set(queue.length > 0);
+          warning.set(message);
+        });
       }
       stopRetries?.();
     } finally {
@@ -124,28 +105,31 @@ export function createHistorySaving(
     if (stopRetries) return;
     const timer = setInterval(retry, RETRY_MS);
     // visibilitychange bubbles from the document to the window.
-    const events = ["focus", "online", "visibilitychange"];
-    for (const type of events) target.addEventListener(type, retry);
+    const events = new AbortController();
+    for (const type of ["focus", "online", "visibilitychange"])
+      target.addEventListener(type, retry, events);
     stopRetries = () => {
       clearInterval(timer);
-      for (const type of events) target.removeEventListener(type, retry);
+      events.abort();
       stopRetries = null;
     };
   };
 
   const stopWatching = repository.onChange((change) => {
     if (change.type === "cleared" || change.type === "elsewhere") changes++;
-    if (change.type === "cleared" && known !== null) known++;
+    if (change.type === "cleared") known = change.clears;
     // Another tab may have cleared History: the count is known again at the next write's read.
     if (change.type === "elsewhere") known = null;
-    const record = offered;
-    if (!record || status.peek() !== "saved") return;
-    if (change.type === "cleared" || (change.type === "deleted" && change.ids.includes(record.id)))
-      status.set("removed");
+    const current = offered.peek();
+    if (current?.status !== "saved") return;
+    const { id } = current;
+    const removed = () => offered.set({ id, status: "removed" });
+    if (change.type === "cleared" || (change.type === "deleted" && change.ids.includes(id)))
+      removed();
     else if (change.type === "elsewhere") {
-      repository.inspect(record.id).then(
+      repository.inspect(id).then(
         (result) => {
-          if (!disposed && offered === record && result.status !== "ready") status.set("removed");
+          if (!disposed && offered.peek() === current && result.status !== "ready") removed();
         },
         () => {},
       );
@@ -153,27 +137,22 @@ export function createHistorySaving(
   });
 
   const stopFollowing = effect(() => {
-    if (saving()) enqueue();
+    const current = offered.peek();
+    if (saving() && current?.status === "waiting") enqueue(current.record);
   });
 
   return {
-    offer(record) {
-      if (offered?.id === record.id) return;
-      batch(() => {
-        offered = record;
-        status.set("waiting");
-        if (saving.peek()) enqueue();
-      });
+    offer(record: HistoryRecord) {
+      if (offered.peek()?.id === record.id) return;
+      if (saving.peek()) batch(() => enqueue(record));
+      else offered.set({ id: record.id, status: "waiting", record });
     },
-    withdraw() {
-      offered = null;
-      status.set("empty");
-    },
-    pending,
-    unsaved: computed(() => status() !== "empty" && status() !== "saved"),
-    canEnable: () => !saving() && status() === "waiting" && !pending(),
-    failed: computed(() => status() === "failed"),
-    warning,
+    withdraw: () => offered.set(null),
+    pending: pending as Read<boolean>,
+    unsaved: computed(() => offered() !== null && offered()?.status !== "saved"),
+    canEnable: () => !saving() && offered()?.status === "waiting" && !pending(),
+    failed: computed(() => offered()?.status === "failed"),
+    warning: warning as Read<string>,
     dispose() {
       disposed = true;
       stopFollowing();

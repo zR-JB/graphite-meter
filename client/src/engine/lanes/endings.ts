@@ -2,7 +2,7 @@
 import { release, signInMarker } from "../../protocol/documents";
 import { ROUTES } from "../../protocol/routes";
 import type { Ending, ServerAuth } from "../types";
-import { delay } from "../run/clock";
+import { abortable, delay } from "../run/clock";
 
 /** A connection that has not answered by now is not going to. */
 export const ESTABLISH_MS = 3_000;
@@ -125,25 +125,21 @@ export async function answered(
   signal: AbortSignal,
   withinMs = Infinity,
 ): Promise<boolean> {
-  const giveUp = performance.now() + withinMs;
+  if (Number.isFinite(withinMs)) signal = AbortSignal.any([signal, AbortSignal.timeout(withinMs)]);
   while (!signal.aborted) {
-    if (await answers(origin, auth, signal)) return true;
-    if (performance.now() >= giveUp) return false;
+    const budget = AbortSignal.any([signal, AbortSignal.timeout(ESTABLISH_MS)]);
+    try {
+      const response = await abortable(
+        auth.fetch(`${origin}${ROUTES.probe}`, {
+          cache: "no-store",
+          signal: budget,
+        }),
+        budget,
+      );
+      release(response);
+      if (response.ok) return true;
+    } catch {}
     await delay(ANSWER_RETRY_MS, signal);
   }
   return false;
-}
-
-/** Whether the server answers a bounded GET /probe at `origin`. */
-async function answers(origin: string, auth: ServerAuth, signal: AbortSignal): Promise<boolean> {
-  try {
-    const response = await auth.fetch(`${origin}${ROUTES.probe}`, {
-      cache: "no-store",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(ESTABLISH_MS)]),
-    });
-    release(response);
-    return response.ok;
-  } catch {
-    return false;
-  }
 }

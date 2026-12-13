@@ -9,7 +9,10 @@ use crate::{
     config::Invalid,
     events::{Check, Point, Run, Running, Series},
     format::{self, MISSING, round_trip},
-    measure::{latency::Summary, wire},
+    measure::{
+        latency::{Summary, added},
+        wire,
+    },
     model::{Direction, Outcome, Scope, ServerFailure, Stage, StageResult, StageStatus, selection},
     style::mix,
     text::{self, Line, Profile, Style},
@@ -581,7 +584,7 @@ impl App {
             if checked {
                 facts.push((
                     "Servers ready",
-                    format!("{} of {}", self.ready().len(), self.view.servers.len()),
+                    format!("{} of {}", self.ready_count(), self.view.servers.len()),
                 ));
             }
             if self.config.stages.contains(&Stage::Latency) {
@@ -628,10 +631,11 @@ impl App {
         let head = Line::styled(icon(Stage::Latency), hue).and(" Latency", palette.heading);
         canvas.line(area.x, area.y, area.width, &head);
         if self.view.run.as_ref().is_some_and(|run| run.at.is_some())
-            && self.participants().len() > 1
+            && self.view.participants().nth(1).is_some()
         {
             let room = usize::from(area.width).saturating_sub(head.width() + 2);
-            let name = Line::plain(self.name(self.latency_server())).fit(room.saturating_sub(15));
+            let name =
+                Line::plain(self.view.name(self.latency_server())).fit(room.saturating_sub(15));
             let to = format!("to {}  l switches", name.text());
             canvas.right(area.x, area.y, area.width, &Line::styled(to, palette.muted));
         }
@@ -698,12 +702,11 @@ impl App {
                 .filter(|summary| summary.replies + summary.timeouts > 0);
             let missing = || Line::styled(MISSING, palette.muted);
             let median = summary.and_then(|summary| summary.p50);
-            let added = match (lane.stage, median, idle) {
+            let added = match (lane.stage, added(median, idle)) {
                 (Stage::Latency, ..) => Line::default(),
-                (stage, Some(median), Some(idle)) => Line::styled(
-                    format!("{} ms", format::added(ms(median) - ms(idle))),
-                    palette.stage(stage),
-                ),
+                (stage, Some(delta)) => {
+                    Line::styled(format!("{} ms", format::added(delta)), palette.stage(stage))
+                }
                 _ => missing(),
             };
             let mut cells = vec![
@@ -878,7 +881,7 @@ impl App {
             && let Some(run) = &self.view.run
             && plan
                 .iter()
-                .any(|&(stage, _)| self.window(run, stage).is_some())
+                .any(|&(stage, _)| run.trace_window(stage).is_some())
         {
             let axis = Rect::new(area.x + TRACE_OFFSET, y + height - 1, plot, 1);
             self.axis(canvas, axis, end, "s");
@@ -890,19 +893,15 @@ impl App {
         let run = self.view.run.as_ref();
         let peak = run.map_or(0.0, |run| run.peak);
         let rate = ceil_step(peak.max(1.0) * 8.0 * HEADROOM, &CHART_STEPS) / 8.0;
-        let series = run.and_then(|run| {
-            run.rtt
-                .iter()
-                .find(|(id, _)| Some(id) == self.latency_server())
-        });
+        let series = self.probes().map(|probes| &probes.series);
         let top = |idle: bool| {
             let windows = plan
                 .iter()
                 .copied()
                 .filter(|(stage, _)| (*stage == Stage::Latency) == idle);
-            let spans = windows.filter_map(|(stage, _)| self.window(run?, stage));
+            let spans = windows.filter_map(|(stage, _)| run?.trace_window(stage));
             let mut highs: Vec<f64> = spans
-                .flat_map(|span| series.map_or(&[][..], |(_, series)| between(series, span)))
+                .flat_map(|span| series.map_or(&[][..], |series| between(series, span)))
                 .filter(|point| point.value.is_some())
                 .map(|point| point.peak)
                 .collect();
@@ -929,7 +928,7 @@ impl App {
         let palette = &self.palette;
         let state = self.stage_state(stage);
         let run = self.view.run.as_ref();
-        let result = run.and_then(|run| run.results.iter().rfind(|result| result.stage == stage));
+        let result = run.and_then(|run| run.result(stage));
         let unit = Unit::of(run.map_or(0.0, |run| run.peak));
         let mark = Line::styled(icon(stage), palette.stage(stage));
         let (status, style) = self.card_status(state);
@@ -1006,7 +1005,7 @@ impl App {
             let rows = if area.height >= 13 { 4 } else { 2 };
             let chart = area.height - 5 - rows;
             let field = Rect::new(area.x + 7, area.y + 4, width - 9, chart);
-            let seconds = if let Some((from, to)) = run.and_then(|run| self.window(run, stage)) {
+            let seconds = if let Some((from, to)) = run.and_then(|run| run.trace_window(stage)) {
                 self.traces(canvas, field, stage, scales, Some((area.x, unit)));
                 Some(to - from)
             } else if state == State::Pending {
@@ -1096,7 +1095,7 @@ impl App {
     fn card_lines(&self, stage: Stage, state: State, unit: Unit, width: u16) -> [Line; 2] {
         let palette = &self.palette;
         let run = self.view.run.as_ref();
-        let result = run.and_then(|run| run.results.iter().rfind(|result| result.stage == stage));
+        let result = run.and_then(|run| run.result(stage));
         let missing = Line::styled(MISSING, palette.muted);
         let figure = |value: String, unit: &str| {
             Line::styled(value, palette.value).and(format!(" {unit}"), palette.muted)
@@ -1197,7 +1196,7 @@ impl App {
 
     fn failure(&self, stage: Stage) -> Option<String> {
         let run = self.view.run.as_ref()?;
-        let result = run.results.iter().rfind(|result| result.stage == stage)?;
+        let result = run.result(stage)?;
         let mut lines: Vec<String> = Vec::new();
         let own = result
             .failures
@@ -1208,7 +1207,7 @@ impl App {
             let line = match self.several() {
                 true => format!(
                     "{}: {}",
-                    self.name(Some(&failure.server)),
+                    self.view.name(Some(&failure.server)),
                     text::lowered(reason)
                 ),
                 false => reason.to_owned(),
@@ -1217,14 +1216,13 @@ impl App {
                 lines.push(line);
             }
         }
-        let selected = selection(&run.results);
         let absent: Vec<_> = result
-            .absent(&selected)
-            .map(|id| self.name(Some(id)))
+            .absent(selection(&run.results))
+            .map(|id| self.view.name(Some(id)))
             .collect();
         if let Some((last, rest)) = absent.split_last() {
             let names = match rest {
-                [] => last.clone(),
+                [] => (*last).to_owned(),
                 rest => format!("{} and {last}", rest.join(", ")),
             };
             let without = if lines.is_empty() {
@@ -1300,7 +1298,7 @@ impl App {
         let Some(run) = self.view.run.as_ref() else {
             return;
         };
-        let Some(span) = self.window(run, stage) else {
+        let Some(span) = run.trace_window(stage) else {
             return;
         };
         if let Some(seconds) = scales.seconds {
@@ -1308,11 +1306,7 @@ impl App {
         }
         let palette = &self.palette;
         let hue = palette.trace(stage);
-        let rtt = run
-            .rtt
-            .iter()
-            .find(|(id, _)| Some(id) == self.latency_server())
-            .map(|(_, series)| series);
+        let rtt = self.probes().map(|probes| &probes.series);
         let idle = stage == Stage::Latency;
         let mut rates = field;
         let replies = if idle {
@@ -1406,14 +1400,7 @@ impl App {
 
     pub(super) fn readings(&self) -> impl Iterator<Item = (Stage, Stage, f64)> {
         Stage::ALL.iter().filter_map(|&stage| {
-            let rates = &self
-                .view
-                .run
-                .as_ref()?
-                .results
-                .iter()
-                .rfind(|result| result.stage == stage)?
-                .throughput;
+            let rates = &self.view.run.as_ref()?.result(stage)?.throughput;
             let source = match (
                 rates.down.and_then(|t| t.rate),
                 rates.up.and_then(|t| t.rate),
@@ -1656,25 +1643,27 @@ impl App {
     }
 
     fn ending(&self, run: &Run) -> String {
-        let selected = selection(&run.results);
-        let order = |stage: &Stage| Stage::ALL.iter().position(|own| own == stage);
-        let mut causes: Vec<&(Stage, ServerFailure)> = Vec::new();
-        for id in &selected {
+        let mut causes = Vec::new();
+        let mut troubled = 0;
+        for id in selection(&run.results) {
             let mut own: Vec<_> = run
-                .issues
-                .iter()
+                .issues()
                 .filter(|(_, issue)| issue.server == *id)
                 .collect();
-            own.sort_by_key(|(stage, _)| order(stage));
+            if own.is_empty() {
+                continue;
+            }
+            troubled += 1;
+            own.sort_by_key(|(stage, _)| *stage);
             let left = |stage: &Stage| {
                 own.iter()
                     .any(|(other, issue)| other == stage && issue.scope != Scope::Latency)
             };
-            causes.extend(own.iter().filter(|(stage, issue)| {
+            causes.extend(own.iter().copied().filter(|(stage, issue)| {
                 issue.scope != Scope::Latency || *stage == Stage::Latency || !left(stage)
             }));
         }
-        let Some(&&(first_stage, ref first)) = causes.first() else {
+        let Some(&(first_stage, first)) = causes.first() else {
             return String::new();
         };
         let reason = |issue: &ServerFailure| text::lowered(issue.failure.reason.label());
@@ -1692,15 +1681,14 @@ impl App {
             1 => String::new(),
             count => format!(" and {} more", count - 1),
         };
-        let focus = run.focus.as_ref();
-        let lacking = run.plan.iter().find_map(|&(stage, _)| {
-            let result = run.results.iter().rfind(|result| result.stage == stage);
-            match result.map(|result| result.status(focus, &selected)) {
+        let lacking = run
+            .plan
+            .iter()
+            .find_map(|&(stage, _)| match run.status(stage) {
                 Some(StageStatus::Failed) => Some((stage, "failed")),
                 None => Some((stage, "not reached")),
                 _ => None,
-            }
-        });
+            });
         if let (Some(Outcome::Incomplete), Some((stage, word))) = (run.outcome, lacking) {
             let own = causes.iter().find(|(own, _)| *own == stage);
             let said = match own {
@@ -1709,16 +1697,14 @@ impl App {
             };
             return format!("{} {word}: {said}", format::label(stage));
         }
-        if selected.len() == 1 {
+        if selection(&run.results).nth(1).is_none() {
             let place = format::place(first_stage, first.scope);
             return format!("{place}: {}{more}", reason(first));
         }
-        let mut troubled: Vec<_> = causes.iter().map(|(_, issue)| &issue.server).collect();
-        troubled.dedup();
-        match troubled.len() {
+        match troubled {
             1 => format!(
                 "{}: {}{more}",
-                self.name(Some(&first.server)),
+                self.view.name(Some(&first.server)),
                 at(first_stage, first)
             ),
             count => format!("{count} servers with issues, each marked on its card"),

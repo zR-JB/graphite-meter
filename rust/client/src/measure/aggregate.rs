@@ -3,7 +3,7 @@
 use crate::model::{Dir, Direction, Stage};
 use graphite_meter_proto::{catalog::ServerId, upload::Counters};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -82,20 +82,12 @@ pub struct Window {
 }
 
 impl Window {
-    fn all(&self) -> impl Iterator<Item = &Component> {
-        self.components.down.iter().chain(&self.components.up)
-    }
-
     pub fn shortest(&self) -> Duration {
-        let receivers = self
-            .components
+        self.components
             .up
             .iter()
-            .map(|component| component.duration);
-        receivers.fold(
-            self.end.saturating_duration_since(self.start),
-            Duration::min,
-        )
+            .map(|component| component.duration)
+            .fold(self.end.duration_since(self.start), Duration::min)
     }
 }
 
@@ -109,10 +101,10 @@ pub struct Interval {
     /// Turns false once evidence resumed after the interval, which then no longer counts.
     pub complete: bool,
     pub window: Option<Window>,
-    peaks: Peaks,
+    peaks: Arc<Peaks>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Peaks {
     combined: Dir<f64>,
     servers: Vec<Dir<f64>>,
@@ -121,11 +113,11 @@ struct Peaks {
 impl Peaks {
     fn record(&mut self, window: &Window) {
         for direction in Direction::BOTH {
-            let (components, combined) =
-                (&window.components[direction], &mut self.combined[direction]);
-            *combined = window.rates[direction].map_or(*combined, |rate| combined.max(rate));
-            let len = self.servers.len().max(components.len());
-            self.servers.resize(len, Dir::default());
+            let Some(rate) = window.rates[direction] else {
+                continue;
+            };
+            self.combined[direction] = self.combined[direction].max(rate);
+            let components = &window.components[direction];
             for (peak, component) in self.servers.iter_mut().zip(components) {
                 peak[direction] = peak[direction].max(component.rate);
             }
@@ -139,39 +131,35 @@ pub struct Rate {
     pub peak: f64,
 }
 
-/// Snapshots the current interval at a boundary where a server moved, and is restored when that server departs.
-#[derive(Debug)]
-struct Mark {
-    boundary: Boundary,
-    window: Option<Window>,
-    peaks: Peaks,
-}
-
-impl Mark {
-    fn of(boundary: &Boundary, interval: &Interval) -> Arc<Self> {
-        let (window, peaks) = (interval.window.clone(), interval.peaks.clone());
-        Arc::new(Self {
-            boundary: boundary.clone(),
-            window,
-            peaks,
+impl Rate {
+    fn measured(mean: f64, peak: f64, span: Duration) -> Option<Self> {
+        (mean > 0.0 && span >= MIN_EVIDENCE).then_some(Self {
+            mean,
+            peak: peak.max(mean),
         })
     }
 }
 
+/// A dropout only needs the last moving boundary and the peaks reached by then.
+#[derive(Debug, Clone)]
+struct Mark {
+    boundary: Arc<Boundary>,
+    peaks: Arc<Peaks>,
+}
+
 #[derive(Debug)]
 struct Open {
-    first: Boundary,
-    last: Boundary,
-    peak_from: Boundary,
+    first: Arc<Boundary>,
+    last: Arc<Boundary>,
+    peak_from: Arc<Boundary>,
     /// Marks, per participant in order and direction, the latest boundary where its bytes moved.
-    moved: Vec<Dir<Option<Arc<Mark>>>>,
+    moved: Vec<Dir<Option<Mark>>>,
 }
 
 /// Counts one server's unique measured bytes, whatever window counts.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Ledger {
-    server: ServerId,
-    down: Option<u64>,
+    initial_down: Option<u64>,
     up: Option<Fed>,
     bytes: Dir<u64>,
 }
@@ -181,9 +169,9 @@ pub struct Aggregate {
     stage: Stage,
     intervals: VecDeque<Interval>,
     begun: usize,
-    ledgers: Vec<Ledger>,
+    ledgers: BTreeMap<ServerId, Ledger>,
     open: Option<Open>,
-    latest: Option<Boundary>,
+    latest: Option<Arc<Boundary>>,
 }
 
 enum Gap {
@@ -195,13 +183,10 @@ enum Gap {
 
 impl Aggregate {
     pub fn new(stage: Stage, participants: Vec<ServerId>, at: Instant) -> Self {
-        let ledger = |server: &ServerId| Ledger {
-            server: server.clone(),
-            down: None,
-            up: None,
-            bytes: Dir::default(),
-        };
-        let ledgers = participants.iter().map(ledger).collect();
+        let ledgers = participants
+            .iter()
+            .map(|id| (id.clone(), Ledger::default()))
+            .collect();
         let mut aggregate = Self {
             stage,
             intervals: VecDeque::new(),
@@ -216,111 +201,96 @@ impl Aggregate {
 
     /// Credits `boundary` and returns the window since the previous one, if it adds one.
     pub fn observe(&mut self, boundary: Boundary) -> Option<Window> {
-        self.credit(&boundary);
-        self.latest = Some(boundary.clone());
-        if self.open.is_some() && boundary.stalled {
-            return self.resume(boundary);
+        for reading in &boundary.readings {
+            if let Some(ledger) = self.ledgers.get_mut(&reading.server) {
+                ledger.credit(reading);
+            }
         }
-        let interval = self.intervals.back()?;
-        let (down, up) = (
-            self.stage.moves(Direction::Down),
-            self.stage.moves(Direction::Up),
-        );
-        let complete = |reading: Option<&Reading>| {
-            reading.is_some_and(|reading| {
-                (!down || reading.down.is_some()) && (!up || reading.up.is_some())
+        let boundary = Arc::new(boundary);
+        self.latest = Some(boundary.clone());
+        self.advance(boundary)
+    }
+
+    fn advance(&mut self, boundary: Arc<Boundary>) -> Option<Window> {
+        let interval = self.intervals.back_mut()?;
+        let complete = |id| {
+            boundary.reading(id).is_some_and(|reading| {
+                (!self.stage.moves(Direction::Down) || reading.down.is_some())
+                    && (!self.stage.moves(Direction::Up) || reading.up.is_some())
             })
         };
-        if interval.participants.is_empty()
-            || !interval
-                .participants
-                .iter()
-                .all(|id| complete(boundary.reading(id)))
-        {
-            return None;
-        }
-        let Some(open) = &self.open else {
-            self.start(boundary);
-            return None;
-        };
-        let sample = match self.window(&open.last, &boundary) {
-            Err(Gap::Broken) => return self.resume(boundary),
-            Ok(sample) if !boundary.last || sample.all().all(|component| component.bytes > 0) => {
-                sample
-            }
-            _ => return None,
-        };
-        let Ok(full) = self.window(&open.first, &boundary) else {
-            return self.resume(boundary);
-        };
-        let peak = self.window(&open.peak_from, &boundary).ok();
-        let peak = peak.filter(|window| window.shortest() >= MIN_PEAK);
-        let interval = self.intervals.back_mut()?;
-        let open = self.open.as_mut()?;
-        interval.end = boundary.at;
-        interval.window = Some(full);
-        if let Some(peak) = &peak {
-            interval.peaks.record(peak);
-            open.peak_from = boundary.clone();
-        }
-        let mark = Mark::of(&boundary, interval);
-        for direction in Direction::BOTH {
-            for (moved, component) in open.moved.iter_mut().zip(&sample.components[direction]) {
-                if component.bytes > 0 {
-                    moved[direction] = Some(mark.clone());
+        let ready = !interval.participants.is_empty() && interval.participants.iter().all(complete);
+        if let Some(open) = &mut self.open {
+            if !boundary.stalled {
+                if !ready {
+                    return None;
+                }
+                match open.record(self.stage, interval, &boundary) {
+                    Ok(sample) => return Some(sample),
+                    Err(Gap::Stale) => return None,
+                    Err(Gap::Broken) => {}
                 }
             }
+            interval.complete = false;
+            let participants = interval.participants.clone();
+            self.restart(Reason::EvidenceResumed, participants, boundary.at);
         }
-        open.last = boundary;
-        Some(sample)
+        if ready {
+            self.start(boundary);
+        }
+        None
     }
 
     /// Ends the interval at the earliest last move of a departed server; the survivors' dropout interval starts there.
     pub fn dropout(&mut self, survivors: &[ServerId], at: Instant) {
-        let Some(interval) = self.intervals.back() else {
+        let Some(interval) = self.intervals.back_mut() else {
             return;
         };
         if survivors.len() == interval.participants.len() {
             return;
         }
-        let moved = self.open.as_ref().map_or(&[][..], |open| &open.moved);
-        let paired = interval.participants.iter().zip(moved);
-        let departed = paired.filter(|(id, _)| !survivors.contains(id));
-        let marks = departed
-            .flat_map(|(_, moved)| [&moved.down, &moved.up])
-            .flatten();
-        let Some(end) = marks.min_by_key(|mark| mark.boundary.at).cloned() else {
-            if !survivors.is_empty() {
-                self.restart(Reason::Dropout, survivors.to_vec(), at);
-            }
-            return;
-        };
-        if let Some(interval) = self.intervals.back_mut() {
-            interval.end = end.boundary.at;
-            interval.window.clone_from(&end.window);
-            interval.peaks.clone_from(&end.peaks);
-        }
+        let end = self.open.as_ref().and_then(|open| {
+            let departed = interval
+                .participants
+                .iter()
+                .zip(&open.moved)
+                .filter(|(id, _)| !survivors.contains(id));
+            let marks = departed
+                .flat_map(|(_, moved)| [&moved.down, &moved.up])
+                .flatten();
+            let mark = marks.min_by_key(|mark| mark.boundary.at)?;
+            interval.end = mark.boundary.at;
+            interval.window = interval
+                .between(self.stage, &open.first, &mark.boundary)
+                .ok();
+            interval.peaks = mark.peaks.clone();
+            Some(mark.boundary.clone())
+        });
         if survivors.is_empty() {
             return;
         }
-        let latest = self.latest.clone();
-        self.restart(Reason::Dropout, survivors.to_vec(), end.boundary.at);
-        self.start(end.boundary.clone());
-        if let Some(latest) = latest.filter(|latest| latest.at > end.boundary.at) {
-            self.observe(latest);
+        let at = end.as_ref().map_or(at, |boundary| boundary.at);
+        self.restart(Reason::Dropout, survivors.to_vec(), at);
+        if let Some(boundary) = end {
+            self.start(boundary);
+            if let Some(latest) = self.latest.as_ref().filter(|latest| latest.at > at) {
+                self.advance(latest.clone());
+            }
         }
     }
 
     /// Returns the headline from the latest counted interval with enough evidence in `direction`.
     pub fn result(&self, direction: Direction) -> Option<Rate> {
         self.counted().find_map(|(interval, window)| {
-            let span = interval.end.saturating_duration_since(interval.start);
-            let enough = span >= MIN_EVIDENCE && evidence(&window.components[direction]);
-            let mean = window.rates[direction].filter(|_| enough)?;
-            Some(Rate {
-                mean,
-                peak: interval.peaks.combined[direction].max(mean),
-            })
+            let span = match direction {
+                Direction::Down => window.end.duration_since(window.start),
+                Direction::Up => window.shortest(),
+            };
+            Rate::measured(
+                window.rates[direction]?,
+                interval.peaks.combined[direction],
+                span,
+            )
         })
     }
 
@@ -328,25 +298,23 @@ impl Aggregate {
     pub fn server(&self, server: &ServerId, direction: Direction) -> Option<Rate> {
         self.counted().find_map(|(interval, window)| {
             let index = interval.participants.iter().position(|id| id == server)?;
-            let (component, peaks) = (
-                window.components[direction].get(index)?,
-                interval.peaks.servers.get(index),
-            );
-            let (mean, peak) = (component.rate, peaks.map_or(0.0, |peaks| peaks[direction]));
-            evidence(std::slice::from_ref(component)).then_some(Rate {
-                mean,
-                peak: peak.max(mean),
-            })
+            let component = window.components[direction].get(index)?;
+            Rate::measured(
+                component.rate,
+                interval.peaks.servers[index][direction],
+                component.duration,
+            )
         })
     }
 
     pub fn bytes(&self, server: &ServerId, direction: Direction) -> u64 {
-        let ledger = self.ledgers.iter().find(|ledger| ledger.server == *server);
-        ledger.map_or(0, |ledger| ledger.bytes[direction])
+        self.ledgers
+            .get(server)
+            .map_or(0, |ledger| ledger.bytes[direction])
     }
 
     pub fn total(&self, direction: Direction) -> u64 {
-        let bytes = self.ledgers.iter().map(|ledger| ledger.bytes[direction]);
+        let bytes = self.ledgers.values().map(|ledger| ledger.bytes[direction]);
         bytes.fold(0, u64::saturating_add)
     }
 
@@ -373,7 +341,10 @@ impl Aggregate {
             self.intervals.pop_front();
         }
         self.begun += 1;
-        let peaks = Peaks::default();
+        let peaks = Arc::new(Peaks {
+            combined: Dir::default(),
+            servers: vec![Dir::default(); participants.len()],
+        });
         let interval = Interval {
             reason,
             participants,
@@ -387,12 +358,15 @@ impl Aggregate {
         self.open = None;
     }
 
-    fn start(&mut self, boundary: Boundary) {
+    fn start(&mut self, boundary: Arc<Boundary>) {
         let Some(interval) = self.intervals.back_mut() else {
             return;
         };
         (interval.start, interval.end) = (boundary.at, boundary.at);
-        let mark = Mark::of(&boundary, interval);
+        let mark = Mark {
+            boundary: boundary.clone(),
+            peaks: interval.peaks.clone(),
+        };
         let moved = Dir::from_fn(|direction| self.stage.moves(direction).then(|| mark.clone()));
         let moved = vec![moved; interval.participants.len()];
         self.open = Some(Open {
@@ -402,27 +376,54 @@ impl Aggregate {
             moved,
         });
     }
+}
 
-    /// Closes the interval as no longer counting and starts an evidence-resumed one at `boundary`.
-    fn resume(&mut self, boundary: Boundary) -> Option<Window> {
-        let interval = self.intervals.back_mut()?;
-        interval.complete = false;
-        let participants = interval.participants.clone();
-        self.restart(Reason::EvidenceResumed, participants, boundary.at);
-        self.observe(boundary)
+impl Open {
+    fn record(
+        &mut self,
+        stage: Stage,
+        interval: &mut Interval,
+        boundary: &Arc<Boundary>,
+    ) -> Result<Window, Gap> {
+        let window = |first| interval.between(stage, first, boundary);
+        let sample = window(&self.last)?;
+        let mut parts = sample.components.down.iter().chain(&sample.components.up);
+        if boundary.last && parts.any(|part| part.bytes == 0) {
+            return Err(Gap::Stale);
+        }
+        let full = window(&self.first)?;
+        if boundary.at.duration_since(self.peak_from.at) >= MIN_PEAK
+            && let Ok(peak) = window(&self.peak_from)
+            && peak.shortest() >= MIN_PEAK
+        {
+            Arc::make_mut(&mut interval.peaks).record(&peak);
+            self.peak_from = boundary.clone();
+        }
+        interval.end = boundary.at;
+        interval.window = Some(full);
+        for &direction in stage.directions() {
+            for (moved, component) in self.moved.iter_mut().zip(&sample.components[direction]) {
+                if component.bytes > 0 {
+                    moved[direction] = Some(Mark {
+                        boundary: boundary.clone(),
+                        peaks: interval.peaks.clone(),
+                    });
+                }
+            }
+        }
+        self.last = boundary.clone();
+        Ok(sample)
     }
+}
 
-    fn window(&self, first: &Boundary, last: &Boundary) -> Result<Window, Gap> {
+impl Interval {
+    fn between(&self, stage: Stage, first: &Boundary, last: &Boundary) -> Result<Window, Gap> {
         let elapsed = last.at.saturating_duration_since(first.at);
         if elapsed.is_zero() {
             return Err(Gap::Stale);
         }
-        let participants = self
-            .intervals
-            .back()
-            .map_or(&[][..], |interval| &interval.participants);
         let (mut components, mut stale) = (Dir::<Vec<Component>>::default(), false);
-        for id in participants {
+        for id in &self.participants {
             let (start, end) = first.reading(id).zip(last.reading(id)).ok_or(Gap::Broken)?;
             let component = |bytes: u64, duration: Duration| {
                 let rate = bytes as f64 / duration.as_secs_f64();
@@ -432,19 +433,22 @@ impl Aggregate {
                     rate,
                 }
             };
-            if self.stage.moves(Direction::Down) {
+            if stage.moves(Direction::Down) {
                 let (start, end) = start.down.zip(end.down).ok_or(Gap::Broken)?;
                 let bytes = end.checked_sub(start).ok_or(Gap::Broken)?;
                 components.down.push(component(bytes, elapsed));
             }
-            if self.stage.moves(Direction::Up) {
+            if stage.moves(Direction::Up) {
                 let (start, end) = start.up.zip(end.up).ok_or(Gap::Broken)?;
                 if start.id != end.id || !end.counters.follows(start.counters) {
                     return Err(Gap::Broken);
                 }
                 let (start, end) = (start.counters, end.counters);
                 let (bytes, nanos) = (end.bytes() - start.bytes(), end.nanos() - start.nanos());
-                stale |= nanos == 0;
+                if nanos == 0 {
+                    stale = true;
+                    continue;
+                }
                 components
                     .up
                     .push(component(bytes, Duration::from_nanos(nanos)));
@@ -453,14 +457,10 @@ impl Aggregate {
         if stale {
             return Err(Gap::Stale);
         }
-        let total = |components: &Vec<Component>| {
-            (!components.is_empty())
-                .then(|| components.iter().map(|component| component.rate).sum())
-        };
-        let rates = Dir {
-            down: total(&components.down),
-            up: total(&components.up),
-        };
+        let rates = Dir::from_fn(|direction| {
+            let parts = &components[direction];
+            (!parts.is_empty()).then(|| parts.iter().map(|component| component.rate).sum())
+        });
         Ok(Window {
             start: first.at,
             end: last.at,
@@ -468,83 +468,51 @@ impl Aggregate {
             rates,
         })
     }
-
-    fn credit(&mut self, boundary: &Boundary) {
-        for reading in &boundary.readings {
-            let Some(ledger) = self
-                .ledgers
-                .iter_mut()
-                .find(|ledger| ledger.server == reading.server)
-            else {
-                continue;
-            };
-            if let Some(count) = reading.down {
-                let high = ledger.down.get_or_insert(count);
-                ledger.bytes.down = ledger
-                    .bytes
-                    .down
-                    .saturating_add(count.saturating_sub(*high));
-                *high = (*high).max(count);
-            }
-            let checkpoint = reading.up.map(|up| Fed {
-                id: up.id,
-                bytes: up.counters.bytes(),
-            });
-            for fed in reading.fed.into_iter().chain(checkpoint) {
-                ledger.credit(fed);
-            }
-        }
-    }
 }
 
 impl Ledger {
-    /// Credits the current receiver's growth and a newer receiver's whole count.
-    fn credit(&mut self, next: Fed) {
-        let added = match self.up {
-            None => 0,
-            Some(current)
-                if next.id < current.id || next.id == current.id && next.bytes <= current.bytes =>
-            {
-                return;
-            }
-            Some(current) if next.id == current.id => next.bytes - current.bytes,
-            Some(_) => next.bytes,
-        };
-        self.bytes.up = self.bytes.up.saturating_add(added);
-        self.up = Some(next);
+    fn credit(&mut self, reading: &Reading) {
+        if let Some(count) = reading.down {
+            let base = *self.initial_down.get_or_insert(count);
+            self.bytes.down = self.bytes.down.max(count.saturating_sub(base));
+        }
+        let checkpoint = reading.up.map(|up| Fed {
+            id: up.id,
+            bytes: up.counters.bytes(),
+        });
+        for next in reading.fed.into_iter().chain(checkpoint) {
+            let added = match self.up {
+                None => 0,
+                Some(prev) if next.id > prev.id => next.bytes,
+                Some(prev) if next.id == prev.id && next.bytes > prev.bytes => {
+                    next.bytes - prev.bytes
+                }
+                _ => continue,
+            };
+            self.bytes.up = self.bytes.up.saturating_add(added);
+            self.up = Some(next);
+        }
     }
-}
-
-/// Every component spans enough time and some moved bytes.
-fn evidence(components: &[Component]) -> bool {
-    !components.is_empty()
-        && components
-            .iter()
-            .all(|component| component.duration >= MIN_EVIDENCE)
-        && components.iter().any(|component| component.bytes > 0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn id(text: &str) -> ServerId {
-        ServerId::parse(text).unwrap()
-    }
-
     #[test]
     fn a_feed_still_naming_a_replaced_receiver_adds_nothing() {
         let base = Instant::now();
-        let mut aggregate = Aggregate::new(Stage::Upload, vec![id("a")], base);
+        let server = ServerId::parse("a").unwrap();
+        let mut aggregate = Aggregate::new(Stage::Upload, vec![server.clone()], base);
         let ticks = [
             ((0, 1000), (0, 1000, 1)),
             ((0, 1500), (1, 200, 1)),
-            ((0, 1500), (1, 400, 2)),
+            ((0, 1700), (1, 400, 2)),
             ((1, 600), (1, 500, 3)),
         ];
         for (tick, ((fed_id, fed), (up_id, bytes, nanos))) in (0..).zip(ticks) {
             let reading = Reading {
-                server: id("a"),
+                server: server.clone(),
                 down: None,
                 up: Some(Receiver {
                     id: up_id,

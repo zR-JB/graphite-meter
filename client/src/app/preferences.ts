@@ -1,5 +1,6 @@
 // Browser settings in localStorage, a key and shape shared with the pre-paint script and the sign-in pages.
 import { STORAGE_KEY } from "../../auth/theme";
+import { WARMUP_CEILING_MS } from "../engine/run/schedule";
 import { normalizeStreamCount } from "../engine/net/streams";
 import { CADENCE_MS, type PingCadence, type TestConfig } from "../engine/types";
 import { batch, signal, type Read, type Signal } from "../lib/signal";
@@ -8,28 +9,22 @@ import { MAX_STAGE_LIMIT_MS } from "../protocol/documents";
 
 const SAVE_DELAY_MS = 250;
 
-export const DURATION_PRESETS: Record<"short" | "medium" | "long", TestConfig["duration"]> = {
-  short: {
-    warmupMs: 600,
-    latencyMs: 2_500,
-    downloadMs: 5_000,
-    uploadMs: 5_000,
-    bidirectionalMs: 5_000,
-  },
-  medium: {
-    warmupMs: 800,
-    latencyMs: 4_000,
-    downloadMs: 10_000,
-    uploadMs: 10_000,
-    bidirectionalMs: 10_000,
-  },
-  long: {
-    warmupMs: 1_200,
-    latencyMs: 6_000,
-    downloadMs: 20_000,
-    uploadMs: 20_000,
-    bidirectionalMs: 20_000,
-  },
+const preset = (
+  warmupMs: number,
+  latencyMs: number,
+  transferMs: number,
+): TestConfig["duration"] => ({
+  warmupMs,
+  latencyMs,
+  downloadMs: transferMs,
+  uploadMs: transferMs,
+  bidirectionalMs: transferMs,
+});
+
+export const DURATION_PRESETS = {
+  short: preset(600, 2_500, 5_000),
+  medium: preset(800, 4_000, 10_000),
+  long: preset(1_200, 6_000, 20_000),
 };
 
 export const DEFAULT_CONFIG: TestConfig = {
@@ -46,12 +41,13 @@ export const DEFAULT_CONFIG: TestConfig = {
 };
 
 type DurationKey = keyof TestConfig["duration"];
+const STAGE_LIMITS = [1_000, MAX_STAGE_LIMIT_MS] as const;
 export const DURATION_LIMITS: Record<DurationKey, readonly [number, number]> = {
-  warmupMs: [0, 4_000],
-  latencyMs: [1_000, MAX_STAGE_LIMIT_MS],
-  downloadMs: [1_000, MAX_STAGE_LIMIT_MS],
-  uploadMs: [1_000, MAX_STAGE_LIMIT_MS],
-  bidirectionalMs: [1_000, MAX_STAGE_LIMIT_MS],
+  warmupMs: [0, WARMUP_CEILING_MS],
+  latencyMs: STAGE_LIMITS,
+  downloadMs: STAGE_LIMITS,
+  uploadMs: STAGE_LIMITS,
+  bidirectionalMs: STAGE_LIMITS,
 };
 
 /** A whole number of ms within the setting's limits; anything else is its default. */
@@ -205,24 +201,20 @@ export function createPreferences(
   const signals = Object.fromEntries(keys.map((key) => [key, signal(loaded[key])])) as {
     [K in keyof Preferences]: Signal<Preferences[K]>;
   };
-  let dirty = new Set<keyof Preferences>();
+  const dirty = new Set<keyof Preferences>();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const save = () => {
     clearTimeout(timer);
     timer = undefined;
     if (!dirty.size) return;
-    const merged = readPreferences(read(storage)) as unknown as Record<string, unknown>;
-    for (const key of dirty) merged[key] = signals[key].peek();
+    const merged = readPreferences(read(storage));
+    for (const key of dirty) Reflect.set(merged, key, signals[key].peek());
     // A refused write keeps its fields dirty, so the next save carries them.
     try {
       storage?.setItem(STORAGE_KEY, JSON.stringify(merged));
-      dirty = new Set();
+      dirty.clear();
     } catch {}
-  };
-  const schedule = () => {
-    clearTimeout(timer);
-    timer = setTimeout(save, SAVE_DELAY_MS);
   };
   // Only History choices follow other tabs; an event that changes nothing writes nothing back.
   const follow = (event: StorageEvent) => {
@@ -230,10 +222,7 @@ export function createPreferences(
     const next = readPreferences(read(storage));
     batch(() => {
       // A choice this tab has not saved yet is the newer one.
-      if (
-        !dirty.has("resultHistoryPreference") &&
-        next.resultHistoryPreference !== signals.resultHistoryPreference.peek()
-      )
+      if (!dirty.has("resultHistoryPreference"))
         signals.resultHistoryPreference.set(next.resultHistoryPreference);
       if (
         !dirty.has("historyColumns") &&
@@ -246,9 +235,10 @@ export function createPreferences(
   const hidden = () => {
     if (document.visibilityState === "hidden") save();
   };
-  target.addEventListener("storage", follow as EventListener);
-  target.addEventListener("pagehide", save);
-  target.addEventListener("visibilitychange", hidden);
+  const events = new AbortController();
+  target.addEventListener("storage", follow as EventListener, events);
+  target.addEventListener("pagehide", save, events);
+  target.addEventListener("visibilitychange", hidden, events);
   return {
     ...signals,
     set(patch) {
@@ -258,13 +248,12 @@ export function createPreferences(
           dirty.add(key);
         }
       });
-      schedule();
+      clearTimeout(timer);
+      timer = setTimeout(save, SAVE_DELAY_MS);
     },
     dispose() {
       save();
-      target.removeEventListener("storage", follow as EventListener);
-      target.removeEventListener("pagehide", save);
-      target.removeEventListener("visibilitychange", hidden);
+      events.abort();
     },
   };
 }

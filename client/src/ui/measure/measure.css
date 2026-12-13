@@ -117,7 +117,7 @@
     font: var(--role-title);
     & .segmented {
       flex: 0 1 320px;
-      min-height: max(36px, var(--control-h));
+      min-height: max(36px, var(--target-h));
     }
   }
   :where(.duration-choice, .presets) .segmented {
@@ -1335,7 +1335,8 @@
     position: absolute;
     inset: 0;
     transition: transform var(--dur-stage) var(--ease-out-head);
-    &.is-live {
+    &.is-live,
+    .chip--warmup &.chip-lead {
       transition: none;
     }
   }
@@ -1364,13 +1365,13 @@
         0 0 9px var(--tone),
         -5px 0 14px 6px var(--tone-wash);
     }
-    &.is-partial::before {
+    .chip--partial &::before {
       background: repeating-linear-gradient(90deg, var(--tone) 0 6px, transparent 6px 9px);
     }
-    &.is-failed::before {
+    .chip--failed &::before {
       background: var(--err);
     }
-    &.is-stalled {
+    .chip--recovering & {
       animation: stall-pulse var(--dur-pulse) var(--ease-out) infinite;
     }
   }
@@ -1690,8 +1691,13 @@
   }
   .card .strip {
     box-sizing: content-box;
-    height: clamp(64px, 8.5svh, 100px);
+    padding-bottom: 20px;
     align-self: center;
+  }
+  .result-detail .card .strip {
+    grid-column: 1 / -1;
+    min-width: 0;
+    height: clamp(112px, 17svh, 148px);
   }
   .card .facts {
     display: flex;
@@ -1927,20 +1933,26 @@
   @container results (min-width: 528px) {
     .result-detail .result-cards {
       grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
-      & .card {
+      &:not(:has(.with-strip)) .card {
         grid-row: span 3;
-        grid-template-rows: subgrid;
-        row-gap: var(--space-1);
+        & .facts {
+          grid-row: 3;
+        }
       }
+    }
+    .result-cards .card {
+      grid-row: span 4;
+      grid-template-rows: subgrid;
       & .face {
         display: grid;
         gap: var(--space-1);
+        align-content: start;
       }
       & .headline {
         margin: 0;
-        font-size: 26px;
       }
       & .facts {
+        grid-row: 4;
         display: grid;
         justify-content: stretch;
         align-self: start;
@@ -2005,14 +2017,6 @@
       transform: scaleX(1);
     }
     padding-bottom: var(--space-1);
-    grid-row: span 4;
-    grid-template-rows: subgrid;
-    row-gap: var(--space-1);
-    & .face {
-      display: grid;
-      gap: var(--space-1);
-      align-content: start;
-    }
     & .headline {
       margin: 0;
       font-size: 26px;
@@ -2026,15 +2030,7 @@
       margin-top: var(--space-1);
     }
     & .facts {
-      grid-row: 4;
-      display: grid;
-      justify-content: stretch;
       gap: var(--space-1);
-      align-self: start;
-      & > div {
-        flex-direction: row;
-        align-items: baseline;
-      }
       & dt {
         font-size: var(--type-sm);
       }
@@ -2086,11 +2082,6 @@
       &:last-child {
         justify-content: end;
       }
-    }
-  }
-  .card.with-strip {
-    & .strip {
-      padding-bottom: 20px;
     }
   }
   /* A strip: the rate plot over its reply track, or the reply track alone on the latency card. */

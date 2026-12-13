@@ -7,12 +7,16 @@ use crate::{
         latency::Summary,
         live::{LiveRate, Shift},
     },
-    model::{Dir, Direction, Failure, Outcome, ServerFailure, Stage, StageResult, focus},
+    model::{
+        Dir, Direction, Failure, Outcome, ServerFailure, Stage, StageResult, StageStatus, focus,
+        selection,
+    },
     run::{engine::StagePlan, prepare::ServerPath},
     text,
 };
 use graphite_meter_proto::catalog::{ServerEntry, ServerId};
 use std::{
+    collections::BTreeMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -234,6 +238,14 @@ pub struct Change {
 }
 
 #[derive(Debug, Clone, Default)]
+pub(crate) struct Probes {
+    pub series: Series,
+    pub latest: Option<Duration>,
+    pub streak: usize,
+    live: Option<Summary>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct Run {
     pub plan: Vec<(Stage, Duration)>,
     pub loaded_latency: bool,
@@ -249,11 +261,9 @@ pub struct Run {
     pub peak: f64,
     /// The bytes moved so far: the finished stages' counts, and the running one's samples.
     pub moved: f64,
-    pub rtt: Vec<(ServerId, Series)>,
-    pub latency: Vec<(Stage, ServerId, Summary)>,
+    pub(crate) probes: BTreeMap<ServerId, Probes>,
     pub results: Vec<StageResult>,
-    /// Every failure with its stage, a finished stage's as its result records them.
-    pub issues: Vec<(Stage, ServerFailure)>,
+    announced: Vec<(Stage, ServerFailure)>,
     /// The latest speed changes of each stage and direction, in order.
     pub changes: Vec<(Stage, Direction, Change)>,
     pub outcome: Option<Outcome>,
@@ -262,6 +272,19 @@ pub struct Run {
 }
 
 impl View {
+    pub(crate) fn name<'a>(&'a self, id: Option<&'a ServerId>) -> &'a str {
+        let Some(id) = id else { return format::MISSING };
+        let server = self.servers.iter().find(|server| server.id == *id);
+        server.map_or(id.as_str(), |server| server.name.as_str())
+    }
+
+    pub(crate) fn participants(&self) -> impl Iterator<Item = &ServerId> + Clone {
+        self.servers
+            .iter()
+            .map(|server| &server.id)
+            .filter(|id| self.remains(id))
+    }
+
     /// The run that ended last: one refused at its start, else the one shown.
     pub fn latest(&self) -> Option<&Run> {
         self.refused.as_ref().or(self.run.as_ref())
@@ -270,8 +293,7 @@ impl View {
     /// Whether `server` is still in the run: in its latest stage without leaving, or prepared before any.
     pub fn remains(&self, server: &ServerId) -> bool {
         let results = self.run.iter().flat_map(|run| run.results.iter().rev());
-        let mut own =
-            results.filter_map(|result| result.servers.iter().find(|own| own.server == *server));
+        let mut own = results.filter_map(|result| result.server(server));
         let prepared = |prepared: &ServerPath| prepared.id == *server && prepared.path.is_ok();
         match own.next() {
             Some(own) => !own.left,
@@ -334,6 +356,65 @@ impl View {
 }
 
 impl Run {
+    pub fn result(&self, stage: Stage) -> Option<&StageResult> {
+        self.results.iter().rfind(|result| result.stage == stage)
+    }
+
+    pub fn status(&self, stage: Stage) -> Option<StageStatus> {
+        Some(
+            self.result(stage)?
+                .status(self.focus.as_ref(), selection(&self.results)),
+        )
+    }
+
+    pub(crate) fn population(&self, stage: Stage, server: &ServerId) -> Option<Summary> {
+        if let Some(result) = self.result(stage) {
+            let population = result.server(server)?.latency?;
+            return Some(Summary {
+                p50: population.median(),
+                ..population.summary
+            });
+        }
+        let (current, _) = self.window()?;
+        self.probes.get(server)?.live.filter(|_| current == stage)
+    }
+
+    pub fn issues(&self) -> impl DoubleEndedIterator<Item = (Stage, &ServerFailure)> {
+        let finished = self.results.iter().flat_map(|result| {
+            result
+                .failures
+                .iter()
+                .map(|failure| (result.stage, failure))
+        });
+        finished.chain(
+            self.announced
+                .iter()
+                .map(|(stage, failure)| (*stage, failure)),
+        )
+    }
+
+    fn span(&self, stage: Stage) -> Option<(Duration, Duration)> {
+        let at = self
+            .plan
+            .iter()
+            .position(|(planned, _)| *planned == stage)?;
+        let offset = self.plan[..at].iter().map(|(_, duration)| *duration).sum();
+        Some((offset, self.plan[at].1))
+    }
+
+    /// The stage's measured window on the plan's clock in seconds, once it opened.
+    pub(crate) fn trace_window(&self, stage: Stage) -> Option<(f64, f64)> {
+        let opened = self.window().is_some_and(|(own, _)| own == stage)
+            || self
+                .result(stage)
+                .is_some_and(|result| !result.measured.is_zero());
+        if !opened {
+            return None;
+        }
+        let (offset, duration) = self.span(stage)?;
+        Some((offset.as_secs_f64(), (offset + duration).as_secs_f64()))
+    }
+
     fn new(plan: &[(Stage, Duration)], focus: &ServerId, at: Instant) -> Self {
         let span = plan.iter().map(|(_, duration)| *duration).sum();
         Self {
@@ -350,6 +431,9 @@ impl Run {
             Event::StageStarted(plan) => {
                 self.stage = Some(Running::Warmup(plan.clone()));
                 self.live = Dir::default();
+                for probes in self.probes.values_mut() {
+                    (probes.latest, probes.streak, probes.live) = (None, 0, None);
+                }
             }
             Event::Measuring(stage) => self.measuring(*stage),
             Event::Sample { at, rates } => {
@@ -385,23 +469,24 @@ impl Run {
                 probes,
                 latency,
             } => {
-                let Some((stage, offset)) = self.window() else {
+                let Some((_, offset)) = self.window() else {
                     return;
                 };
-                let series = self.series(server);
+                let own = self.probes.entry(server.clone()).or_insert_with(|| Probes {
+                    series: Series::new(self.throughput.down.span),
+                    ..Probes::default()
+                });
+                own.live = Some(*latency);
                 for probe in probes {
-                    series.push(
+                    own.series.push(
                         offset + probe.at,
                         probe.rtt.map(|rtt| rtt.as_secs_f64() * 1e3),
                     );
-                }
-                let own = self
-                    .latency
-                    .iter_mut()
-                    .find(|(own, id, _)| *own == stage && id == server);
-                match own {
-                    Some((.., summary)) => *summary = *latency,
-                    None => self.latency.push((stage, server.clone(), *latency)),
+                    if let Some(rtt) = probe.rtt {
+                        (own.latest, own.streak) = (Some(rtt), 0);
+                    } else {
+                        own.streak += 1;
+                    }
                 }
             }
             Event::ServerFailed(failure) => {
@@ -409,7 +494,7 @@ impl Run {
                 let Some(stage) = stage.or(self.plan.first().map(|(stage, _)| *stage)) else {
                     return;
                 };
-                self.issues.push((stage, failure.clone()));
+                self.announced.push((stage, failure.clone()));
             }
             Event::StageFinished(result) => self.finished(result),
             Event::Checking(_)
@@ -424,11 +509,9 @@ impl Run {
 
     /// Opens the stage's window at its planned offset and breaks every trace there.
     fn measuring(&mut self, stage: Stage) {
-        let before = self
-            .plan
-            .iter()
-            .take_while(|(planned, _)| *planned != stage);
-        let offset = before.map(|(_, duration)| *duration).sum();
+        let Some((offset, _)) = self.span(stage) else {
+            return;
+        };
         self.stage = self.stage.take().map(|running| Running::Measuring {
             plan: running.into_plan(),
             offset,
@@ -437,8 +520,8 @@ impl Run {
         for direction in Direction::BOTH {
             self.throughput[direction].push(offset, None);
         }
-        for (_, series) in &mut self.rtt {
-            series.push(offset, None);
+        for probes in self.probes.values_mut() {
+            probes.series.push(offset, None);
         }
     }
 
@@ -505,24 +588,9 @@ impl Run {
         }
     }
 
-    fn series(&mut self, server: &ServerId) -> &mut Series {
-        let at = self.rtt.iter().position(|(probed, _)| probed == server);
-        let at = at.unwrap_or_else(|| {
-            self.rtt
-                .push((server.clone(), Series::new(self.throughput.down.span)));
-            self.rtt.len() - 1
-        });
-        &mut self.rtt[at].1
-    }
-
     /// Keeps `result`, whose failures replace the stage's announced ones, and moves the focus off a server that left.
     fn finished(&mut self, result: &StageResult) {
-        self.issues.retain(|(stage, _)| *stage != result.stage);
-        let failures = result
-            .failures
-            .iter()
-            .map(|failure| (result.stage, failure.clone()));
-        self.issues.extend(failures);
+        self.announced.retain(|(stage, _)| *stage != result.stage);
         self.peak = self.peak.max(result.throughput.mean());
         self.results.push(result.clone());
         self.moved = self

@@ -3,6 +3,12 @@ use std::{
     io::Write,
     process::{Command, Output, Stdio},
 };
+#[cfg(unix)]
+use std::{
+    io::{BufRead, BufReader, Read},
+    net::TcpStream,
+    time::{Duration, Instant},
+};
 
 fn server(args: &[&str], env: &[(&str, &str)], stdin: &[u8]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_graphite-meter-server"))
@@ -22,60 +28,94 @@ fn text(bytes: &[u8]) -> &str {
     std::str::from_utf8(bytes).unwrap()
 }
 
-/// A server serving HTTP/1.1 on a local port with `env`: the child, its address and its next log message.
 #[cfg(unix)]
-fn listening(env: &[(&str, &str)]) -> (std::process::Child, String, impl Fn() -> String) {
-    use std::io::{BufRead, BufReader};
-    let mut child = Command::new(env!("CARGO_BIN_EXE_graphite-meter-server"))
-        .env_clear()
-        .envs([("GM_H1_ADDR", "127.0.0.1:0"), ("TOKIO_WORKER_THREADS", "2")])
-        .envs(env.iter().copied())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let (sender, received) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        lines
-            .map(|line| sender.send(logged(&line.unwrap()).2.to_owned()))
-            .take_while(Result::is_ok)
-            .count()
-    });
-    let next = move || {
-        received
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap()
-    };
-    assert_eq!(next(), format!("graphite-meter {ENGINE_VERSION} starting"));
-    assert!(next().starts_with("serving as "));
-    let listen = next();
-    let (place, roles) = listen.split_once(' ').unwrap();
-    assert_eq!(
-        roles.trim_start(),
-        "HTTP/1.1  UI, discovery, probe, transfers, WebSockets"
-    );
-    assert_eq!(next(), "ready");
-    (child, place.strip_suffix("/tcp").unwrap().to_owned(), next)
+struct Running {
+    child: std::process::Child,
+    startup: Vec<String>,
+    log: std::sync::mpsc::Receiver<String>,
 }
 
 #[cfg(unix)]
-fn terminate(mut child: std::process::Child) {
-    let killed = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status();
-    assert!(killed.unwrap().success());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
+impl Running {
+    fn start(env: &[(&str, &str)]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_graphite-meter-server"))
+            .env_clear()
+            .envs([("GM_H1_ADDR", "127.0.0.1:0"), ("TOKIO_WORKER_THREADS", "2")])
+            .envs(env.iter().copied())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let (sender, log) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in lines {
+                if sender.send(logged(&line.unwrap()).2.to_owned()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut server = Self {
+            child,
+            startup: Vec::new(),
+            log,
+        };
+        assert_eq!(
+            server.next(),
+            format!("graphite-meter {ENGINE_VERSION} starting")
+        );
+        assert!(server.next().starts_with("serving as "));
+        loop {
+            let line = server.next();
+            if line == "ready" {
+                return server;
+            }
+            server.startup.push(line);
         }
-        if std::time::Instant::now() > deadline {
-            let _ = child.kill();
-            panic!("the server outlived SIGTERM by 10 s");
+    }
+
+    fn next(&self) -> String {
+        self.log.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+
+    fn address(&self) -> &str {
+        self.startup
+            .iter()
+            .find_map(|line| line.split_once("/tcp"))
+            .unwrap()
+            .0
+    }
+
+    fn connect(&self) -> TcpStream {
+        let stream = TcpStream::connect(self.address()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+    }
+
+    fn terminate(&mut self) {
+        let killed = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status();
+        assert!(killed.unwrap().success());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the server outlived SIGTERM by 10 s"
+            );
+            std::thread::sleep(Duration::from_millis(10));
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    };
-    assert!(status.success());
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// The level, topic and message of a plain log line after its RFC 3339 UTC time.
@@ -228,12 +268,17 @@ fn transfers(message: &str) -> usize {
 #[cfg(unix)]
 #[test]
 fn healthcheck_passes_while_the_clear_listener_answers() {
-    let (child, address, _) = listening(&[]);
+    let mut running = Running::start(&[]);
+    let address = running.address().to_owned();
+    assert_eq!(
+        running.startup[0].split_once(' ').unwrap().1.trim_start(),
+        "HTTP/1.1  UI, discovery, probe, transfers, WebSockets"
+    );
     let check = || server(&["healthcheck"], &[("GM_H1_ADDR", address.as_str())], b"");
     let healthy = check();
     assert!(healthy.status.success(), "{}", text(&healthy.stderr));
     assert!(healthy.stdout.is_empty() && healthy.stderr.is_empty());
-    terminate(child);
+    running.terminate();
     let down = check();
     assert_eq!(down.status.code(), Some(1));
     let line = text(&down.stderr).strip_suffix('\n').unwrap();
@@ -256,161 +301,116 @@ fn healthcheck_fails_a_listener_that_never_answers() {
 #[test]
 fn a_private_key_open_beyond_group_read_is_warned_about() {
     use graphite_meter_testkit::{Identity, Scratch};
-    use std::io::{BufRead, BufReader};
     let (scratch, identity) = (Scratch::new().unwrap(), Identity::generate().unwrap());
     let cert = scratch.file("cert.pem", &identity.certificate).unwrap();
     for (mode, warned) in [(0o600, false), (0o640, false), (0o660, true), (0o644, true)] {
         let key = scratch
             .file_with_mode("key.pem", &identity.key, mode)
             .unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_graphite-meter-server"))
-            .env_clear()
-            .envs([
-                ("GM_H1_ADDR", "127.0.0.1:0"),
-                ("GM_H2_ADDR", "127.0.0.2:0"),
-                ("GM_TLS_CERT", cert.to_str().unwrap()),
-                ("GM_TLS_KEY", key.to_str().unwrap()),
-                ("TOKIO_WORKER_THREADS", "2"),
-            ])
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let lines = BufReader::new(child.stderr.take().unwrap()).lines();
-        let started: Vec<_> = lines
-            .map(Result::unwrap)
-            .take_while(|line| logged(line).2 != "ready")
-            .collect();
+        let mut running = Running::start(&[
+            ("GM_H2_ADDR", "127.0.0.2:0"),
+            ("GM_TLS_CERT", cert.to_str().unwrap()),
+            ("GM_TLS_KEY", key.to_str().unwrap()),
+        ]);
         let warning = format!("private key {} has permissions {mode:04o}", key.display());
-        let found = started
+        let found = running
+            .startup
             .iter()
-            .any(|line| logged(line).2.starts_with(&warning));
-        terminate(child);
-        assert_eq!(found, warned, "{mode:04o}: {started:?}");
+            .any(|line| line.starts_with(&warning));
+        running.terminate();
+        assert_eq!(found, warned, "{mode:04o}: {:?}", running.startup);
     }
 }
 
 #[cfg(unix)]
 #[test]
 fn a_verbose_server_logs_requests_and_throughput_and_sigterm_ends_its_running_download() {
-    use std::io::Read;
-    let (child, address, next) = listening(&[("GM_VERBOSE", "true")]);
-    let mut download = std::net::TcpStream::connect(address).unwrap();
+    let mut running = Running::start(&[("GM_VERBOSE", "true")]);
+    let mut download = running.connect();
     download
         .write_all(b"GET /download?bytes=68719476736 HTTP/1.1\r\nHost: test\r\n\r\n")
         .unwrap();
     download.read_exact(&mut [0; 1 << 16]).unwrap();
     // The browser suite's network group reads these lines.
-    assert_eq!(next(), "GET /download from 127.0.0.1 on H1: 200");
-    assert_eq!(transfers(&next()), 1, "the running download");
-    let stopping = std::time::Instant::now();
+    assert_eq!(running.next(), "GET /download from 127.0.0.1 on H1: 200");
+    assert_eq!(transfers(&running.next()), 1, "the running download");
+    let stopping = Instant::now();
     let reading = std::thread::spawn(move || download.read_to_end(&mut Vec::new()).is_ok());
-    terminate(child);
+    running.terminate();
     assert!(reading.join().unwrap(), "the download ends with the server");
     let elapsed = stopping.elapsed();
     assert!(
-        elapsed < std::time::Duration::from_secs(2),
+        elapsed < Duration::from_secs(2),
         "stopped after {elapsed:?}"
     );
 }
 
 #[cfg(unix)]
-fn ask_retired(address: &str, times: usize) {
-    use std::io::Read;
-    for _ in 0..times {
-        let mut old = std::net::TcpStream::connect(address).unwrap();
-        old.write_all(b"POST /upload/session HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            .unwrap();
-        old.read_to_end(&mut Vec::new()).unwrap();
-    }
-}
-
-#[cfg(unix)]
 #[test]
-fn a_route_an_earlier_release_served_is_logged_once_a_minute_per_client() {
-    let (child, address, next) = listening(&[]);
-    ask_retired(&address, 2);
-    assert_eq!(
-        next(),
-        format!(
-            "POST /upload/session from 127.0.0.1: a route Graphite Meter 0.13.5 removed, 1 since its last line; \
-             update that client to {ENGINE_VERSION} (app::gate)"
-        )
-    );
-    terminate(child);
-    assert!(
-        next().starts_with("stop requested"),
-        "the second request waits for the next minute"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_retired_route_is_logged_before_sign_in_refuses_it() {
+fn retired_routes_are_logged_once_per_minute_even_before_sign_in() {
     use graphite_meter_testkit::Scratch;
-    use std::io::{BufRead, BufReader};
     let hash = server(&["hash-password"], &[], b"secret\nsecret\n");
     let scratch = Scratch::new().unwrap();
     let file = scratch.file("hash", text(&hash.stdout)).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_graphite-meter-server"))
-        .env_clear()
-        .envs([
-            ("GM_H1_ADDR", "127.0.0.1:0"),
-            ("TOKIO_WORKER_THREADS", "2"),
-            ("GM_AUTH_MODE", "password"),
-            ("GM_AUTH_PUBLIC_URL", "https://meter.example.com"),
-            ("GM_AUTH_PASSWORD_HASH_FILE", file.to_str().unwrap()),
-            ("GM_ADVERTISED_NATIVE_ENDPOINTS", "none"),
-            ("GM_PUBLIC_ORIGINS", "self"),
-        ])
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stderr.take().unwrap())
-        .lines()
-        .map(Result::unwrap);
-    let listen = lines
-        .by_ref()
-        .map(|line| logged(&line).2.to_owned())
-        .find(|message| message.contains("/tcp"))
-        .unwrap();
-    let address = listen.split_once("/tcp").unwrap().0.to_owned();
-    assert!(lines.by_ref().any(|line| logged(&line).2 == "ready"));
-    ask_retired(&address, 1);
-    let line = lines.next().unwrap();
-    assert!(
-        logged(&line)
-            .2
-            .starts_with("POST /upload/session from 127.0.0.1: a route"),
-        "{line}"
-    );
-    terminate(child);
+    let auth = [
+        ("GM_AUTH_MODE", "password"),
+        ("GM_AUTH_PUBLIC_URL", "https://meter.example.com"),
+        ("GM_AUTH_PASSWORD_HASH_FILE", file.to_str().unwrap()),
+        ("GM_ADVERTISED_NATIVE_ENDPOINTS", "none"),
+        ("GM_PUBLIC_ORIGINS", "self"),
+    ];
+    for (env, status) in [(&[][..], "405"), (auth.as_slice(), "403")] {
+        let mut running = Running::start(env);
+        for _ in 0..2 {
+            let mut old = running.connect();
+            old.write_all(b"POST /upload/session HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            let mut reply = String::new();
+            old.read_to_string(&mut reply).unwrap();
+            assert!(reply.starts_with(&format!("HTTP/1.1 {status} ")), "{reply}");
+        }
+        assert_eq!(
+            running.next(),
+            format!(
+                "POST /upload/session from 127.0.0.1: a route Graphite Meter 0.13.5 removed, 1 since its last line; \
+                 update that client to {ENGINE_VERSION} (app::gate)"
+            )
+        );
+        running.terminate();
+        assert!(
+            running.next().starts_with("stop requested"),
+            "the second request waits for the next minute"
+        );
+    }
 }
 
 #[cfg(unix)]
 #[test]
 fn connections_past_a_client_share_are_logged_once_a_minute_with_a_count() {
-    use std::io::Read;
-    let (child, address, next) = listening(&[("GM_MAX_CONNECTIONS_PER_CLIENT", "1")]);
-    let mut held = std::net::TcpStream::connect(&address).unwrap();
+    let mut running = Running::start(&[("GM_MAX_CONNECTIONS_PER_CLIENT", "1")]);
+    let mut held = running.connect();
     held.write_all(b"GET /probe HTTP/1.1\r\nHost: test\r\n\r\n")
         .unwrap();
     held.read_exact(&mut [0; 12]).unwrap();
     for _ in 0..3 {
-        let mut refused = std::net::TcpStream::connect(&address).unwrap();
+        let mut refused = running.connect();
         assert!(
-            matches!(refused.read(&mut [0; 1]), Ok(0) | Err(_)),
+            matches!(
+                refused.read(&mut [0; 1]).map_err(|error| error.kind()),
+                Ok(0) | Err(std::io::ErrorKind::ConnectionReset)
+            ),
             "closed unserved"
         );
     }
     assert_eq!(
-        next(),
+        running.next(),
         "connections from 127.0.0.1 refused: GM_MAX_CONNECTIONS_PER_CLIENT=1 reached, 1 since its last line; set \
          GM_TRUSTED_PROXIES for a proxy, or raise the limit for clients sharing an address (limits)"
     );
     drop(held);
-    terminate(child);
+    running.terminate();
     assert!(
-        next().starts_with("stop requested"),
+        running.next().starts_with("stop requested"),
         "the later refusals wait for the next minute"
     );
 }

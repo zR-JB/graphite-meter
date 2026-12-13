@@ -124,8 +124,6 @@
     --ease-settle: cubic-bezier(0.22, 1.2, 0.36, 1);
     --dur-hover: 100ms;
     --dur-handoff-in: 150ms;
-    /* A stage event travels as one wave through chip, dial, lanes and card, a beat apart. */
-    --beat: 40ms;
     --dur-slide: 150ms;
     --dur-sheet: 320ms;
     --dur-graph: 220ms;
@@ -182,6 +180,7 @@
     --z-panel: 51;
 
     --control-h: 32px;
+    --target-h: var(--control-h);
     --row-h: 42px;
     --kv-label: 6.75rem;
     --panel-pad: var(--space-4);
@@ -263,6 +262,11 @@
     /* Solid ink clears the 3:1 non-text floor on light surfaces, where a translucent ring does not. */
     --focus-ring: 2px solid var(--brand);
     --ring-halo: 0 0 0 3px var(--brand-soft);
+  }
+  @media (pointer: coarse) {
+    :root {
+      --target-h: var(--hit);
+    }
   }
   @media (min-resolution: 2dppx) {
     :root {

@@ -85,7 +85,8 @@ function resolveSteps(steps: Step[]): Element[] {
     if (legend) return text(legend);
     const labels = (el as HTMLInputElement).labels;
     if (labels?.length) return [...labels].map(text).join(" ");
-    if (fromContent.test(role(el)) && norm(text(el))) return text(el);
+    const content = fromContent.test(role(el)) && text(el);
+    if (content && norm(content)) return content;
     return el.getAttribute("title") ?? "";
   };
   const within = (roots: Element[], keep: (el: Element) => boolean) =>
@@ -121,16 +122,13 @@ function recordClicks() {
   const clicks: string[] = [];
   const pointer = { x: -1, y: -1, over: "" };
   Object.assign(window, { clicks, pointer });
-  const describe = (el: Element | null) =>
-    el ? `${el.tagName}${el.className ? `.${String(el.className).split(" ")[0]}` : ""}` : "nothing";
   document.addEventListener(
     "pointermove",
-    (event) => {
-      Object.assign(pointer, {
-        x: event.clientX,
-        y: event.clientY,
-        over: `${describe(event.target as Element)} (${event.pointerType})`,
-      });
+    ({ clientX, clientY, target, pointerType }) => {
+      const node = target as Element;
+      pointer.x = clientX;
+      pointer.y = clientY;
+      pointer.over = `#${node.tagName}.${String(node.className).split(" ")[0]} (${pointerType})`;
     },
     true,
   );
@@ -256,17 +254,23 @@ export class Locator {
   getByRole(role: string, options: { name?: Name; exact?: boolean } = {}) {
     return this.with({ kind: "role", role, ...options });
   }
+  button(name: Name) {
+    return this.getByRole("button", { name, exact: true });
+  }
   nth(index: number) {
     return this.with({ kind: "nth", index });
   }
-  all<T>(fn: string | ((elements: any[], arg?: any) => T), arg?: unknown) {
+  all<T>(fn: (elements: any[], arg?: any) => T, arg?: unknown) {
     return this.page.evaluate<T>(
-      `(${fn})((${resolveSteps})(${encode(this.steps)}), ${encode(arg)})`,
+      `(${fn})(window.__gmResolve(${encode(this.steps)}), ${encode(arg)})`,
     );
   }
   evaluate<T>(fn: (element: any, arg?: any) => T, arg?: unknown): Promise<T> {
-    const elements = `(${resolveSteps})(${encode(this.steps)})`;
+    const elements = `window.__gmResolve(${encode(this.steps)})`;
     return this.page.evaluate<T>(`(${fn})((${firstElement})(${elements}), ${encode(arg)})`);
+  }
+  count() {
+    return this.all((els) => els.length);
   }
   state(): Promise<ElementState[]> {
     return this.all((elements: HTMLInputElement[]) =>
@@ -313,6 +317,9 @@ export class Locator {
     await this.page.hover(point.x, point.y);
     return point;
   }
+  focus() {
+    return this.evaluate((el: HTMLElement) => el.focus());
+  }
   fill(value: string) {
     return this.evaluate((el, text) => {
       el.focus();
@@ -321,11 +328,11 @@ export class Locator {
       el.dispatchEvent(new Event("change", { bubbles: true }));
     }, value);
   }
-  async textContent() {
-    return (await this.state())[0]?.text ?? null;
+  textContent() {
+    return this.all(([el]: Element[]) => el?.textContent ?? null);
   }
-  async getAttribute(name: string) {
-    return (await this.state())[0]?.attrs[name] ?? null;
+  getAttribute(name: string) {
+    return this.all(([el]: Element[], name) => el?.getAttribute(name) ?? null, name);
   }
 }
 
@@ -348,12 +355,11 @@ export function within<T>(
       reject(new Error(`${label} did not answer within ${ms / 1000} s${state}`));
     }, ms);
   });
-  // Work that fails after the bound, say when the page closes, is already reported.
-  work.catch(() => {});
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
 export class Page {
+  readonly resources = new AsyncDisposableStack();
   readonly errors: string[] = [];
   readonly console: string[] = [];
   private driver: Promise<Driver> | undefined;
@@ -374,13 +380,13 @@ export class Page {
         exception: (text) => this.errors.push(text),
       });
       try {
-        for (const guard of [
-          reportPolicyViolations,
-          recordClicks,
-          ...(this.options.monitorDisplay === false ? [] : [watchDisplay]),
-          recordStorage,
-        ])
-          await driver.addInitScript(`(${guard})()`);
+        const guards = [reportPolicyViolations, recordClicks, recordStorage];
+        if (this.options.monitorDisplay !== false) guards.push(watchDisplay);
+        await driver.addInitScript(
+          [`window.__gmResolve = ${resolveSteps}`, ...guards.map((guard) => `(${guard})()`)].join(
+            ";",
+          ),
+        );
       } catch (error) {
         await driver.close().catch(() => {});
         throw error;
@@ -402,6 +408,9 @@ export class Page {
   }
   getByRole(role: string, options: { name?: Name; exact?: boolean } = {}) {
     return new Locator(this, []).getByRole(role, options);
+  }
+  button(name: Name) {
+    return new Locator(this, []).button(name);
   }
   /** Chrome only: the DevTools Protocol, for what no other browser offers. */
   async cdp<T = any>(method: string, params?: Record<string, unknown>) {
@@ -550,11 +559,15 @@ export class Page {
       `${await driver.url().catch(String)}\n\n${storage}\n\n${log}\n\n${dom}`,
     );
   }
+  [Symbol.asyncDispose]() {
+    return this.close();
+  }
   /** Views of one file share storage, so a closed view's app must not outlive its test. */
   async close() {
     this.closed = true;
     const driver = await this.driver?.catch(() => undefined);
     if (driver) await within("leaving the page", driver.close(), 5_000).catch(() => {});
+    await this.resources.disposeAsync();
   }
 }
 
@@ -583,12 +596,14 @@ function locatorExpect(locator: Locator) {
       : wanted.test(actual ?? "");
   return {
     toHaveCount: (count: number, options?: { timeout?: number }) =>
-      assert((s) => s.length === count, `count ${count}`)(options),
+      retry(async () => {
+        bunExpect(await locator.count(), JSON.stringify(locator.steps)).toBe(count);
+      }, options?.timeout),
     toBeVisible: assert((s) => s.some((el) => el.visible), "visible"),
     toBeEnabled: assert((s) => !!s[0] && !s[0].disabled, "enabled"),
     toBeFocused: assert((s) => !!s[0]?.focused, "focused"),
-    toHaveAttribute: (name: string, value: Name) =>
-      assert((s) => same(s[0]?.attrs[name], value), `attribute ${name}`)(),
+    toHaveAttribute: (name: string, value: Name, options?: { timeout?: number }) =>
+      assert((s) => same(s[0]?.attrs[name], value), `attribute ${name}`)(options),
     /** A list matches each element's text in order, as a list of rows reads. */
     toHaveText: (value: Name | readonly Name[], options?: { timeout?: number }) =>
       assert(
@@ -629,7 +644,7 @@ function pageTest(name: string, fn: (page: Page) => Promise<unknown>, options: T
   register(
     name,
     async () => {
-      const page = new Page(options);
+      await using page = new Page(options);
       try {
         await fn(page);
         await page.evaluate("window.__gmCheckDisplay?.()").catch(() => undefined);
@@ -640,8 +655,6 @@ function pageTest(name: string, fn: (page: Page) => Promise<unknown>, options: T
         if (error instanceof Error) error.message += `\n${summary}`;
         await page.artifact(name).catch(() => {});
         throw error;
-      } finally {
-        await page.close();
       }
     },
     options.timeout,

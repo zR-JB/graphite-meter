@@ -5,25 +5,25 @@ import type { Stage } from "../../engine/run/schedule";
 import { For, Show } from "../../lib/dom";
 import { Glide, handoff, reducedMotion } from "../../lib/motion";
 import { computed, effect, signal, type Read } from "../../lib/signal";
-import { fmtAddedMs, fmtLatency, fmtMs, fmtTick, MISSING } from "../../view/format";
+import { fmtAddedMs, fmtLatency, fmtTick, MISSING } from "../../view/format";
 import { POPULATION, reasonLabel, STAGE, STAGE_STATE, TIP } from "../../view/words";
 import { announceChanges } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { tipGroup } from "../kit/rove";
 import { ServerScope } from "../kit/scope";
-import { clip, term, tip, warmTips } from "../kit/tip";
+import { clip, term, tip } from "../kit/tip";
+import { runningStage } from "./cards-model";
 import { LANES } from "./copy";
 import {
   accountingNotice,
   fmtTimeouts,
   laneDescription,
   lanesAxisMs,
-  metricLabel,
-  metricMeaning,
+  NAMES,
   nearestMetric,
   present,
   serverHandling,
-  stepMetric,
+  MARKS,
   TIMEOUTS_WARN,
   timeoutShare,
   timeoutsTip,
@@ -32,7 +32,7 @@ import {
   type Values,
 } from "./lanes-model";
 import type { Live } from "./live";
-import { inView, measure, painter, scrub } from "./paint";
+import { inView, measure, painter, scrub, setAttr } from "./paint";
 
 export interface LaneInput {
   stage: Stage;
@@ -53,13 +53,7 @@ type LanesHead =
 
 /** Marks keep this margin, so one at either end of the axis stays whole. */
 const EDGE = 7;
-const GLIDED = ["min", "max", "p10", "p90", "center", "current"] as const;
 const NONE: LanesHead = { kind: "none" };
-
-interface Row {
-  lane: LaneInput;
-  values: Values;
-}
 
 /** The lanes of a live run ("bare": marks glide, the latest reply is marked) or a saved result ("compact"), in stage order. */
 export function LatencyProfileView(props: {
@@ -73,19 +67,11 @@ export function LatencyProfileView(props: {
   away?: Read<boolean>;
 }): HTMLElement {
   const live = props.variant !== "compact";
-  const made = new WeakMap<LaneInput, Row>();
-  const rows = computed(() =>
-    props.lanes().map((lane) => {
-      let row = made.get(lane);
-      if (!row)
-        made.set(lane, (row = { lane, values: values(lane.summary, lane.current ?? null) }));
-      return row;
-    }),
-  );
+  const rows = props.lanes;
   const idleCenter = computed(
-    () => rows().find((row) => row.lane.stage === "latency")?.values.center ?? null,
+    () => rows().find((lane) => lane.stage === "latency")?.summary?.p50Ms ?? null,
   );
-  const axis = computed(() => lanesAxisMs(rows().map((row) => row.values)));
+  const axis = computed(() => lanesAxisMs(rows().map((lane) => lane.summary)));
   const idleMark = new Glide();
   const ticks = handoff(
     () => [0, axis() / 2, axis()].map((tick) => fmtTick(tick)),
@@ -99,7 +85,6 @@ export function LatencyProfileView(props: {
   const motion = computed(() => seen() && !reducedMotion());
   // A reading follows the pointer or the keyboard, on one row at a time.
   const reading = signal<{ stage: Stage; metric: Metric } | null>(null);
-  let keyboard: Stage | null = null;
   lanes.style.setProperty("--edge", `${EDGE}px`);
   effect(() => lanes.style.setProperty("--lanes", String(rows().length)));
 
@@ -109,30 +94,25 @@ export function LatencyProfileView(props: {
         <span>{text}</span>
       ))}
     </div>,
-    <For each={rows} by={(row) => row.lane.stage}>
-      {(row) => (
+    <For each={rows} by={(lane) => lane.stage}>
+      {(lane) => (
         <Lane
-          row={row}
-          live={live}
+          lane={lane}
           away={props.away}
           beat={props.beat}
           motion={motion}
           axis={axis}
           idle={() => (idleCenter() === null ? null : idleMark)}
           added={computed(() => {
-            const { lane, values } = row();
-            if (lane.stage === "latency") return null;
-            const saved = props.added?.()?.[lane.stage];
+            const { stage, summary } = lane();
+            if (stage === "latency") return null;
             const base = idleCenter();
-            return saved ?? (values.center === null || base === null ? null : values.center - base);
+            return (
+              props.added?.()?.[stage] ??
+              (summary?.p50Ms == null || base === null ? null : summary.p50Ms - base)
+            );
           })}
           reading={reading}
-          keyboard={{
-            get: () => keyboard,
-            set: (stage) => {
-              keyboard = stage;
-            },
-          }}
         />
       )}
     </For>,
@@ -140,13 +120,11 @@ export function LatencyProfileView(props: {
       class={() => (ticks.out() ? "ticks handoff handoff-out" : "ticks handoff")}
       aria-hidden="true"
     >
-      {[0, 1, 2].map((index) => {
-        const tick = (
-          <span>{() => `${ticks.shown()[index] ?? ""}${index === 2 ? " ms" : ""}`}</span>
-        ) as HTMLElement;
-        tick.style.left = `${index * 50}%`;
-        return tick;
-      })}
+      {[0, 1, 2].map((index) => (
+        <span style={`left: ${index * 50}%`}>
+          {() => `${ticks.shown()[index] ?? ""}${index === 2 ? " ms" : ""}`}
+        </span>
+      ))}
     </div>,
   );
 
@@ -158,23 +136,17 @@ export function LatencyProfileView(props: {
     >
       <header class="card-head">
         <Icon tone name={STAGE.latency.icon} />
-        <h3 ref={tip(() => TIP.latencyProfile)}>{STAGE.latency.label}</h3>
+        <h3 ref={tip(TIP.latencyProfile)}>{STAGE.latency.label}</h3>
         {() => {
           const shown = head();
-          if (shown.kind === "failure" && idleCenter() === null)
-            return (
-              <span class="aside failure" ref={clip()}>
-                {shown.text}
-              </span>
-            );
           if (shown.kind === "picker") return <span class="source">{shown.node}</span>;
-          if (shown.kind === "source")
-            return (
-              <span class="aside" ref={clip()}>
-                {shown.text}
-              </span>
-            );
-          return null;
+          if (shown.kind === "none" || (shown.kind === "failure" && idleCenter() !== null))
+            return null;
+          return (
+            <span class={shown.kind === "failure" ? "aside failure" : "aside"} ref={clip()}>
+              {shown.text}
+            </span>
+          );
         }}
       </header>
       <div class="body">{lanes}</div>
@@ -183,8 +155,7 @@ export function LatencyProfileView(props: {
 }
 
 function Lane(props: {
-  row: Read<Row>;
-  live: boolean;
+  lane: Read<LaneInput>;
   away?: Read<boolean>;
   beat?: () => number | null;
   motion: () => boolean;
@@ -192,13 +163,11 @@ function Lane(props: {
   idle: () => Glide | null;
   added: Read<number | null>;
   reading: ReturnType<typeof signal<{ stage: Stage; metric: Metric } | null>>;
-  keyboard: { get(): Stage | null; set(stage: Stage | null): void };
 }): Node {
-  const { row, reading } = props;
-  const stage = row.peek().lane.stage;
+  const { lane, reading } = props;
+  const stage = lane.peek().stage;
   const label = POPULATION[stage];
-  const lane = computed(() => row().lane);
-  const shown = computed(() => row().values);
+  const shown = computed(() => values(lane().summary, lane().current));
   const summary = computed(() => lane().summary);
   const plus = props.added;
   const metrics = computed(() => present(shown()));
@@ -220,7 +189,7 @@ function Lane(props: {
       role="slider"
       data-lane={stage}
       tabindex={() => (metrics().length ? 0 : -1)}
-      aria-label={computed(() => laneDescription(label, shown(), summary(), plus()))}
+      aria-label={computed(() => laneDescription(label, summary(), plus()))}
       aria-disabled={() => (metrics().length ? undefined : "true")}
       aria-valuemin="0"
       aria-valuemax={() => Math.max(0, metrics().length - 1)}
@@ -231,160 +200,116 @@ function Lane(props: {
       aria-valuetext={() => {
         const metric = resting();
         return metric
-          ? `${metricLabel(metric)} ${fmtMs(shown()[metric])} ms, ${metricMeaning(metric)}`
+          ? `${NAMES[metric].label} ${fmtLatency(shown()[metric])}, ${NAMES[metric].meaning}`
           : undefined;
       }}
-      {...scrub(
-        (event) => {
-          const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-          const ratio = Math.min(
-            1,
-            Math.max(0, (event.clientX - box.left - EDGE) / (box.width - 2 * EDGE)),
-          );
-          const axis = props.axis();
-          const metric = nearestMetric(shown(), ratio * axis, axis);
-          if (metric) reading.set({ stage, metric });
-          else if (props.keyboard.get() !== stage) reading.set(null);
+      {...scrub<Metric>({
+        edge: EDGE,
+        points: metrics,
+        selected,
+        focus: () => resting() ?? undefined,
+        nearest: (ratio) =>
+          nearestMetric(shown(), ratio * props.axis(), props.axis(), metrics()) ?? undefined,
+        select: (metric) => {
+          const current = reading.peek();
+          if (!metric) {
+            if (current?.stage === stage) reading.set(null);
+          } else if (current?.stage !== stage || current.metric !== metric)
+            reading.set({ stage, metric });
         },
-        () => {
-          if (props.keyboard.get() !== stage) reading.set(null);
-        },
-      )}
-      onpointerleave={(event) => {
-        if (event.pointerType === "touch") return;
-        if (reading.peek()) warmTips();
-        if (props.keyboard.get() !== stage) reading.set(null);
-      }}
-      onfocus={(event) => {
-        if (!event.currentTarget.matches(":focus-visible")) return;
-        props.keyboard.set(stage);
-        const first = resting();
-        if (first) reading.set({ stage, metric: first });
-      }}
-      onblur={() => {
-        props.keyboard.set(null);
-        reading.set(null);
-      }}
-      onkeydown={(event) => {
-        if (event.key === "Escape") {
-          if (selected()) event.preventDefault();
-          reading.set(null);
-          return;
-        }
-        const metric = stepMetric(shown(), selected(), event.key);
-        if (!metric) return;
-        event.preventDefault();
-        reading.set({ stage, metric });
-      }}
+      })}
     />
   ) as HTMLElement;
-  const size = measure({ track }).track;
-  // Marks placed by percentages of the axis, so a resize moves them in layout; they paint in this order.
+  const size = measure(track);
   const art = (<span class="lane-art" aria-hidden="true" />) as HTMLElement;
-  const mark = (name: string) => Object.assign(document.createElement("i"), { className: name });
-  const range = mark("range");
-  const reach = mark("overflow");
-  const band = mark("band");
-  const span = mark("added-span");
-  const center = mark("center-marker");
-  const current = mark("current-marker");
-  const order = [range, reach, band, span, center, current];
   track.append(
     art,
     <Show when={selected}>
       {(metric) => <Reading metric={metric} values={shown} pct={pct} width={() => size().width} />}
     </Show>,
   );
-  // A whisker past the axis runs on to the track's end, points there and names its value.
-  effect(() => {
-    reach.dataset.max = `${fmtMs(shown().max)} ms`;
-  });
+  // Each mark owns its last coordinates, so a frame writes only what moved.
+  const mark = (name: string) => {
+    const node = art.appendChild(document.createElement("i"));
+    node.className = name;
+    node.hidden = true;
+    let left: number | null = null;
+    let width: number | undefined;
+    const place = (start: number | null, end?: number | null, middle?: number | null) => {
+      if (start === null || end === null) {
+        if (left !== null) node.hidden = true;
+        left = null;
+        return;
+      }
+      if (left === null) {
+        if (middle != null && end !== undefined)
+          node.style.transformOrigin =
+            end > start ? `${(100 * (middle - start)) / (end - start)}% center` : "";
+        node.hidden = false;
+      }
+      if (left !== start) node.style.left = `${start}%`;
+      left = start;
+      if (end !== undefined && width !== end - start) {
+        width = end - start;
+        node.style.width = `${Math.max(0, width)}%`;
+      }
+    };
+    return { node, place };
+  };
+  const range = mark("range");
+  const reach = mark("overflow");
+  const band = mark("band");
+  const span = mark("added-span");
+  const center = mark("center-marker");
+  const current = mark("current-marker");
 
-  // Marks glide to each summary on the frame clock while seen; a saved or unseen row snaps.
-  const glides = new Map<(typeof GLIDED)[number], Glide>();
-  const wake = painter((now) => draw(now), props.away, props.beat);
+  const glides: Partial<Record<Metric, Glide>> = {};
+  const wake = painter(
+    (now) => {
+      let moving = false;
+      const at = (glide?: Glide | null) => {
+        if (!glide) return null;
+        const value = glide.at(now);
+        moving ||= value !== glide.target;
+        return value;
+      };
+      const middle = at(glides.center);
+      const min = at(glides.min);
+      const max = at(glides.max);
+      range.place(min, max, middle);
+      reach.place(min !== null && overflow.peek() ? max : null);
+      band.place(at(glides.p10), at(glides.p90), middle);
+      const from = stage === "latency" || middle === null ? null : at(props.idle());
+      if (from !== null && middle !== null && middle !== from) {
+        span.node.classList.toggle("negative", middle < from);
+        span.place(Math.min(from, middle), Math.max(from, middle));
+      } else span.place(null);
+      center.place(middle);
+      current.place(at(glides.current));
+      return moving;
+    },
+    props.away,
+    props.beat,
+  );
   effect(() => {
     const values = shown();
     const snap = !props.motion();
-    for (const metric of GLIDED) {
+    const idle = props.idle();
+    if (overflow()) setAttr(reach.node, "data-max", fmtLatency(values.max));
+    for (const metric of MARKS) {
       const value = values[metric];
-      let glide = glides.get(metric);
       if (value === null) {
-        glides.delete(metric);
+        delete glides[metric];
         continue;
       }
       const target = pct(value);
-      if (!glide) {
-        const idle = metric === "center" && stage === "latency" && props.idle();
-        glide = idle || new Glide();
-        glide.set(target, { snap: true });
-        glides.set(metric, glide);
-      }
-      if (snap || glide.target !== target) glide.set(target, { snap });
+      const previous = glides[metric];
+      if (previous && !snap && previous.target === target) continue;
+      const glide =
+        previous ?? (metric === "center" && stage === "latency" && idle ? idle : new Glide());
+      glide.set(target, { snap: snap || !previous });
+      glides[metric] = glide;
     }
-    wake();
-  });
-  const attach = (node: HTMLElement, on: boolean) => {
-    if (on === node.isConnected) return;
-    if (!on) return node.remove();
-    const later = order.slice(order.indexOf(node) + 1).find((each) => each.isConnected);
-    art.insertBefore(node, later ?? null);
-  };
-  // What each mark was last given, so a frame writes only what moved.
-  const placed = new WeakMap<HTMLElement, string>();
-  const place = (node: HTMLElement, left: number, width?: number) => {
-    const at = width === undefined ? `${left}` : `${left} ${width}`;
-    if (placed.get(node) === at) return;
-    placed.set(node, at);
-    node.style.left = `${left}%`;
-    if (width !== undefined) node.style.width = `${Math.max(0, width)}%`;
-  };
-  const spread = (
-    node: HTMLElement,
-    low: number | null,
-    high: number | null,
-    middle: number | null,
-  ) => {
-    if (low === null || high === null) return attach(node, false);
-    if (!node.isConnected) {
-      node.style.transformOrigin =
-        middle !== null && high > low ? `${(100 * (middle - low)) / (high - low)}% center` : "";
-      attach(node, true);
-    }
-    place(node, low, high - low);
-  };
-  function draw(now: number): boolean {
-    const at = (metric: (typeof GLIDED)[number]) => glides.get(metric)?.at(now) ?? null;
-    let moving = false;
-    for (const glide of glides.values()) moving ||= glide.at(now) !== glide.target;
-    const middle = at("center");
-    const min = at("min");
-    const max = at("max");
-    spread(range, min, max, middle);
-    const over = min !== null && max !== null && overflow.peek();
-    attach(reach, over);
-    if (over) place(reach, max);
-    spread(band, at("p10"), at("p90"), middle);
-    // Under the box, clear of the whisker: a bracket from the idle median to a loaded median, what the load added.
-    const base = props.idle();
-    const from = base !== null && stage !== "latency" ? base.at(now) : null;
-    const comparison = from !== null && middle !== null && middle !== from;
-    attach(span, comparison);
-    if (from !== null && middle !== null) moving ||= from !== base?.target;
-    if (comparison) {
-      span.classList.toggle("negative", middle < from);
-      place(span, Math.min(from, middle), Math.abs(middle - from));
-    }
-    attach(center, middle !== null);
-    if (middle !== null) place(center, middle);
-    const latest = props.live ? at("current") : null;
-    attach(current, latest !== null);
-    if (latest !== null) place(current, latest);
-    return moving;
-  }
-  effect(() => {
-    props.idle();
-    overflow();
     wake();
   });
 
@@ -424,39 +349,32 @@ function Lane(props: {
       </strong>
       <span
         class={() => (plus() === null ? "lane-added quiet" : "lane-added")}
-        ref={tip(() => (stage === "latency" ? "" : TIP.addedLatency))}
+        ref={tip(stage === "latency" ? "" : TIP.addedLatency)}
       >
         {addedText}
       </span>
       <em
         class={() => (summary()?.jitterMs == null ? "lane-jitter quiet" : "lane-jitter")}
-        ref={tip(() => TIP.jitter)}
+        ref={tip(TIP.jitter)}
       >
         {jitter}
       </em>
-      {/* Missing replies brighten the figure and mark it as a term that explains them; only many of them warn. */}
-      <Show
-        when={noted}
-        fallback={() => (
+      {() => {
+        const notice = noted();
+        return (
           <em
-            class={() => (ratio() === null ? "lane-timeouts quiet" : "lane-timeouts")}
-            ref={tip(timeoutsHelp)}
+            class={() => {
+              if (!notice) return ratio() === null ? "lane-timeouts quiet" : "lane-timeouts";
+              return (ratio() ?? 0) >= TIMEOUTS_WARN
+                ? "lane-timeouts noted many"
+                : "lane-timeouts noted";
+            }}
+            ref={notice ? term(timeoutsHelp) : tip(timeoutsHelp)}
           >
             {timeouts}
           </em>
-        )}
-      >
-        {() => (
-          <em
-            class={() =>
-              (ratio() ?? 0) >= TIMEOUTS_WARN ? "lane-timeouts noted many" : "lane-timeouts noted"
-            }
-            ref={term(timeoutsHelp)}
-          >
-            {timeouts}
-          </em>
-        )}
-      </Show>
+        );
+      }}
       {track}
     </div>
   );
@@ -471,23 +389,18 @@ function Reading(props: {
 }): Node {
   const value = computed(() => props.values()[props.metric()]);
   const along = computed(() => props.pct(value() ?? 0));
-  const guide = (<span class="guide" />) as HTMLElement;
-  const plate = (
-    <span class="inspect-card hover-card">
-      <span>
-        <small>{() => metricLabel(props.metric())}</small> {() => `${fmtMs(value())} ms`}
-      </span>
-    </span>
-  ) as HTMLElement;
-  effect(() => {
-    const x = EDGE + (along() / 100) * (props.width() - 2 * EDGE);
-    guide.style.translate = `${x}px 0`;
-    plate.style.translate = `calc(${x}px - ${along()}%) 0`;
-  });
+  const x = computed(() => EDGE + (along() / 100) * (props.width() - 2 * EDGE));
   return (
     <>
-      {guide}
-      {plate}
+      <span class="guide" style={() => `translate: ${x()}px 0`} />
+      <span
+        class="inspect-card hover-card"
+        style={() => `translate: calc(${x()}px - ${along()}%) 0`}
+      >
+        <span>
+          <small>{() => NAMES[props.metric()].label}</small> {() => fmtLatency(value())}
+        </span>
+      </span>
     </>
   );
 }
@@ -511,47 +424,35 @@ export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolea
   const newest = (stage: Stage) =>
     live.buckets().findLast((bucket) => bucket.phase === stage && bucket.medianRttMs !== null)
       ?.medianRttMs ?? null;
-  const kept = new Map<Stage, LaneInput>();
-  // The same lanes are the same array, so a reply that changes no lane redraws nothing downstream.
+  // Keep the other stages' rows stable as the active stage changes.
   let shown: LaneInput[] = [];
-  const lanes = computed<LaneInput[]>(() => {
-    const next = live.latencyStages().map((stage) => {
-      const state = live.states()[stage];
-      const active = state === "warmup" || state === "running" || state === "recovering";
-      // A settled lane draws like a saved one: the latest reply marks only a running stage.
-      const next: LaneInput = {
-        stage,
-        summary: live.summaries()[stage] ?? null,
-        current: active ? newest(stage) : null,
-        active,
-        failure: notes()[stage],
-      };
-      const previous = kept.get(stage);
+  const lanes = computed(() => {
+    const next = live.latencyStages().map((stage, index) => {
+      const active = runningStage(live.states()[stage]);
+      const summary = live.summaries()[stage] ?? null;
+      const current = active ? newest(stage) : null;
+      const failure = notes()[stage];
+      const previous = shown[index];
       if (
-        previous &&
-        previous.summary === next.summary &&
-        previous.current === next.current &&
-        previous.active === next.active &&
-        previous.failure === next.failure
+        previous?.stage === stage &&
+        previous.summary === summary &&
+        previous.current === current &&
+        previous.active === active &&
+        previous.failure === failure
       )
         return previous;
-      kept.set(stage, next);
-      return next;
+      return { stage, summary, current, active, failure };
     });
-    return next.length === shown.length && next.every((lane, i) => lane === shown[i])
-      ? shown
-      : (shown = next);
+    if (next.length !== shown.length || next.some((lane, i) => lane !== shown[i])) shown = next;
+    return shown;
   });
   const failure = computed(() => {
     if (live.states().latency !== "failed") return null;
-    const found = run
-      .details()
-      ?.failures.find((each) => each.stage === "latency" && each.scope === "latency");
-    return found ? reasonLabel(found.reason) : STAGE_STATE.failed.label;
+    return notes().latency ?? STAGE_STATE.failed.label;
   });
   announceChanges(() => {
-    if (live.states().latency !== "failed") return "";
     const reason = failure();
+    if (!reason) return "";
     return `${STAGE.latency.label} ${STAGE_STATE.failed.label.toLowerCase()}${reason === STAGE_STATE.failed.label ? "" : `: ${reason}`}`;
   });
   // Every server is probed; the lanes show one at a time, chosen here at any moment, mid-run included.
@@ -573,11 +474,10 @@ export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolea
     ),
   };
   const several = computed(() => servers().length > 1);
-  const failed = computed<LanesHead | null>(() => {
-    const reason = failure();
-    return reason ? { kind: "failure", text: reason } : null;
+  const head = computed<LanesHead>(() => {
+    const text = failure();
+    return text ? { kind: "failure", text } : several() ? picker : NONE;
   });
-  const head = computed<LanesHead>(() => failed() ?? (several() ? picker : NONE));
   return (
     <div class="live-profile">
       <LatencyProfileView

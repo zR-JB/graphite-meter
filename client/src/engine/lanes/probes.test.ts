@@ -59,13 +59,19 @@ test("outcomes cross onto page time, and a stalled bus that the sign-in check fi
   const outcome = { rttMs: 12, timedOut: false, handlingMs: null, inWindow: true };
   worker.report({
     type: "outcomes",
-    outcomes: [{ ...outcome, observedAt: performance.timeOrigin + 1_234 }],
+    outcomes: [
+      {
+        ...outcome,
+        sentAt: performance.timeOrigin + 1_200,
+        observedAt: performance.timeOrigin + 1_234,
+      },
+    ],
   });
   worker.report({ type: "stalled", detail: "websocket closed" });
   await elapse(0);
   expect(events).toEqual([
     ["ready"],
-    ["outcomes", [{ ...outcome, observedAt: 1_234 }]],
+    ["outcomes", [{ ...outcome, sentAt: 1_200, observedAt: 1_234 }]],
     ["stalled", "websocket closed"],
     ["signInRequired"],
   ]);

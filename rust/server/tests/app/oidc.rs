@@ -1,7 +1,7 @@
 //! OIDC sign-in over the app against a fake provider over TLS.
 
 use super::{
-    auth::{HASH, PUBLIC, public, store, tls},
+    auth::{NONCE, PUBLIC, VECTORS, authenticated, cookies, form, location, public, store, tls},
     provider::{CLIENT_ID, Provider, SECRET, Twist},
     *,
 };
@@ -11,33 +11,26 @@ use graphite_meter_server::{
     auth::{COUNTERS, Principal},
     peer::ClientKeys,
 };
-use http::StatusCode;
-use http_body_util::Full;
-use serde_json::{Value, json};
 use std::{
     assert_matches,
     pin::pin,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const NONCE: &str = "a-long-unpredictable-sign-in-nonce";
-
 pub(super) fn oidc_app(issuer: &str, trust: &[(&str, &str)], hybrid: bool) -> App {
-    let mut env = [ALL_LISTENERS.as_slice(), trust].concat();
+    let mut env = trust.to_vec();
     env.extend([
         ("GM_AUTH_MODE", if hybrid { "hybrid" } else { "oidc" }),
-        ("GM_AUTH_PUBLIC_URL", PUBLIC),
         ("GM_AUTH_OIDC_ISSUER", issuer),
         ("GM_AUTH_OIDC_CLIENT_ID", CLIENT_ID),
         ("GM_AUTH_OIDC_CLIENT_SECRET", SECRET),
         ("GM_AUTH_OIDC_ALLOWED_GROUPS", "admins,operators"),
         ("GM_AUTH_OIDC_PROVIDER_NAME", "Id"),
-        ("GM_ADVERTISED_NATIVE_ENDPOINTS", "http1-tls,http2,http3"),
     ]);
     if hybrid {
-        env.push(("GM_AUTH_PASSWORD_HASH", *HASH));
+        env.push(("GM_AUTH_PASSWORD_HASH", VECTORS["hash"].as_str().unwrap()));
     }
-    app(&env)
+    authenticated(&env)
 }
 
 async fn discovered(provider: &Provider) -> App {
@@ -50,12 +43,8 @@ async fn discovered(provider: &Provider) -> App {
 async fn start(app: &App, peer: &str, challenge: &str) -> Response<Body> {
     let request = public("POST", "/auth/oidc/start")
         .header("origin", PUBLIC)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("cookie", format!("__Host-gm_login={NONCE}"))
-        .body(Full::new(Bytes::from(format!(
-            "csrf={NONCE}&challenge={challenge}"
-        ))))
-        .unwrap();
+        .header("cookie", format!("__Host-gm_login={NONCE}"));
+    let request = form(request, NONCE, &format!("challenge={challenge}"));
     send_from(app, Endpoint::H1Tls, peer, request).await
 }
 
@@ -64,15 +53,8 @@ async fn callback(app: &App, peer: &str, query: &str, cookie: &str) -> Response<
     send_from(app, Endpoint::H1Tls, peer, empty(request)).await
 }
 
-fn location(response: &Response<Body>) -> &str {
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    header(response, "location").unwrap()
-}
-
 fn set_cookie<'a>(response: &'a Response<Body>, name: &str) -> &'a str {
-    let lines = response.headers().get_all("set-cookie").iter();
-    let mut lines = lines.map(|line| line.to_str().unwrap());
-    lines
+    cookies(response)
         .find(|line| line.starts_with(&format!("{name}=")))
         .unwrap()
 }
@@ -82,25 +64,27 @@ fn cookie_value<'a>(response: &'a Response<Body>, name: &str) -> &'a str {
     line[name.len() + 1..].split(';').next().unwrap()
 }
 
-/// A sign-in started from `peer` whose callback comes from `returning`.
-async fn sign_in_from(
+fn authorize(provider: &Provider, started: &Response<Body>) -> (String, String, String) {
+    let cookie = format!("__Host-gm_oidc={}", cookie_value(started, "__Host-gm_oidc"));
+    let (code, state) = provider.authorize(location(started));
+    (code, state, cookie)
+}
+
+async fn complete(
     app: &App,
     provider: &Provider,
     peer: &str,
-    returning: &str,
+    started: Response<Body>,
+    extra: &str,
 ) -> Response<Body> {
-    let started = start(app, peer, "").await;
-    let browser = cookie_value(&started, "__Host-gm_oidc").to_owned();
-    let (code, state) = provider.authorize(location(&started));
-    let query = format!(
-        "code={code}&state={state}&iss={}",
-        query::escape(provider.issuer())
-    );
-    callback(app, returning, &query, &format!("__Host-gm_oidc={browser}")).await
+    let (code, state, cookie) = authorize(provider, &started);
+    let issuer = query::escape(provider.issuer());
+    let query = format!("code={code}&state={state}&iss={issuer}{extra}");
+    callback(app, peer, &query, &cookie).await
 }
 
 async fn sign_in(app: &App, provider: &Provider, peer: &str) -> Response<Body> {
-    sign_in_from(app, provider, peer, peer).await
+    complete(app, provider, peer, start(app, peer, "").await, "").await
 }
 
 fn line(app: &App, last: &mut [u64; COUNTERS]) -> String {
@@ -134,19 +118,7 @@ async fn a_sign_in_runs_from_the_form_through_the_provider_to_the_login_s_cookie
         transaction.ends_with("; Max-Age=599; HttpOnly; Secure; SameSite=Lax"),
         "{transaction}"
     );
-    let browser = cookie_value(&started, "__Host-gm_oidc").to_owned();
-    let (code, state) = provider.authorize(location(&started));
-    let query = format!(
-        "code={code}&state={state}&iss={}",
-        query::escape(provider.issuer())
-    );
-    let signed = callback(
-        &app,
-        "192.0.2.1",
-        &query,
-        &format!("__Host-gm_oidc={browser}"),
-    )
-    .await;
+    let signed = complete(&app, &provider, "192.0.2.1", started, "").await;
     assert_eq!(signed.status(), StatusCode::OK);
     let cleared = "__Host-gm_oidc=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=0; HttpOnly; Secure";
     assert_eq!(
@@ -195,15 +167,7 @@ async fn callbacks_whose_state_cookie_issuer_verifier_or_nonce_do_not_match_are_
     let app = discovered(&provider).await;
     let issuer = query::escape(provider.issuer());
     let failed = "/login?error=failed";
-    let begin = async |peer| {
-        let started = start(&app, peer, "").await;
-        let cookie = format!(
-            "__Host-gm_oidc={}",
-            cookie_value(&started, "__Host-gm_oidc")
-        );
-        let (code, state) = provider.authorize(location(&started));
-        (code, state, cookie)
-    };
+    let begin = async |peer| authorize(&provider, &start(&app, peer, "").await);
     let refused = callback(&app, "192.0.2.1", "error=access_denied&code=c&state=s", "").await;
     assert_eq!(location(&refused), failed);
     let (code, state, cookie) = begin("192.0.2.1").await;
@@ -277,13 +241,7 @@ async fn a_callback_needs_one_code_one_state_and_at_most_one_issuer_and_ignores_
         (&format!("&iss={issuer}"), false),
     ] {
         let started = start(&app, "192.0.2.1", "").await;
-        let cookie = format!(
-            "__Host-gm_oidc={}",
-            cookie_value(&started, "__Host-gm_oidc")
-        );
-        let (code, state) = provider.authorize(location(&started));
-        let query = format!("code={code}&state={state}&iss={issuer}{extra}");
-        let answer = callback(&app, "192.0.2.1", &query, &cookie).await;
+        let answer = complete(&app, &provider, "192.0.2.1", started, extra).await;
         assert_eq!(answer.status() == StatusCode::OK, signs_in, "{extra}");
     }
 }
@@ -336,14 +294,9 @@ async fn a_provider_signing_only_with_algorithms_this_server_cannot_verify_is_re
         "provider advertises no ID token algorithm this server verifies: [\"ES512\", \"HS256\"]";
     assert_eq!(refused.unwrap_err(), message);
     let app = oidc_app(provider.issuer(), &provider.trust(), true);
-    let retried = async {
-        while provider.discoveries() < 3 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
     tokio::select! {
         () = app.auth().background_discovery().unwrap() => panic!("a refused provider is never discovered"),
-        retried = tokio::time::timeout(Duration::from_secs(5), retried) => retried.expect("hybrid retries after its backoff"),
+        retried = tokio::time::timeout(Duration::from_secs(5), provider.wait_for_discoveries(3)) => retried.expect("hybrid retries after its backoff"),
     }
     let html = text(tls(&app, empty(public("GET", "/login"))).await).await;
     assert!(
@@ -355,18 +308,8 @@ async fn a_provider_signing_only_with_algorithms_this_server_cannot_verify_is_re
 async fn a_provider_too_slow_for_the_exchange_bound_fails_the_sign_in_in_time() {
     let provider = Provider::start().await;
     let app = discovered(&provider).await;
-    let started = start(&app, "192.0.2.1", "").await;
-    let cookie = format!(
-        "__Host-gm_oidc={}",
-        cookie_value(&started, "__Host-gm_oidc")
-    );
-    let (code, state) = provider.authorize(location(&started));
     let mut held = provider.hold();
-    let query = format!(
-        "code={code}&state={state}&iss={}",
-        query::escape(provider.issuer())
-    );
-    let mut signing = pin!(callback(&app, "192.0.2.1", &query, &cookie));
+    let mut signing = pin!(sign_in(&app, &provider, "192.0.2.1"));
     let mut arrive = async |path| {
         let (arrived, release) = tokio::select! {
             held = held.recv() => held.unwrap(),

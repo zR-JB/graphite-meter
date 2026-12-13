@@ -64,17 +64,8 @@
 
   /* A plate row holds the hidden checkbox; the key's position shows the switch state. */
   .switch {
-    position: relative;
-    display: flex;
     flex-direction: row-reverse;
-    flex-wrap: nowrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
     user-select: none;
-    @media (pointer: coarse) {
-      min-height: var(--hit);
-    }
     &:has(> :disabled) {
       cursor: not-allowed;
     }

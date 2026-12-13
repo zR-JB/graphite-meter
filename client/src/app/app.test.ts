@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import type { HistoryRecord } from "./history/records";
+import { record } from "./history/fixtures.testutil";
 
 const GLOBALS = [
   "window",
@@ -61,7 +61,7 @@ const settle = async () => {
 test("an ended sign-in leaves for sign-in once the result is saved, waiting at most 3 s", async () => {
   const navigated = signedInPage();
   const app = createApp();
-  app.saver.offer({ id: "r" } as HistoryRecord);
+  app.saver.offer(record("r"));
   expect(app.saver.pending()).toBe(true);
   app.session.end("expired");
   expect(app.signingOut()).toBe(true);
@@ -73,7 +73,7 @@ test("an ended sign-in leaves for sign-in once the result is saved, waiting at m
   expect(navigated).toEqual(["/login?reason=expired"]);
 });
 
-test("signing out waits for nothing pending, and the sign-in it ends is no reason to leave", async () => {
+test("a session that ends during manual sign-out redirects only if the user then stays", async () => {
   const navigated = signedInPage();
   const app = createApp();
   await app.signOut();
@@ -81,6 +81,6 @@ test("signing out waits for nothing pending, and the sign-in it ends is no reaso
   await settle();
   expect([navigated, app.signingOut()]).toEqual([[], true]);
   app.stay();
-  expect(app.signingOut()).toBe(false);
-  app.dispose();
+  await settle();
+  expect(navigated).toEqual(["/login?reason=expired"]);
 });

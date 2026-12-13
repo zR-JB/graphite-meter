@@ -1,35 +1,8 @@
 //! Mounts, request-head rules, methods, CORS and hardening headers.
 
 use super::*;
-use graphite_meter_proto::route::Route;
-use http::{StatusCode, Version};
-
-#[test]
-fn each_endpoint_mounts_the_routes_of_its_listener() {
-    let mounted = |endpoint: Endpoint| {
-        let routes = Route::ALL.iter().filter(|route| endpoint.mounts(**route));
-        routes
-            .map(|route| route.path())
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let ui = "/preflight /probe /download /upload /upload/progress /lease /ws/ping /ws/progress /servers \
-              /upload/checkpoint";
-    let h2 = "/probe /download /upload /upload/progress /lease /upload/checkpoint";
-    let companion = "/probe /download /upload";
-    let quic = "/probe /download /upload /upload/progress /lease /wt/download /wt/upload /wt/ping \
-                /upload/checkpoint";
-    let expected = [ui, ui, h2, companion, quic];
-    assert_eq!(Endpoint::ALL.map(mounted), expected);
-    assert_eq!(
-        Endpoint::ALL.map(Endpoint::ui),
-        [true, true, false, false, false]
-    );
-    assert_eq!(
-        Endpoint::ALL.map(Endpoint::bootstrap),
-        [false, false, false, true, false]
-    );
-}
+use graphite_meter_proto::route::{Kind, Route};
+use http::Version;
 
 #[tokio::test]
 async fn webtransport_sessions_are_admitted_before_their_upgrade() {
@@ -113,53 +86,64 @@ async fn an_http11_request_names_exactly_one_valid_host() {
 }
 
 #[tokio::test]
-async fn every_route_answers_its_cors_preflight_from_the_route_pin() {
+async fn only_mounted_http_routes_answer_cors_preflights() {
     let app = app(&ALL_LISTENERS);
-    let pin = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/routes.txt"))
-        .unwrap();
-    let routes = pin
-        .lines()
-        .filter(|line| !line.starts_with('#') && !line.trim().is_empty());
-    for line in routes {
-        let [_, path, kind] = line.split('|').map(str::trim).collect::<Vec<_>>()[..] else {
-            panic!("{line}")
-        };
-        if kind == "auth" {
-            continue;
-        }
-        let route = Route::find_by(Route::path, path).unwrap();
-        let endpoint = Endpoint::ALL
-            .into_iter()
-            .find(|endpoint| endpoint.mounts(route))
-            .unwrap();
-        let response = send(&app, endpoint, empty(request("OPTIONS", path))).await;
-        if kind != "http" {
-            assert_ne!(
-                response.status(),
-                StatusCode::NO_CONTENT,
-                "{path} is no plain HTTP route"
+    let ui = "/preflight /probe /download /upload /upload/progress /lease /ws/ping /ws/progress /servers \
+              /upload/checkpoint";
+    let h2 = "/probe /download /upload /upload/progress /lease /upload/checkpoint";
+    let companion = "/probe /download /upload";
+    let quic = "/probe /download /upload /upload/progress /lease /wt/download /wt/upload /wt/ping \
+                /upload/checkpoint";
+    for (endpoint, routes) in [
+        (Endpoint::H1, ui),
+        (Endpoint::H1Tls, ui),
+        (Endpoint::H2, h2),
+        (Endpoint::H3Companion, companion),
+        (Endpoint::Quic, quic),
+    ] {
+        for route in Route::ALL {
+            let path = route.path();
+            let mounted = routes.split_whitespace().any(|name| name == path);
+            let ask = |method| send(&app, endpoint, empty(request(method, path)));
+            let response = ask("OPTIONS").await;
+            let preflight = response.status() == StatusCode::NO_CONTENT;
+            assert_eq!(
+                preflight,
+                mounted && route.kind() == Kind::Http,
+                "{endpoint:?} {path}"
             );
-            continue;
+            if !preflight {
+                let (method, status) = match route.kind() {
+                    Kind::Http => continue,
+                    Kind::WebSocket => ("GET", StatusCode::UPGRADE_REQUIRED),
+                    Kind::WebTransport => ("CONNECT", StatusCode::OK),
+                };
+                assert_eq!(
+                    ask(method).await.status() == status,
+                    mounted,
+                    "{endpoint:?} {path}"
+                );
+                continue;
+            }
+            let cors = [
+                ("access-control-allow-origin", "*"),
+                ("timing-allow-origin", "*"),
+                (
+                    "access-control-expose-headers",
+                    "Graphite-Meter-Refusal, Retry-After",
+                ),
+                ("access-control-allow-methods", "GET, POST, DELETE, OPTIONS"),
+                (
+                    "access-control-allow-headers",
+                    "Content-Type, Graphite-Meter-Lease",
+                ),
+                ("access-control-max-age", "7200"),
+            ];
+            for (name, value) in cors {
+                assert_eq!(header(&response, name), Some(value), "{path} {name}");
+            }
+            assert_eq!(header(&response, "access-control-allow-credentials"), None);
         }
-        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{path}");
-        let cors = [
-            ("access-control-allow-origin", "*"),
-            ("timing-allow-origin", "*"),
-            (
-                "access-control-expose-headers",
-                "Graphite-Meter-Refusal, Retry-After",
-            ),
-            ("access-control-allow-methods", "GET, POST, DELETE, OPTIONS"),
-            (
-                "access-control-allow-headers",
-                "Content-Type, Graphite-Meter-Lease",
-            ),
-            ("access-control-max-age", "7200"),
-        ];
-        for (name, value) in cors {
-            assert_eq!(header(&response, name), Some(value), "{path} {name}");
-        }
-        assert_eq!(header(&response, "access-control-allow-credentials"), None);
     }
 }
 
@@ -183,7 +167,7 @@ async fn a_method_a_route_does_not_answer_is_refused_with_the_methods_it_does() 
 #[tokio::test]
 async fn head_answers_an_upload_feed_s_head_alike_on_every_listener() {
     let app = app(&ALL_LISTENERS);
-    for endpoint in [Endpoint::H1, Endpoint::H1Tls] {
+    for endpoint in [Endpoint::H1, Endpoint::H1Tls, Endpoint::H2, Endpoint::Quic] {
         let id = mint(&app).await;
         let head = send(
             &app,

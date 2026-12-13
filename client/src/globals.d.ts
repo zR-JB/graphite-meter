@@ -5,5 +5,5 @@ declare const BUILD: {
   revision: string;
   clientVersion: string;
 };
-declare const WORKERS: { clock: string; lane: string; session: string; probe: string };
+declare const WORKERS: Readonly<Record<import("../bundle").WorkerName, string>>;
 declare module "*.css";

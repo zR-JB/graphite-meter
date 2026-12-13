@@ -1,23 +1,19 @@
-// The label names a switch row and an optional tip describes it. The owner decides whether the change applies.
 import { tip } from "./tip";
-
-let ids = 0;
 
 export function Switch(props: {
   checked: () => boolean;
   label: string;
   disabled?: () => boolean;
-  tip?: () => string;
+  tip: string | (() => string);
   onToggle(next: boolean): void;
 }): Node {
-  const described = props.tip ? `switch-${++ids}-tip` : undefined;
   return (
     <label class="switch link-row">
       <input
         class="sr-only"
         type="checkbox"
         role="switch"
-        aria-describedby={described}
+        aria-description={props.tip}
         checked={props.checked}
         disabled={props.disabled}
         onchange={(event) => {
@@ -28,12 +24,7 @@ export function Switch(props: {
         }}
       />
       <span class="switch-track" aria-hidden="true" />
-      {described && (
-        <span hidden id={described}>
-          {props.tip}
-        </span>
-      )}
-      <span class="switch-label" ref={props.tip ? tip(props.tip) : undefined}>
+      <span class="switch-label" ref={tip(props.tip)}>
         {props.label}
       </span>
     </label>

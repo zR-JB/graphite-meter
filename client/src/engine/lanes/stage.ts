@@ -1,5 +1,4 @@
 // One server's resources for one stage; a failure or ended sign-in reaches the run once.
-import type { LaneCommand, SessionCommand } from "../../protocol/messages";
 import { ROUTES } from "../../protocol/routes";
 import { BROWSER_POOL, feedSocket, isGecko, needsPings } from "../net/streams";
 import {
@@ -19,8 +18,8 @@ import {
   type StageSetup,
   type Stall,
 } from "../types";
-import { Carrier, type CarrierHost, type CarrierPlan } from "./carrier";
-import { answered, ESTABLISH_MS } from "./endings";
+import { Carrier, type CarrierHost } from "./carrier";
+import { answered, ESTABLISH_MS, restartMs } from "./endings";
 import { handshakes, THROTTLED } from "../net/webtransport";
 import { Receiver, type ReceiverHost } from "./receiver";
 import { abortable, delay } from "../run/clock";
@@ -68,16 +67,14 @@ class Stage implements StageResources {
   #up: Carrier | null = null;
   #receiver: Receiver | null = null;
   #probes: LatencyBus | null = null;
-  #probesReady = false;
-  #probesMeasuring = false;
+  #probesReady: boolean | null = null;
   readonly #stalls: Record<Direction, boolean> = { down: false, up: false };
   #preparing: AbortController | null = null;
   #changed: PromiseWithResolvers<void> | null = null;
   #signInCheck: { at: number; ended: Promise<boolean> } | null = null;
   /** Lanes and feeds that reopened once already; a second ending other than a server bound fails the stage. */
   readonly #reopened = new Set<string>();
-  /** The run's clock runs for this stage, so its planned end is exact. */
-  #planned = false;
+  #untilMs: number | null = null;
 
   constructor(setup: StageSetup) {
     this.#setup = setup;
@@ -95,7 +92,7 @@ class Stage implements StageResources {
     try {
       budget.throwIfAborted();
       this.#openProbes();
-      if (transfer.includes("down")) this.#down = this.#carrier("down");
+      if (transfer.includes("down")) this.#down = this.#carrier();
       // Loaded latency never holds throughput back. Its channel reports its own stall.
       if (stage === "latency") {
         if (this.#probes) await this.#until(() => this.#probesReady || this.#latencyEnded, budget);
@@ -119,13 +116,14 @@ class Stage implements StageResources {
     this.#measuring = true;
     this.#down?.measure(at);
     this.#receiver?.measure();
-    this.#probesMeasuring = !!this.#probes;
     this.#probes?.measure();
   }
 
   replanned(): void {
-    this.#planned = true;
-    if (this.#timed) this.#down?.ends(this.#bodiesEnd()!);
+    if (!this.#timed || !this.#down) return;
+    this.#untilMs =
+      performance.timeOrigin + performance.now() + this.#setup.endsIn() + END_MARGIN_MS;
+    this.#down.ends(this.#untilMs);
   }
 
   get #timed(): boolean {
@@ -133,19 +131,12 @@ class Stage implements StageResources {
     return protocol === "http2" || protocol === "http3";
   }
 
-  /** Epoch ms download bodies end by, just past the planned end so the window's last bytes flow; null while the
-   *  clock holds for the stage to prepare, as its end is not known yet. */
-  #bodiesEnd(): number | null {
-    if (!this.#planned) return null;
-    return performance.timeOrigin + performance.now() + this.#setup.endsIn() + END_MARGIN_MS;
-  }
-
   async checkpoint(signal: AbortSignal, final = false): Promise<Checkpoint | null> {
     signal.throwIfAborted();
     const receiver = this.#receiver;
     if (!receiver) return null;
     // Free the yieldable 6th HTTP/1.1 upload lane before the final boundary checkpoint so it never queues behind POSTs.
-    if (final && this.#yieldable("up")) await this.#up?.parkLast();
+    if (final) await this.#up?.parkLast();
     if (receiver !== this.#receiver) return null;
     return receiver.checkpoint(signal, final);
   }
@@ -174,30 +165,32 @@ class Stage implements StageResources {
       );
     } catch (error) {
       if (signal.aborted || this.#released.signal.aborted) return;
-      if (error instanceof SignInRequired) this.#signIn("throughput");
-      else this.#fail("path-failed", error instanceof Error ? error.message : String(error));
+      this.#openingFailed(error);
     }
   }
 
   async finish(): Promise<void> {
     if (this.#released.signal.aborted) return;
-    const drained = this.#probes?.stop().then(() => (this.#probesMeasuring = false));
+    const drained = this.#probes?.stop().then(() => {
+      this.#probes = null;
+    });
     await Promise.all([this.#down?.stop(), this.#up?.stop()]);
     await this.#receiver?.finish();
     await drained;
-    // The bus outlives the stage, for the next one to adopt.
-    this.#probes = null;
     this.discard();
   }
 
   discard(incomplete = false): void {
     if (this.#released.signal.aborted) return;
-    if (this.#probes) {
-      // The bus stays the server's; outcomes it still owes this population are lost to it.
-      if (incomplete && this.#probesMeasuring) this.#setup.events.probesIncomplete();
-      this.#setup.server.link.bus.park();
-    }
     this.#released.abort();
+    if (this.#probes) {
+      const { bus } = this.#setup.server.link;
+      // Pending measured replies would reach the next owner.
+      if (this.#measuring) {
+        bus.dispose(this.#probes);
+        if (incomplete) this.#setup.events.probesIncomplete();
+      } else bus.park();
+    }
     this.#throughputEnded = true;
     this.#releaseThroughput();
   }
@@ -236,22 +229,23 @@ class Stage implements StageResources {
         this.#probesReady = true;
         this.#changed?.resolve();
       },
-      outcomes: (outcomes) => events.probes(outcomes),
-      unmeasured: (rtts) => events.warmupReplies(rtts),
-      interrupted: (count, reason) => events.probesInterrupted(count, reason),
+      outcomes: events.probes,
+      unmeasured: events.warmupReplies,
+      interrupted: events.probesInterrupted,
       stalled: (detail, stopped) => {
         this.#probesReady = false;
-        if (this.#yieldable("down")) {
-          void this.#down?.parkLast();
-          this.#changed?.resolve();
-        }
-        if (this.#yieldable("up")) void this.#up?.parkLast();
+        void this.#down?.parkLast();
+        void this.#up?.parkLast();
+        this.#changed?.resolve();
         if (stopped) return this.#fail("server-stopped", `Latency bus failed: ${detail}`);
         events.latencyStalled(detail);
       },
-      resumed: () => events.latencyResumed(),
+      resumed: () => {
+        this.#probesReady = true;
+        events.latencyResumed();
+      },
       signInRequired: () => this.#signIn("latency"),
-      incomplete: () => events.probesIncomplete(),
+      incomplete: events.probesIncomplete,
     };
     const { target } = server.latency;
     const idle = activity.stage === "latency";
@@ -293,108 +287,98 @@ class Stage implements StageResources {
     const carried = throughput.target.transport !== "fetch-stream";
     const route = carried ? "session" : feedSocket(discovery) ? "websocket" : "http";
     // The lease owns the upload, so its control goes to the discovery origin, whichever origin carries its lanes.
-    const receiver = new Receiver(this.#receiverHost, auth, server.url, id, route);
+    const receiver = new Receiver(
+      this.#receiverHost,
+      auth,
+      server.url,
+      id,
+      route,
+      kind === "replacement",
+    );
     this.#receiver = receiver;
     if (this.#measuring) receiver.measure();
-    if (carried) this.#up = this.#carrier("up", receiver);
+    if (carried) this.#up = this.#carrier(receiver);
     await receiver.opened(signal);
-    if (!carried) this.#up = this.#carrier("up", receiver);
+    if (!carried) this.#up = this.#carrier(receiver);
     if (kind === "initial") await receiver.accepted(signal);
     if (receiver === this.#receiver) this.#up?.promote();
   }
 
-  /** Whether `direction` uses all BROWSER_POOL HTTP/1.1 connections on this origin and must yield its 6th lane to control. */
-  #yieldable(direction: Direction): boolean {
-    const { server, streams } = this.#setup;
-    return (
-      server.throughput.target.transport === "fetch-stream" &&
-      !this.#timed &&
-      streams[direction] >= BROWSER_POOL
-    );
-  }
-
-  /** Opens one direction's carrier and its lanes now, or none once throughput ended. */
-  #carrier(direction: Direction, receiver?: Receiver): Carrier | null {
+  #carrier(receiver?: Receiver): Carrier | null {
     if (this.#throughputEnded) return null;
     const { server, streams, uploadLanes } = this.#setup;
-    const { auth } = server;
-    const { target, fetch } = server.throughput;
+    const {
+      auth,
+      throughput: { target },
+    } = server;
+    const direction = receiver ? "up" : "down";
     const count = streams[direction];
-    const upload = receiver ? `id=${encodeURIComponent(receiver.id)}` : "";
-    let plan: CarrierPlan;
-    if (target.transport === "fetch-stream") {
-      plan = {
+    const session = target.transport !== "fetch-stream";
+    const datagrams = target.transport === "webtransport-datagram";
+    const route = receiver
+      ? session
+        ? ROUTES.wtUpload
+        : ROUTES.upload
+      : session
+        ? ROUTES.wtDownload
+        : ROUTES.download;
+    const query = receiver ? `id=${encodeURIComponent(receiver.id)}` : `bytes=${DOWNLOAD_BYTES}`;
+    const mode = datagrams ? "&datagrams=1" : session && !receiver ? `&streams=${count}` : "";
+    const url = `${target.origin}${route}?${query}${mode}`;
+    const yieldable = !session && !this.#timed && count >= BROWSER_POOL;
+    const carrier = new Carrier(
+      {
         pool: server.link.workers,
-        worker: WORKERS.lane,
-        lanes: count,
-        session: false,
-        deferredLast: direction === "up" && this.#yieldable("up"),
-        open: (lane, epoch) =>
-          this.#signedIn((): LaneCommand => {
-            if (direction === "up") {
-              const url = `${fetch.origin}${ROUTES.upload}?${upload}`;
-              const rttMs = server.latency?.rttMs ?? null;
-              const request = auth.request(url, "POST");
+        worker: session ? "session" : "lane",
+        lanes: session ? 1 : count,
+        yieldable,
+        deferredLast: yieldable && !!receiver,
+        open: (lane) => {
+          try {
+            if (session) {
+              if (handshakes.throttled.peek()) throw new Error(THROTTLED);
+              const leased = auth.socket(url);
+              if (!receiver) return { type: "download", url: leased, datagrams };
+              const finalize = {
+                url: receiver.feed,
+                request: auth.request(receiver.feed, "DELETE"),
+              };
+              return { type: "upload", url: leased, datagrams, streams: count, finalize };
+            }
+            const request = auth.request(url, receiver ? "POST" : "GET");
+            if (!receiver)
               return {
-                type: "upload",
+                type: "download",
                 url,
                 request,
                 streams: count,
-                sharing: uploadLanes,
-                rttMs,
-                lane,
+                timed: this.#timed,
+                until: this.#untilMs,
               };
-            }
-            const url = `${fetch.origin}${ROUTES.download}?bytes=${DOWNLOAD_BYTES}`;
             return {
-              type: "download",
+              type: "upload",
               url,
-              request: auth.request(url, "GET"),
-              epoch,
+              request,
               streams: count,
-              timed: this.#timed,
-              until: this.#timed ? this.#bodiesEnd() : null,
+              sharing: uploadLanes,
+              rttMs: server.latency?.rttMs ?? null,
+              lane,
             };
-          }),
-      };
-    } else {
-      const datagrams = target.transport === "webtransport-datagram";
-      const route = direction === "down" ? ROUTES.wtDownload : ROUTES.wtUpload;
-      const query =
-        direction === "down"
-          ? `bytes=${DOWNLOAD_BYTES}&${datagrams ? "datagrams=1" : `streams=${count}`}`
-          : upload;
-      const url = `${target.origin}${route}?${query}${direction === "up" && datagrams ? "&datagrams=1" : ""}`;
-      plan = {
-        pool: server.link.workers,
-        worker: WORKERS.session,
-        lanes: 1,
-        session: true,
-        open: (_, epoch) =>
-          this.#signedIn((): SessionCommand => {
-            if (handshakes.throttled.peek()) throw new Error(THROTTLED);
-            const leased = auth.socket(url);
-            if (direction === "down") return { type: "download", url: leased, datagrams, epoch };
-            const finalize = {
-              url: receiver!.feed,
-              request: auth.request(receiver!.feed, "DELETE"),
-            };
-            return { type: "upload", url: leased, datagrams, streams: count, finalize };
-          }),
-      };
-    }
-    return new Carrier(plan, this.#carrierHost(direction));
+          } catch (error) {
+            this.#openingFailed(error);
+            return null;
+          }
+        },
+      },
+      this.#carrierHost(direction),
+    );
+    if (this.#probesReady === false) void carrier.parkLast();
+    return carrier;
   }
 
-  /** Reads a request's credentials afresh at every opening; an ended grant asks for sign-in, any other refusal fails the stage. */
-  #signedIn<T>(build: () => T): T | null {
-    try {
-      return build();
-    } catch (error) {
-      if (error instanceof SignInRequired) this.#signIn("throughput");
-      else this.#fail("path-failed", error instanceof Error ? error.message : String(error));
-      return null;
-    }
+  #openingFailed(error: unknown): void {
+    if (error instanceof SignInRequired) this.#signIn("throughput");
+    else this.#fail("path-failed", error instanceof Error ? error.message : String(error));
   }
 
   #carrierHost(direction: Direction): CarrierHost {
@@ -417,8 +401,8 @@ class Stage implements StageResources {
         this.#changed?.resolve();
         if (direction === "down") this.#progress("down");
       },
-      ended: (lane, ending, broken, delayMs, signal) =>
-        this.#reopen(direction, `${direction} stream ${lane}`, ending, broken, delayMs, signal),
+      ended: (lane, ending, broken, signal) =>
+        this.#reopen(direction, `${direction} stream ${lane}`, ending, broken, signal),
     };
   }
 
@@ -430,13 +414,13 @@ class Stage implements StageResources {
       else this.#setup.events.warmupReceiver(checkpoint);
       if (grew) this.#progress("up");
     },
-    ended: (ending, broken, delayMs, signal) => {
-      if (this.#yieldable("up")) void this.#up?.parkLast();
-      return this.#reopen("up", "upload progress", ending, broken, delayMs, signal);
+    ended: (ending, broken, signal) => {
+      void this.#up?.parkLast();
+      return this.#reopen("up", "upload progress", ending, broken, signal);
     },
     signIn: () => this.#signIn("throughput"),
     onSlowCheckpoint: () => {
-      if (this.#yieldable("up")) void this.#up?.parkLast();
+      void this.#up?.parkLast();
     },
   };
 
@@ -446,7 +430,6 @@ class Stage implements StageResources {
     label: string,
     ending: Ending,
     broken: boolean,
-    delayMs: number,
     signal: AbortSignal,
   ): Promise<boolean> {
     if (this.#throughputEnded || signal.aborted) return false;
@@ -467,7 +450,7 @@ class Stage implements StageResources {
     if (!ending.bound) this.#reopened.add(label);
     this.#stall(direction, stall);
     if (broken) void this.#signedOut().then((signedOut) => signedOut && this.#signIn("throughput"));
-    await delay(delayMs, signal);
+    await delay(restartMs(ending), signal);
     const { auth, server } = this.#setup.server;
     const answers = await answered(
       server.url,

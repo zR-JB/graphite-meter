@@ -110,8 +110,13 @@ fn departed(b_measured: bool) -> (View, [ServerFailure; 2]) {
 
 #[test]
 fn the_latency_server_moves_to_a_survivor_that_measured_latency_and_stays_otherwise() {
-    let (view, _) = departed(true);
+    let (view, [unprepared, left]) = departed(true);
     let run = view.run.unwrap();
+    assert!(
+        run.issues()
+            .eq([(Stage::Latency, &unprepared), (Stage::Download, &left)]),
+        "finished failures replace their announcements, including the final time"
+    );
     assert_eq!(run.focus, Some(id("b")));
     assert_eq!(run.outcome, Some(Outcome::Partial));
     let (view, _) = departed(false);
