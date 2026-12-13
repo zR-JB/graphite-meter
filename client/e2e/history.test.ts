@@ -178,7 +178,7 @@ test("closing a large scan stops it and reopening sorts bounded chunks and caps 
   await expect(heading).toHaveText("2000");
 });
 
-test("phone sorting restores the days and dismissing Columns frees the next result tap", async (page) => {
+test("phone sorting restores the days and dismissing view options frees the next result tap", async (page) => {
   await fixturePage(page);
   await stored(page, { records: [record(1), record(2, Date.now())] });
   await page.setViewportSize({ width: 375, height: 812 });
@@ -191,11 +191,18 @@ test("phone sorting restores the days and dismissing Columns frees the next resu
   await expect.poll(headings).toEqual(["Idle latency, lowest first"]);
   await page.button("Sort by date").click();
   await expect.poll(headings).toEqual(days);
-  await page.button("Columns").click();
+  await page.button("Sort and columns").click();
   await expect(page.getByRole("dialog", { name: "History view options" })).toBeVisible();
   await page.press("Escape");
   await page.locator(".result-row").nth(0).click();
   await expect(page.locator(".result-detail")).toBeVisible();
+  const jump = page.locator(".result-index");
+  const upload = page.locator('.result-detail .card[data-tone="upload"]');
+  await expect(jump.locator('[data-tone="upload"] .result-value')).toHaveText(
+    `${await upload.locator(".headline .num").textContent()} ${await upload.locator(".headline .unit").textContent()}`,
+  );
+  await jump.locator('button[data-tone="upload"]').click();
+  await expect(upload).toBeFocused();
 });
 
 test("Sort by is one tab stop whose arrows, Home and End choose the order", async (page) => {
@@ -203,7 +210,7 @@ test("Sort by is one tab stop whose arrows, Home and End choose the order", asyn
   await stored(page, { records: [record(1)] });
   await page.setViewportSize({ width: 1280, height: 800 });
   await history(page);
-  await page.button("Columns").click();
+  await page.button("Sort and columns").click();
   await expect(page.getByRole("dialog", { name: "History view options" })).toBeVisible();
   const choices = page.locator('[role="radiogroup"][aria-label="Sort by"] [role="radio"]');
   const selected = () =>
@@ -236,6 +243,22 @@ test("Sort by is one tab stop whose arrows, Home and End choose the order", asyn
   expect(await selected()).toBe(-1);
 });
 
+test.chrome("History distinguishes runs seconds apart on a local 24-hour clock", async (page) => {
+  await page.cdp("Emulation.setLocaleOverride", { locale: "en-US" });
+  await page.cdp("Emulation.setTimezoneOverride", { timezoneId: "America/New_York" });
+  await fixturePage(page);
+  const midnight = Date.UTC(2026, 7, 28, 4, 0, 1);
+  const afternoon = Date.UTC(2026, 7, 28, 17, 10, 1);
+  await stored(page, {
+    records: [record(1, midnight), record(2, afternoon), record(3, afternoon + 30_000)],
+  });
+  await history(page);
+  const times = page.locator(".result-row time");
+  await expect(times).toHaveText([/13:10:31$/, /13:10:01$/, /00:00:01$/]);
+  await times.nth(2).click();
+  await expect(page.locator(".result-detail h2 time")).toContainText("00:00:01");
+});
+
 test("a page shown again after a night away dates its results at once", async (page) => {
   await fixturePage(page);
   const at = await page.evaluate(() => {
@@ -246,7 +269,6 @@ test("a page shown again after a night away dates its results at once", async (p
   await history(page);
   const heading = page.locator(".history-list h3");
   await expect(heading).toHaveText("Today");
-  // The night passes in the background; the minute clock has not ticked since.
   await page.evaluate(() => {
     const real = Date.now;
     Date.now = () => {
@@ -495,9 +517,7 @@ test("a partial three-server result shows every server's stages and causes, the 
   // Its row in the list keeps the partial values, each marked and named so.
   await history(page);
   const row = page.locator(`a.result-row[data-history-id="${partial.id}"]`);
-  const description = await row.getAttribute("aria-describedby");
-  expect(description).toBeTruthy();
-  await expect(page.locator(`#${description}`)).toContainText(/Upload [\d.]+ \S+, partial\./);
+  expect(await row.getAttribute("aria-description")).toMatch(/Upload [\d.]+ \S+, partial\./);
   await expect
     .poll(() => row.locator(".metric .status-dot").all((dots) => dots.length))
     .toBeGreaterThan(0);
@@ -788,7 +808,7 @@ test("Up and Down open the results beside the open one on its history entry, pas
   await expect.poll(open).toBe(id(2));
   for (const [width, close] of [
     [1280, "Close result"],
-    [700, "Results"],
+    [700, "Back to results"],
   ] as const) {
     await page.setViewportSize({ width, height: 800 });
     await history(page, id(60));
@@ -796,6 +816,6 @@ test("Up and Down open the results beside the open one on its history entry, pas
     await page.button(close).click();
     const row = page.locator(`a[data-history-id="${id(60)}"]`);
     await expect(row).toBeFocused();
-    expect(await row.evaluate(insideList)).toBe(true);
+    await expect.poll(() => row.evaluate(insideList)).toBe(true);
   }
 });

@@ -4,7 +4,7 @@ import type { Shell } from "../shell/api";
 import { planned, type Stage } from "../../engine/run/schedule";
 import { For, Show } from "../../lib/dom";
 import { handoff, reducedMotion } from "../../lib/motion";
-import { computed, effect, onCleanup, type Read } from "../../lib/signal";
+import { computed, effect, type Read } from "../../lib/signal";
 import {
   compactTime,
   fmtDuration,
@@ -40,9 +40,10 @@ export function StageTrack(props: {
 }): Node {
   const { app, live } = props;
   const next = computed(() => !app.run.running() && app.run.plan() !== null);
-  const title = computed(() => (next() ? NEXT_RUN.label : CHIPS.legend));
   const folded = computed(() => !props.wide() && next());
-  const stages = computed(() => stageControls(app.run.upcoming().stages.bidirectional));
+  const title = computed(() => (next() && props.wide() ? NEXT_RUN.label : CHIPS.legend));
+  const estimate = computed(() => compactTime(fmtDuration(app.plannedMs(), 0)));
+  const stages = computed(() => stageControls(app.preferences.showBidirectional()));
   announceChanges(app.run.refusal);
   return (
     <>
@@ -60,7 +61,20 @@ export function StageTrack(props: {
         popover={() => (folded() ? "auto" : undefined)}
         aria-label={title}
       >
-        <Show when={() => next() || (props.wide() && !live.ready())}>{() => <h3>{title}</h3>}</Show>
+        <Show when={() => next() || props.wide()}>
+          {() => (
+            <h3>
+              {title}
+              <Show when={next}>
+                {() => (
+                  <span class="plan-time" ref={tip(TIP.warmup)}>
+                    ~{estimate}
+                  </span>
+                )}
+              </Show>
+            </h3>
+          )}
+        </Show>
         <div class="chips">
           <For each={stages} by={(stage) => stage}>
             {(stage) => <Chip app={app} live={live} away={props.away} stage={stage()} />}
@@ -207,10 +221,10 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
     wake();
   });
 
-  const button = (
+  return (
     <button
       type="button"
-      class={() => `btn btn-outline chip chip--${look()}${stopped() ? " stopped" : ""}`}
+      class={() => `btn btn-quiet chip chip--${look()}${stopped() ? " stopped" : ""}`}
       data-tone={stage}
       role="switch"
       aria-checked={() => (selected() ? "true" : "false")}
@@ -224,7 +238,16 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
       onclick={() => locked() || flip(() => run.toggleStage(stage))}
     >
       <span class="chip-row">
-        <Icon tone name={STAGE[stage].icon} />
+        <Show
+          when={() => !run.running() || !locked()}
+          fallback={() => (
+            <span class="switch-slot">
+              {() => <Icon tone name={end.shown() === "check" ? "check" : STAGE[stage].icon} />}
+            </span>
+          )}
+        >
+          {() => <span class="switch-track" aria-hidden="true" />}
+        </Show>
         <span class="chip-label" ref={clip()}>
           {stage === "download" || stage === "upload"
             ? [
@@ -243,21 +266,30 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
           const style = (base: string) => () => `${base} handoff${end.out() ? " handoff-out" : ""}`;
           if (kind === "check")
             return (
-              <span class={style("chip-check")}>
-                <Icon name="check" />
-                <span class="chip-reading">{() => value() || STAGE_STATE.complete.label}</span>
+              <span class={style("chip-tag chip-reading")}>
+                {() => value() || STAGE_STATE.complete.label}
               </span>
             );
-          if (kind === "live" || kind === "length")
+          if (kind === "live")
+            return (
+              <span
+                class={style("chip-tag time clock")}
+                data-long={() => (live.budget() >= 60_000 ? "" : undefined)}
+              >
+                {full.box}
+                {short.box}
+              </span>
+            );
+          if (kind === "length")
             return (
               <span class={style("chip-tag time")}>
-                {kind === "live" ? [full.box, short.box] : <Roll text={length} rank={lengthMs} />}
+                <Roll text={length} rank={lengthMs} />
               </span>
             );
           const word = kind === "off" ? { label: CHIPS.off, tone: null } : STAGE_STATE[kind];
           return (
             <span
-              class={style("chip-tag caps")}
+              class={style("chip-tag")}
               data-tone={word.tone === "neutral" ? undefined : (word.tone ?? undefined)}
             >
               {word.label}
@@ -267,14 +299,7 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
       </span>
       {bar}
     </button>
-  ) as HTMLButtonElement;
-  if (stage === "bidirectional") {
-    onCleanup(() => {
-      if (button === document.activeElement)
-        (button.previousElementSibling as HTMLElement | null)?.focus({ preventScroll: true });
-    });
-  }
-  return button;
+  );
 }
 
 /** Start, Stop or Cancel; a blocked start stays focusable and says why in its description, its tip and the dial's note. */
@@ -291,7 +316,9 @@ export function RunButton(props: { app: App; shell: Shell }): HTMLElement {
     <button
       type="button"
       data-flip="run"
-      class={() => `btn run-button${busy() ? " running" : ""}${run.preparing() ? " pending" : ""}`}
+      class={() =>
+        `btn btn-primary run-button${busy() ? " running stop" : ""}${run.preparing() ? " pending" : ""}`
+      }
       aria-disabled={() => (blocker() ? "true" : "false")}
       aria-describedby={() => (idle() ? "run-duration" : undefined)}
       ref={tip(blocker)}
@@ -312,7 +339,11 @@ export function RunButton(props: { app: App; shell: Shell }): HTMLElement {
       {() =>
         idle() && (
           <span id="run-duration" hidden>
-            {() => (blocker() ? `${PHASE.blocked}: ${blocker()}` : `Estimated duration ${eta()}`)}
+            {() =>
+              blocker()
+                ? `${PHASE.blocked}: ${blocker()}`
+                : `Estimated duration ${eta()}${app.plannedWarmupMs() ? ", including warmup" : ""}`
+            }
           </span>
         )
       }

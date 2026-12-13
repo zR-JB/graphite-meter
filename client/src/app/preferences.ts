@@ -58,6 +58,7 @@ function clampDuration(key: DurationKey, value: unknown): number {
     : DEFAULT_CONFIG.duration[key];
 }
 
+export const DEFAULT_DOCK_WIDTH = 420;
 export const HISTORY_SPLIT = 0.42;
 
 export const HISTORY_COLUMNS = ["download", "upload", "bidirectional", "idle", "loaded"] as const;
@@ -70,6 +71,7 @@ export interface Preferences {
   unitBase: "base10" | "base2";
   unitKind: "bits" | "bytes";
   theme: Theme;
+  showBidirectional: boolean;
   showWireEstimates: boolean;
   keyShortcuts: boolean;
   explanations: "hover" | "click";
@@ -110,13 +112,14 @@ export function readPreferences(stored: unknown): Preferences {
   const stage = (name: keyof TestConfig["stages"]) =>
     flag(stages[name], base.stages[name]) && !skipped(`${name}Ms`);
   const latency = stage("latency");
+  const bidirectional = stage("bidirectional");
   return {
     config: {
       stages: {
         latency,
         download: stage("download"),
         upload: stage("upload"),
-        bidirectional: stage("bidirectional"),
+        bidirectional,
       },
       loadedLatency: flag(
         config.loadedLatency,
@@ -157,6 +160,7 @@ export function readPreferences(stored: unknown): Preferences {
     unitBase: choice(saved.unitBase, ["base10", "base2"], "base10"),
     unitKind: choice(saved.unitKind, ["bits", "bytes"], "bits"),
     theme: choice(saved.theme, ["dark", "light", "auto"], "auto"),
+    showBidirectional: bidirectional || flag(saved.showBidirectional, false),
     showWireEstimates: flag(saved.showWireEstimates, true),
     keyShortcuts: flag(saved.keyShortcuts, true),
     explanations: choice(saved.explanations, ["hover", "click"], "hover"),
@@ -166,7 +170,10 @@ export function readPreferences(stored: unknown): Preferences {
       "default",
     ),
     historyColumns: columns.length ? columns : ["download", "upload", "idle", "loaded"],
-    dockWidth: { left: positive(dock.left, 420), right: positive(dock.right, 420) },
+    dockWidth: {
+      left: positive(dock.left, DEFAULT_DOCK_WIDTH),
+      right: positive(dock.right, DEFAULT_DOCK_WIDTH),
+    },
     historySplit:
       typeof saved.historySplit === "number" && saved.historySplit >= 0 && saved.historySplit <= 1
         ? saved.historySplit

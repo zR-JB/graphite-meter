@@ -11,7 +11,7 @@ export const PHASE_HINT: Partial<
 };
 
 export const DIAL = {
-  otherTab: "A test is running in another tab. This one starts when it ends.",
+  otherTab: "A test is running in another tab.",
   /** A stop is never saved. */
   unsaved: "Nothing was saved",
   noData: (time: string) => `No data for ${time}`,
@@ -44,14 +44,14 @@ export const CHIPS = {
 
 export const LANES = {
   label: "Latency, jitter and probe timeouts by stage",
-  group: "Median, jitter, timeouts and spread by stage",
+  group: "Median, added latency, jitter, timeouts and spread by stage",
   heads: ["Stage", "Median", "Added", "Jitter", "Timeouts", ""],
   picker: "Show latency to",
 } as const;
 
 export const FACT = {
   peak: { label: "Peak", tip: TIP.peak },
-  stability: { label: "Stability", tip: TIP.rateStability },
+  stability: { label: "Rate stability", tip: TIP.rateStability },
   transferred: { label: "Transferred", tip: TIP.transferred },
   range: { label: "Range", tip: TIP.latencyRange },
   replies: { label: "Replies", tip: TIP.replies },
@@ -61,14 +61,14 @@ export const FACT = {
 export type FactKey = keyof typeof FACT;
 
 export const CARDS = {
-  wire: "Wire rate",
+  wire: "Est. wire rate",
   jitter: "Jitter",
   noData: "Total quiet time",
   timeout: "timeout",
   probeTimeout: "Probe timeout",
   rate: "Rate",
   sampling: "Collecting samples…",
-  graphScope: "Transfer graphs combine all servers.",
+  graphScope: "Combined transfer charts",
   showAll: "Show all servers",
   idleOverTime: "Idle latency over time",
   overTime: (stage: string) => `${stage} over time`,

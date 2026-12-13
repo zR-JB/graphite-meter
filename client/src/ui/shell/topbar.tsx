@@ -58,7 +58,7 @@ export function TopBar(props: {
   return (
     <header class={() => (app.saving() ? "topbar saving" : "topbar")}>
       <button
-        class="btn btn-quiet brand-btn"
+        class="btn btn-quiet brand"
         type="button"
         aria-label={() => `Graphite Meter, ${measuring() ? "start over" : "return to measurement"}`}
         ref={tip(() => (measuring() ? "Start over" : "Return to measurement"))}

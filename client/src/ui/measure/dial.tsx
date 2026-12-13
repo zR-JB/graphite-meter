@@ -18,12 +18,13 @@ import {
   withUnit,
 } from "../../view/format";
 import { latencyCeilingMs } from "../../view/scales";
-import { compactStage, PHASE, runWord, STAGE, statusLabel, TIP } from "../../view/words";
+import { PHASE, runWord, STAGE, statusLabel, TIP } from "../../view/words";
 import { flipSize } from "../flip";
 import { announceChanges } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { roveTo } from "../kit/rove";
 import { tip } from "../kit/tip";
+import { ResultReading } from "./cards";
 import { DIAL, PHASE_HINT } from "./copy";
 import {
   ARC_START,
@@ -462,7 +463,7 @@ export function Dial(props: {
   });
   const terminal = computed(() => hero.shown().terminal);
   const resultLabel = (arc: ResultArc) =>
-    `${arcLabel(arc)}, ${withUnit(rate(arc.bytesPerSec), unit())}`;
+    `${arcLabel(arc)} ${withUnit(rate(arc.bytesPerSec), unit())}`;
   const plotted = computed(() => {
     const result = terminal();
     if (!result) return [];
@@ -478,11 +479,13 @@ export function Dial(props: {
   effect(() => {
     const lamps: string[] = [];
     const center = { x: 50, y: 50 };
-    const illuminate = (stage: Stage, angle: number, strength: "glint" | "wash") => {
-      const spot = pointAt(center, strength === "glint" ? 25 : 21, angle);
-      const size = strength === "glint" ? "14% 12%" : "30% 26%";
+    const illuminate = (stage: Stage, angle: number, layer: "glint" | "wash", strength = 1) => {
+      const spot = pointAt(center, layer === "glint" ? 25 : 21, angle);
+      const size = layer === "glint" ? "18% 16%" : "30% 26%";
+      const tint = (weight: number) =>
+        `color-mix(in srgb, var(--phase-${stage}) calc(var(--${layer}) * ${strength * weight}), transparent)`;
       lamps.push(
-        `radial-gradient(ellipse ${size} at ${spot.x}% ${spot.y}%, color-mix(in srgb, var(--phase-${stage}) var(--${strength}), transparent), transparent)`,
+        `radial-gradient(ellipse ${size} at ${spot.x}% ${spot.y}%, ${tint(1)}, ${tint(0.55)} 35%, ${tint(0.12)} 65%, ${tint(0.02)} 85%, transparent)`,
       );
     };
     if (live.ready()) {
@@ -493,7 +496,7 @@ export function Dial(props: {
       });
     } else {
       for (const { stage, fraction, selected } of plotted()) {
-        illuminate(stage, SWEEP_DEG * fraction, "glint");
+        illuminate(stage, SWEEP_DEG * fraction, "glint", selected ? 1 : 0.45);
         if (selected) illuminate(stage, SWEEP_DEG * fraction, "wash");
       }
     }
@@ -680,31 +683,43 @@ export function Dial(props: {
   footer.append(
     <Show when={() => phase() === "complete" && choices().length > 1}>
       {() => (
-        <div class="dial-choices" data-flip="choices" role="group" aria-label="Gauge result">
+        <div
+          class="result-choices dial-choices"
+          data-flip="choices"
+          data-tone={plotStage}
+          style={() => `--n: ${choices().length}; --i: ${choices().indexOf(plotStage()!)}`}
+          role="radiogroup"
+          aria-label="Gauge result"
+        >
           <For each={choices} by={(stage) => stage}>
             {(item) => {
               const stage = item();
+              const chosen = () => plotStage() === stage;
               const arc = computed(() => arcs().find((a) => a.stage === stage));
               const value = computed(() => {
                 if (stage === "latency") return fmtMs(live.evidence().latency?.reportedMs);
                 const result = arc();
                 return result ? rate(result.bytesPerSec) : MISSING;
               });
-              const suffix = () => (value() === MISSING ? "" : stage === "latency" ? "ms" : unit());
+              const suffix = () => (stage === "latency" ? "ms" : unit());
               const label = () => {
                 const shown = arc();
                 return shown
                   ? resultLabel(shown)
-                  : `${STAGE[stage].label}, ${withUnit(value(), suffix())}`;
+                  : `${STAGE[stage].label} ${withUnit(value(), suffix())}`;
               };
               return (
                 <button
                   type="button"
-                  aria-pressed={() => String(plotStage() === stage)}
-                  aria-label={() => (props.wide() ? label() : undefined)}
+                  role="radio"
+                  aria-checked={() => String(chosen())}
+                  tabindex={() => (chosen() ? 0 : -1)}
+                  aria-label={() =>
+                    props.wide() && stage !== "bidirectional" ? label() : undefined
+                  }
                   aria-description={() => {
                     const shown = arc();
-                    return !props.wide() && shown ? arcLabel(shown) : undefined;
+                    return shown && (!props.wide() || shown.dashed) ? arcLabel(shown) : undefined;
                   }}
                   data-tone={stage}
                   ref={tip(label)}
@@ -719,16 +734,7 @@ export function Dial(props: {
                     (buttons[next] as HTMLElement).focus();
                   }}
                 >
-                  <Icon tone name={STAGE[stage].icon} />
-                  <span>{() => (props.wide() ? STAGE[stage].short : compactStage(stage))}</span>
-                  <Show when={() => !props.wide()}>
-                    {() => (
-                      <span class="result-value">
-                        {value}
-                        <span>{suffix}</span>
-                      </span>
-                    )}
-                  </Show>
+                  <ResultReading stage={stage} wide={props.wide} value={value} unit={suffix} />
                 </button>
               );
             }}

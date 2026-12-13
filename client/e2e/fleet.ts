@@ -149,7 +149,7 @@ export async function choosePath(
   name: RegExp,
 ) {
   const group = settings.getByRole("group", { name: picker });
-  const others = group.button("Other paths");
+  const others = group.button(new RegExp(`^${picker}`));
   if ((await others.getAttribute("aria-expanded")) === "false") {
     await others.click();
     await group.evaluate(settled);

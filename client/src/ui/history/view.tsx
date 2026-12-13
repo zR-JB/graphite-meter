@@ -1,4 +1,4 @@
-// The list's view options, columns and sort order, in a popover under the "Columns" key.
+// The list's view options, columns and sort order, in a popover under the view key.
 import { naturalDescending, type HistorySort } from "../../app/history/records";
 import { HISTORY_COLUMNS, type HistoryColumn } from "../../app/preferences";
 import { For } from "../../lib/dom";
@@ -15,6 +15,7 @@ const ID = "history-view";
 
 export function ViewControl(props: {
   columns: Read<readonly HistoryColumn[]>;
+  bidirectional: () => boolean;
   onColumns(columns: HistoryColumn[]): void;
   sort: Read<Sort>;
   onSort(by: HistorySort, descending: boolean): void;
@@ -22,6 +23,11 @@ export function ViewControl(props: {
   const open = signal(false);
   const by = computed(() => props.sort().by);
   const options = computed(() => ["date" as const, ...props.columns()]);
+  const available = computed(() =>
+    props.bidirectional() || props.columns().includes("bidirectional")
+      ? HISTORY_COLUMNS
+      : HISTORY_COLUMNS.filter((column) => column !== "bidirectional"),
+  );
   const toggle = (column: HistoryColumn) => {
     const shown = props.columns.peek();
     if (!shown.includes(column))
@@ -37,10 +43,12 @@ export function ViewControl(props: {
         aria-expanded={() => String(open())}
         popovertarget={ID}
         style={`anchor-name: --${ID}`}
-        ref={tip("Columns and sort order")}
+        aria-label="Sort and columns"
       >
         <Icon name="columns" />
-        Columns
+        <span>
+          Sort<span> and columns</span>
+        </span>
       </button>
       <div
         id={ID}
@@ -60,21 +68,24 @@ export function ViewControl(props: {
           <span ref={tip("Columns\nDate is always shown")}>Columns</span>
         </h3>
         <div class="menu">
-          {HISTORY_COLUMNS.map((column) => {
-            const on = () => props.columns().includes(column);
-            return (
-              <button
-                type="button"
-                role="checkbox"
-                aria-checked={() => String(on())}
-                disabled={() => on() && props.columns().length === 1}
-                onclick={() => toggle(column)}
-              >
-                <span class="check" aria-hidden="true" />
-                <span>{sortLabel(column)}</span>
-              </button>
-            );
-          })}
+          <For each={available} by={(column) => column}>
+            {(item) => {
+              const column = item.peek();
+              const on = () => props.columns().includes(column);
+              return (
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={() => String(on())}
+                  disabled={() => on() && props.columns().length === 1}
+                  onclick={() => toggle(column)}
+                >
+                  <span class="check" aria-hidden="true" />
+                  <span>{sortLabel(column)}</span>
+                </button>
+              );
+            }}
+          </For>
         </div>
         <h3>
           <span ref={tip("Sort by\nResults missing the value stay last")}>Sort by</span>

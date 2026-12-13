@@ -16,11 +16,9 @@ import {
   type Stage,
 } from "../engine/run/schedule";
 import {
-  CADENCE_MS,
   MAX_SELECTED,
   type HttpProtocol,
   type LatencyTarget,
-  type PingCadence,
   type Role,
   type TestConfig,
   type ThroughputTarget,
@@ -58,7 +56,7 @@ export const STAGE = {
 /** What the run is doing, as the status bar and the dial say it; a finished run reads its outcome. */
 export const PHASE = {
   idle: "Not started",
-  waiting: "Waiting for another tab",
+  waiting: "Queued",
   authenticating: "Checking sign-in",
   connecting: "Preparing test",
   blocked: "Test cannot start",
@@ -173,7 +171,7 @@ export const POPULATION = {
   bidirectional: "Loaded bidirectional",
 } as const satisfies Record<Stage, string>;
 
-export const CHECK_ROUND_TRIP = "Round trip when checked";
+export const CHECK_ROUND_TRIP = "Initial round trip";
 
 /** Each role's connection to a server, as Settings, Details and History name it. */
 export const PATH = {
@@ -324,23 +322,14 @@ export const START_OVER = {
   },
 } as const;
 
-/** A cadence's name, and its word on a segment. */
-export const CADENCE: Record<PingCadence, { label: string; short: string }> = {
-  "reply-driven": { label: "Reply-driven", short: "Reply" },
-  fast: { label: `Fast (${CADENCE_MS.fast} ms)`, short: "Fast" },
-  medium: { label: `Medium (${CADENCE_MS.medium} ms)`, short: "Medium" },
-  slow: { label: `Slow (${CADENCE_MS.slow} ms)`, short: "Slow" },
-};
-const SPACINGS = `Fast ${CADENCE_MS.fast} ms · Medium ${CADENCE_MS.medium} ms · Slow ${CADENCE_MS.slow} ms`;
-
 /** The explanations beside words and figures: a title line, then a few short lines. */
 export const TIP = {
   latency: "Idle latency\nMedian round trip on an idle connection\nThe base for added latency",
   transferred: "Transferred\nPayload bytes measured in this stage",
   peak: `Peak\nHighest mean over windows of ${PEAK_WINDOW_MS / 1000} s or more\nNever below the headline`,
   rateStability:
-    "Stability\n100% minus the spread of the 250 ms rates\nSpread: standard deviation over the mean",
-  latencyStability: "Stability\n100% minus jitter as a share of the median",
+    "Rate stability\n100% minus the standard deviation of 250 ms rates as a share of their mean",
+  latencyStability: "Latency stability\n100% minus jitter as a share of the median",
   latencyRange: "Range\nFastest to slowest reply",
   replies: "Replies\nIdle probes answered in this stage",
   timeouts:
@@ -356,23 +345,27 @@ export const TIP = {
   testServers: `Test servers\nUp to ${MAX_SELECTED}; their speeds add up\nLatency probes cover all servers when enabled`,
   stageTime: "Duration\nEach stage's planned length\nUp to the servers' limit, 5 min by default",
   lastStage: "Keep at least one stage enabled",
-  bidirectionalStage: "Bidirectional stage\nDownload and upload at once, after the others",
+  bidirectionalStage:
+    "Show bidirectional stage\nAdds a simultaneous download and upload stage. Switch it off on the meter to skip it, or here to remove it.",
   earlyFinish:
     "Early finish\nWaits for at least 52% of each stage. A steady transfer can then finish when the mean’s standard error falls below 0.25%.\nNever after a stall, gap or lost server",
-  units:
-    "Units\nBits: Mbit/s, as internet plans\nBytes: MB/s, 8× lower, as downloads\n" +
-    "Decimal: steps of 1,000 (k, M, G)\nBinary: steps of 1,024 (Ki, Mi, Gi)",
+  rateUnits:
+    "Rate units\nInternet plans usually use bits per second. File transfers often use bytes per second. One byte is eight bits.",
+  prefixScale:
+    "Prefix scale\nDecimal steps by 1,000 (k, M, G). Binary steps by 1,024 (Ki, Mi, Gi).",
   explanations:
     "Explanations\nOn hover: as the pointer rests on a word or figure\nOn click: only when it is clicked or tapped",
   wireRate:
-    "Wire rate\nPayload plus the protocol headers carried with it\nAn estimate; hover a result for its parts",
+    "Estimated wire rate\nPayload plus the estimated protocol overhead. Inspect a result for the breakdown.",
   keyShortcuts:
     "Keyboard shortcuts\nS, D, H, R and T act when no field has focus, and Esc stops a test\nTurn off if speech input triggers them",
-  gaugeAuto: "Automatic scale\nThe chart follows the peak\nThe gauge steps 1, 2, 5, 10 of its unit",
-  gaugeMax: "Maximum\nFixes the chart ceiling\nThe gauge rounds up to a 1, 2, 5 step",
+  gaugeAuto:
+    "Automatic scale\nThe chart follows the peak. The dial expands low rates, so angles are not percentages of the maximum.",
+  gaugeMax:
+    "Maximum\nSets the upper limit on the chart and dial. Higher rates still count in the result.",
   saveResults: `Save results\nKeeps the newest ${HISTORY_LIMIT.toLocaleString("en-US")} results in this browser\nNothing is uploaded`,
-  idleCadence: `Idle probe interval\nReply: the next probe leaves on each reply, 1 ms apart at least\n${SPACINGS}`,
-  loadedCadence: `Loaded probe interval\nProbes during transfers, start to start\n${SPACINGS}`,
+  idleCadence: "Idle interval\nTime between probes before transfers",
+  loadedCadence: "Loaded interval\nTime between probes during transfers",
   idleLatencyStage: "Latency stage\nMeasure round trips before transfers",
   loadedLatency:
     "Latency during transfers\nMeasure round trips during each transfer without adding a stage",
@@ -392,8 +385,8 @@ export const TIP = {
     "Server load\nTests on the server, of the most it admits, when its paths were checked\nPast half of them, they share the bandwidth",
   client: "Client\nThis page's build of the browser client",
   serverInstance: "Server\nEngine version; the instance changes on restart",
+  preflight: "Preflight time includes connection setup and the server response.",
   pathCheckRoundTrip: `${CHECK_ROUND_TRIP}\nMedian round trip while its paths were checked\nThe latency server's stretches each warmup to ten round trips, up to 4 s`,
 } as const;
 
-export const preflightNote = (ms: string) =>
-  `Preflight request ${ms} ms: connection setup plus the response\nNot a latency measurement`;
+export const preflightNote = (ms: string) => `Check time ${ms} ms\n${TIP.preflight}`;

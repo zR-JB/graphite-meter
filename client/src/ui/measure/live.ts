@@ -1,5 +1,6 @@
 // Holds the instrument's live values, one set per app, which say how the run model's facts move on screen.
 import type { App } from "../../app/app";
+import { plotPeak } from "../../app/series";
 import type { Preparation, ShownPhase } from "../../app/run";
 import type { LatencyBucket } from "../../engine/measure/buckets";
 import type { LatencySummary } from "../../engine/measure/latency";
@@ -60,10 +61,17 @@ export function createLive(app: App) {
         });
     });
   });
+  const finishedPeak = computed(() =>
+    run.phase() === "complete" ? plotPeak(run.throughput) : null,
+  );
   const scales = computed(() =>
     throughputScales(
       run.results(),
-      { ...peaks(), running: run.running() },
+      {
+        lane: finishedPeak() ?? peaks().lane,
+        combined: finishedPeak() ?? peaks().combined,
+        running: run.running(),
+      },
       preferences.config().visualization.throughputMaxBytesPerSec,
       units(),
     ),

@@ -1,15 +1,20 @@
 import type { LatencyBucket } from "../../engine/measure/buckets";
 import { directions, STAGES, type Stage } from "../../engine/run/schedule";
 import type { Direction } from "../../engine/types";
-import { compactRates, compactReplies, type PlotBucket, type PlotRate } from "../series";
+import { compactRates, compactReplies, plotPeak, type PlotBucket, type PlotRate } from "../series";
 
 const POINTS = 64;
 const WIDTH = 6;
 
-type SavedPlot = { span: number } & Partial<Record<Direction | "replies", ArrayBuffer>>;
+type SavedPlot = { span: number; peakBytesPerSec?: number } & Partial<
+  Record<Direction | "replies", ArrayBuffer>
+>;
 export type SavedPlots = Partial<Record<Stage, SavedPlot>>;
 export type Plots = Partial<
-  Record<Stage, { span: number; samples: PlotRate[]; buckets: PlotBucket[] }>
+  Record<
+    Stage,
+    { span: number; peakBytesPerSec: number; samples: PlotRate[]; buckets: PlotBucket[] }
+  >
 >;
 
 export function savePlots(
@@ -28,10 +33,9 @@ export function savePlots(
     const plot: SavedPlot = { span: end - start };
     if (stage !== "latency") {
       for (const dir of directions(stage)) {
-        const rates = compactRates(
-          samples.filter((s) => s.stage === stage && s.dir === dir && s.t >= start),
-          POINTS,
-        );
+        const lane = samples.filter((s) => s.stage === stage && s.dir === dir && s.t >= start);
+        plot.peakBytesPerSec = Math.max(plot.peakBytesPerSec ?? 0, plotPeak(lane));
+        const rates = compactRates(lane, POINTS);
         if (rates.length)
           plot[dir] = new Float32Array(
             rates.flatMap((s) => [
@@ -120,7 +124,17 @@ export function readPlots(saved?: SavedPlots): Plots {
       )
         buckets.push({ phase: stage, startT, endT, minRttMs, medianRttMs, maxRttMs, continuityId });
     });
-    if (stage !== "latency" || buckets.length) plots[stage] = { span: plot.span, samples, buckets };
+    if (stage !== "latency" || buckets.length) {
+      const peak = plot.peakBytesPerSec;
+      const peakBytesPerSec =
+        stage !== "latency" &&
+        typeof peak === "number" &&
+        peak >= 0 &&
+        peak <= Number.MAX_SAFE_INTEGER
+          ? peak
+          : plotPeak(samples);
+      plots[stage] = { span: plot.span, samples, buckets, peakBytesPerSec };
+    }
   }
   return plots;
 }

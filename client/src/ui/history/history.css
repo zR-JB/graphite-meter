@@ -28,6 +28,16 @@
   .history-head {
     border-bottom-color: var(--border);
     animation: none;
+    & .back {
+      display: none;
+      margin-inline: calc((var(--icon) - var(--target-h)) / 2) calc(-1 * var(--space-3));
+      & svg {
+        rotate: 180deg;
+      }
+    }
+  }
+  .history-workspace:has(.has-detail:not([data-beside]) .result-detail) .history-head .back {
+    display: inline-flex;
   }
   .history-workspace .empty-state {
     align-content: safe center;
@@ -126,6 +136,9 @@
     }
   }
 
+  .history-list {
+    container: list / inline-size;
+  }
   .history-table {
     display: grid;
     grid-template-columns: minmax(max-content, 1fr) auto repeat(
@@ -159,6 +172,7 @@
 
   /* Its rule comes in as rows pass beneath it, as a sheet head's does. */
   .column-head {
+    --sort-icon: var(--icon-sm);
     position: sticky;
     top: 0;
     z-index: 1;
@@ -171,10 +185,10 @@
       display: flex;
       align-items: flex-start;
       justify-content: flex-end;
-      gap: 5px;
+      gap: var(--space-1);
       min-height: var(--control-h);
       padding: 6px var(--space-3);
-      border-radius: var(--r-well);
+      border-radius: var(--r-chrome);
       color: var(--text-muted);
       font: var(--role-label);
       font-weight: var(--w-strong);
@@ -200,30 +214,29 @@
       color: var(--text);
     }
     /* The sort mark sits in the padding, so labels share their values' edge. */
-    & i {
+    & button > svg {
       position: absolute;
-      top: var(--space-3);
-      right: 3px;
-      width: 5px;
-      height: 5px;
-      border: solid var(--brand-strong);
-      border-width: 0 1.5px 1.5px 0;
+      top: calc(6px + (1.3em - var(--sort-icon)) / 2);
+      right: 0;
+      width: var(--sort-icon);
+      height: var(--sort-icon);
+      color: var(--brand-strong);
       opacity: 0;
-      rotate: 45deg;
+      rotate: 90deg;
       transition:
         opacity var(--dur-hover) var(--ease-out),
         rotate var(--dur-hover) var(--ease-out);
     }
     /* Date's mark follows its word, centered on its line. */
-    & > button:first-child i {
+    & > button:first-child > svg {
       position: static;
-      margin: calc((1.3em - 5px) / 2) 0 0 2px;
+      margin-block-start: calc((1.3em - var(--sort-icon)) / 2);
     }
-    & [data-order] i {
+    & [data-order] > svg {
       opacity: 1;
     }
-    & [data-order="ascending"] i {
-      rotate: 225deg;
+    & [data-order="ascending"] > svg {
+      rotate: -90deg;
     }
   }
   @supports (animation-timeline: scroll()) {
@@ -241,10 +254,13 @@
     align-content: center;
     height: 1.3em;
   }
+  .column-head .short {
+    display: none;
+  }
   .column-head .unit {
     display: block;
     color: var(--text-soft);
-    font: 500 var(--type-2xs) / 1.4 var(--font-mono);
+    font: var(--role-axis);
   }
 
   /* Its wash and focus ring sit 2 px inside the row, which has no plate inset. */
@@ -252,34 +268,53 @@
     --row-inset: 0px;
     align-items: first baseline;
     min-height: var(--row-h);
+    scroll-margin-top: calc(var(--hit) + var(--space-4));
 
     & > * {
       padding: var(--space-2) var(--space-3);
     }
-    & > time {
-      position: relative;
+    & .result-when {
       display: grid;
-      padding-inline-start: calc(var(--space-3) + var(--icon) + var(--space-2));
+      grid-column: span 2;
+      grid-template-columns: subgrid;
+    }
+    & time {
       font-weight: var(--w-strong);
-      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      text-underline-offset: 3px;
     }
-    & > time svg {
-      position: absolute;
-      inset-inline-start: var(--space-3);
-      align-self: center;
-    }
-    & > time small {
+    & .result-when small {
+      grid-column: 1;
       contain: inline-size;
       overflow: hidden;
       color: var(--text-soft);
       font: var(--role-label);
       text-overflow: ellipsis;
+      white-space: nowrap;
     }
-    & > .outcome:empty {
-      padding: 0;
+    & .outcome {
+      grid-area: 1 / 2 / span 2;
+      align-self: center;
+      padding-inline-start: var(--space-3);
+    }
+    @media (hover: hover) {
+      &:hover time {
+        text-decoration: underline;
+      }
+    }
+    &:focus-visible time {
+      text-decoration: underline;
+    }
+    &[aria-current]::after {
+      content: "";
+      position: absolute;
+      inset-block: var(--space-2);
+      inset-inline-start: var(--space-1);
+      border-inline-start: 3px solid var(--brand);
+      border-radius: var(--r-mark);
     }
     /* The selected wash dims soft text below 4.5:1; muted keeps it. */
-    &[aria-current] :is(time small, .missing .value, .metric[data-tone="idle"] .note) {
+    &[aria-current] :is(.result-when small, .missing .value, .metric[data-tone="idle"] .note) {
       color: var(--text-muted);
     }
   }
@@ -301,6 +336,17 @@
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
+    & .note > [data-tone] {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-1);
+      color: var(--text-muted);
+      & svg {
+        width: var(--icon-sm);
+        height: var(--icon-sm);
+        color: var(--tone-ink);
+      }
+    }
     &[data-tone="idle"] .note {
       color: var(--text-soft);
     }
@@ -309,8 +355,14 @@
       display: none;
       grid-area: bar;
       align-self: center;
-      width: 100%;
+      width: clamp(0px, 100% - var(--space-2), 4.5rem);
       height: var(--space-1);
+      container: bar / inline-size;
+    }
+    & .bar::before {
+      display: block;
+      height: 100%;
+      border-radius: var(--r-well);
       background: linear-gradient(
           270deg,
           var(--tone) 0,
@@ -321,13 +373,18 @@
     }
     & .value {
       grid-area: value;
-      font: 500 var(--type-md) / 1.35 var(--font-mono);
+      font: var(--role-figure);
       white-space: nowrap;
     }
     /* A status word in a value's place is prose, not a figure. */
     &.missing .value {
       color: var(--text-soft);
       font: var(--role-row);
+    }
+  }
+  @container bar (width >= 2rem) {
+    .bar::before {
+      content: "";
     }
   }
   :is(
@@ -353,11 +410,8 @@
     color: var(--text-soft);
     font-size: var(--type-sm);
   }
-  /* Where bars have the room (list.tsx), every row's value is as wide, so a column's bars share their zero end. */
-  .history-list[data-bars] .metric {
-    grid-template: "bar value" auto ". note" auto / minmax(0, 4.5rem) minmax(4.5rem, auto);
-    justify-content: end;
-    column-gap: var(--space-2);
+  .history-list:not(.compact) .metric {
+    grid-template: "bar value" auto ". note" auto / minmax(0, 1fr) minmax(4.5rem, max-content);
     & .bar {
       display: block;
     }
@@ -368,12 +422,26 @@
     & .history-table {
       grid-template-columns: repeat(var(--metric-columns), minmax(0, 1fr));
     }
+    & .group-head:has(.by-date) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      row-gap: var(--space-1);
+      & .hint {
+        grid-column: 1;
+      }
+      & .by-date {
+        grid-area: 1 / 2 / span 2;
+      }
+    }
     & :is(.column-head > button:first-child, .outcome-head, .head-icon) {
       display: none;
     }
     & .column-head button {
       padding-inline-start: 0;
       font-size: var(--type-xs);
+    }
+    & :is(.column-head button, .result-row > .metric) {
+      container: column / inline-size;
     }
     & .result-row {
       padding-block: var(--space-1);
@@ -384,28 +452,96 @@
         padding-inline-start: 0;
       }
       /* The server beside its time, clear of an outcome at the row's end. */
-      & > time {
+      & .result-when {
         display: flex;
         grid-column: 1 / -1;
+        flex-wrap: wrap;
         align-items: baseline;
-        gap: var(--space-2);
+        gap: var(--space-1) var(--space-2);
         & small {
-          flex: 1;
+          flex: 1 1 4rem;
         }
       }
-      &:has(> .outcome:not(:empty)) > time {
-        padding-inline-end: 7rem;
-      }
-      & > .outcome {
-        position: absolute;
-        top: var(--space-1);
-        right: 0;
+      & .outcome {
+        align-self: baseline;
+        padding: 0;
+        margin-inline-start: auto;
       }
     }
-    /* Five columns at the list's minimum leave a status like "Down only" two lines, not the neighbor's room. */
-    & :is(.missing .value, .note) {
+    & .missing .value {
       text-align: end;
       white-space: normal;
+      font: var(--role-label);
+    }
+  }
+
+  @container column (width < 88px) {
+    .metric .note {
+      font: var(--role-caption);
+    }
+    .metric .note > [data-tone] {
+      gap: 2px;
+    }
+    .metric .value {
+      font-size: var(--type-body);
+    }
+  }
+  @container column (width < 68px) {
+    .column-head .full,
+    .metric[data-tone="idle"] .note-unit,
+    .metric .note > [data-tone] > span {
+      display: none;
+    }
+    .column-head .short {
+      display: inline;
+    }
+  }
+  @container column (width < 52px) {
+    .column-head .unit {
+      font-size: var(--type-2xs);
+      letter-spacing: var(--track-tight);
+    }
+    .column-head .short {
+      letter-spacing: var(--track-tight);
+    }
+    .metric .note-unit {
+      display: none;
+    }
+    .metric[data-tone="idle"] .note {
+      text-align: end;
+      text-wrap: balance;
+    }
+    .metric .value {
+      font-size: var(--type-sm);
+    }
+    .metric .value:has(.status-dot) {
+      font-size: var(--type-xs);
+    }
+    .metric .status-dot {
+      margin-inline-end: 2px;
+    }
+    .metric.missing .value,
+    .metric .note {
+      font: var(--role-caption);
+      letter-spacing: var(--track-tight);
+    }
+  }
+  @container list (width < 356px) {
+    .history-list.compact :is(.column-head button, .result-row > .metric) {
+      padding-inline-end: var(--space-2);
+    }
+    .column-head {
+      --sort-icon: var(--space-2);
+    }
+  }
+  @container history (width < 416px) {
+    .view-trigger span span {
+      display: none;
+    }
+  }
+  @container history (width < 320px) {
+    .view-trigger svg {
+      display: none;
     }
   }
 
@@ -456,14 +592,6 @@
     & .lens {
       min-width: 0;
     }
-    /* Pulled out by its padding, so the arrow starts on the title's edge. */
-    & .back {
-      display: none;
-      margin-left: calc(-1 * (var(--space-3) + var(--hit-pad)));
-      & svg {
-        rotate: 180deg;
-      }
-    }
     /* In the head's margin on the pane's edge, a step from the title. */
     & .fold {
       margin-inline: calc(-1 * (var(--space-3) + var(--hit-pad))) calc(-1 * var(--space-3));
@@ -485,13 +613,8 @@
       }
     }
   }
-  .workspace-body:not([data-beside]) .result-detail {
-    & .back {
-      display: inline-flex;
-    }
-    & .fold {
-      display: none;
-    }
+  .workspace-body:not([data-beside]) .result-detail .fold {
+    display: none;
   }
   /* A phone keeps the result's reading height: the head scrolls away under History's own. */
   @container detail (max-width: 560px) {
@@ -499,12 +622,21 @@
       position: static;
       animation: none;
     }
-    .result-detail .head-actions {
-      max-width: calc(100% - 5rem);
+    .result-detail .detail-head:has(.lens) {
+      & .head-actions {
+        max-width: 100%;
+        flex: 1 1 100%;
+      }
+      & .lens {
+        margin-inline-end: auto;
+      }
+      & .title {
+        order: 3;
+        flex-basis: 100%;
+      }
     }
-    .result-detail .title {
-      order: 3;
-      flex-basis: 100%;
+    .workspace-body[data-beside] .result-detail .detail-head:has(.lens) .head-actions {
+      flex-basis: 0;
     }
   }
   @media (max-height: 520px) {
@@ -529,6 +661,7 @@
       }
       & .wire {
         display: flex;
+        justify-content: flex-end;
         flex-wrap: wrap;
         align-items: baseline;
         gap: var(--space-1) var(--space-2);

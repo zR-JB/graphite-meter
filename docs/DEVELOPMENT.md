@@ -42,7 +42,8 @@ Install the pinned Chrome for Testing (`BUN_CHROME_PATH`), or Firefox (`GM_E2E_B
 - `network` shapes loopback serially in a private namespace. It repeats Automatic across four RTTs,
   checks forced HTTP/1.1, HTTP/2, HTTP/3 and WebTransport, and tests signed-in runs after idle gaps.
   Install `unshare`, `ip`, `ethtool` and `tc`.
-- Inspect failures under `client/test-results/webview` and `client/test-results/servers`.
+- Each run has its own folder under `client/test-results/webview` and `client/test-results/servers`.
+  The runner keeps server logs on failure or cancellation.
   `GM_WEBVIEW_DEBUG=1` forwards Chrome stderr.
 
 To rerun a subset from the repository root, use a test name filter.
@@ -141,9 +142,7 @@ and compressed variants. `bun run build:auth` regenerates the embedded sign-in p
 | `app` | Preferences, run state, History and application wiring. |
 | `view`, `ui`, `styles` | Formatting, views, shared controls and tokens. |
 
-Use `styles/tokens.css` and `ui/kit`. Inspect the dial, cards and chart at each stage across desktop and
-phone widths, both themes, reduced motion and keyboard focus. Check contrast against adjacent surfaces
-including stage colors (4.5:1 text, 3:1 control edges).
+Follow the [browser interface guide](INTERFACE.md) for composition, shared controls and visual checks.
 
 Preserve existing data and links when changing the shell.
 

@@ -29,13 +29,19 @@
     text-underline-offset: 3px;
   }
   @media (hover: hover) {
-    [data-tip]:is(:hover, :focus-visible) {
+    [data-tip]:not(.btn):is(:hover, :focus-visible) {
       color: var(--text);
       text-decoration-color: currentColor;
     }
   }
   /* Forced colors drop the selected wash; the system's selection colors mark a pressed segment. */
   @media (forced-colors: active) {
+    .btn::before {
+      border-color: ButtonText;
+    }
+    :is(.btn-primary, .btn-quiet, .head-actions .btn)::before {
+      content: none;
+    }
     .segmented > button[aria-pressed="true"] {
       forced-color-adjust: none;
       background-color: SelectedItem;
@@ -44,6 +50,42 @@
     /* A finger's transparent hit border would otherwise be forced to a thick text-colored frame. */
     .btn {
       border-color: Canvas;
+    }
+    .btn-primary {
+      forced-color-adjust: none;
+      background: ButtonText;
+      color: ButtonFace;
+      box-shadow: none;
+      outline-color: ButtonText;
+    }
+    .dial-pin,
+    .dial-choices::before,
+    .dial-choices > button::after,
+    .chip-fill,
+    .lane-art :is(.range, .overflow, .center-marker, .current-marker),
+    .plot-key span::before {
+      forced-color-adjust: none;
+      background: CanvasText;
+    }
+    .chip-bar {
+      forced-color-adjust: none;
+      background: color-mix(in srgb, CanvasText 20%, Canvas);
+    }
+    .dial-pin {
+      box-shadow: 0 0 0 var(--hairline) Canvas;
+    }
+    .dial-choices::before {
+      box-shadow: 0 0 0 2px Canvas;
+    }
+    .dial-pin.hollow,
+    .lane-art .band,
+    .plot-key span:nth-child(2)::before {
+      background: Canvas;
+      border: var(--hairline) solid CanvasText;
+    }
+    .reading::after {
+      border-color: CanvasText;
+      mask-image: none;
     }
   }
   /* The focusable kinds are named so the attribute restyles those alone rather than the whole page. */

@@ -70,12 +70,20 @@
       cursor: not-allowed;
     }
   }
+  .switch-track,
+  .switch-slot {
+    flex: none;
+    --thumb: var(--switch-thumb, 16px);
+    width: calc(2 * var(--thumb) + 6px);
+    height: calc(var(--thumb) + 6px);
+  }
+  .switch-slot {
+    display: grid;
+    place-items: center;
+  }
   .switch-track {
     position: relative;
-    flex: none;
-    width: 38px;
-    height: 22px;
-    border: var(--check-edge);
+    border: var(--field-border);
     border-radius: var(--r-chrome);
     background: var(--surface-inset);
     transition: var(--transition-control);
@@ -85,9 +93,9 @@
     content: "";
     position: absolute;
     top: 50%;
-    left: calc(50% - 16px);
-    width: 16px;
-    height: 16px;
+    left: calc(50% - var(--thumb));
+    width: var(--thumb);
+    height: var(--thumb);
     border-radius: var(--r-well);
     background: var(--text-soft);
     translate: 0 -50%;
@@ -95,9 +103,12 @@
       translate var(--dur-graph) var(--ease-spring),
       background-color var(--dur-hover) var(--ease-out);
   }
-  .switch input:checked + .switch-track::before {
+  :is(
+    .switch input:checked + .switch-track,
+    [role="switch"][aria-checked="true"] .switch-track
+  )::before {
     background: var(--brand);
-    translate: 16px -50%;
+    translate: var(--thumb) -50%;
   }
   .switch-label {
     flex: 0 1 auto;
@@ -106,7 +117,10 @@
   /* System ink keeps the key's position visible in forced colors. */
   @media (forced-colors: active) {
     .switch-track::before,
-    .switch input:checked + .switch-track::before {
+    :is(
+      .switch input:checked + .switch-track,
+      [role="switch"][aria-checked="true"] .switch-track
+    )::before {
       forced-color-adjust: none;
       background: CanvasText;
     }

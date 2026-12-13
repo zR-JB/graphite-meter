@@ -103,7 +103,7 @@ test("explanations on click open only when asked, while a control still names it
   await page.evaluate(() => new Promise((done) => setTimeout(done, 700)));
   await expect(tip(page)).toHaveCount(0);
   await fact.click();
-  await expect(tip(page)).toContainText("Stability");
+  await expect(tip(page)).toContainText(await fact.textContent());
   await fact.click();
   await expect(tip(page)).toHaveCount(0);
 
@@ -240,14 +240,25 @@ test.chrome(
     await download.click();
     await page.evaluate(settled);
     const stage = page.locator(".measurement-stage");
+    const latency = page.locator(".latency-panel .latency-card");
+    await stage.evaluate((el: Element) => el.scrollTo(0, 0));
+    const position = () =>
+      latency.evaluate((card: HTMLElement) => {
+        const { top, bottom } = card.getBoundingClientRect();
+        const bar = document.querySelector(".station")!.getBoundingClientRect().top;
+        return top >= bar - 1 ? "below" : bottom <= bar ? "above" : "cut";
+      });
+    expect(await position()).toBe("below");
+    await tap(page, page.locator('.card[data-tone="download"] .load-reading'));
+    await expect(latency).toBeFocused();
+    await expect.poll(position).toBe("above");
     await stage.focus();
     await tap(page, page.locator('.result-head[data-tone="download"] .dial-pin'));
     await expect(page.locator('[role="tooltip"]:popover-open')).toHaveText(
-      await download.evaluate((el: HTMLElement) => {
-        const rate = el.querySelector(".result-value")!;
-        const unit = rate.lastElementChild!.textContent!;
-        return `${el.ariaDescription}, ${rate.textContent!.slice(0, -unit.length)} ${unit}`;
-      }),
+      await download.evaluate(
+        (el: HTMLElement) =>
+          `${el.ariaDescription} ${el.querySelector(".result-value")!.textContent}`,
+      ),
     );
     await page.press("Escape");
     const term = page.locator('.results .card[data-tone="download"] [data-tip][tabindex="0"]');
@@ -320,7 +331,7 @@ test.chrome(
 
     const stability = page.locator('.results .card[data-tone="latency"] dt[data-tip]');
     await tap(page, stability);
-    await expect(tip(page)).toContainText("Stability");
+    await expect(tip(page)).toContainText(await stability.textContent());
     await tap(page, stability);
     await expect(tip(page)).toHaveCount(0);
 
@@ -334,7 +345,7 @@ test.chrome(
 test("a folding field refuses focus until its switch reopens it", async (page) => {
   await open(page, home.http);
   const settings = await openSettings(page);
-  const automatic = settings.getByRole("switch", { name: "Scale throughput automatically" });
+  const automatic = settings.getByRole("switch", { name: "Automatic scale" });
   await expect(automatic).toHaveCount(1);
   await automatic.evaluate((input: HTMLInputElement) => input.click());
   await page.evaluate(settled);
@@ -482,12 +493,12 @@ test("a graph's reading stays inside a narrow card wherever it reads", async (pa
   await expect
     .poll(() =>
       graph.evaluate((el: Element) => {
-        const plot = el.querySelector(".plot")!.getBoundingClientRect();
-        const zero = plot.top + plot.height / 2;
-        const bounds = (selector: string) => el.querySelector(selector)!.getBoundingClientRect();
-        const down = bounds(".plot .line:not(.second)");
-        const up = bounds(".plot .line.second");
-        return down.width > 0 && up.width > 0 && down.top >= zero - 0.5 && up.bottom <= zero + 0.5;
+        const plot = el.querySelector<HTMLElement>(".plot")!;
+        const zero = plot.offsetHeight / 2;
+        // Firefox includes the stroke in client bounds, even where the curve reaches zero.
+        const down = plot.querySelector<SVGPathElement>("path.line:not(.second)")!.getBBox();
+        const up = plot.querySelector<SVGPathElement>("path.line.second")!.getBBox();
+        return down.width > 0 && up.width > 0 && down.y >= zero && up.y + up.height <= zero;
       }),
     )
     .toBe(true);
@@ -547,13 +558,17 @@ test("a graph's reading stays inside a narrow card wherever it reads", async (pa
   const twoWay = page.locator('.chip[data-tone="bidirectional"]');
   await twoWay.focus();
   await page.press(" ");
-  await expect(twoWay).toHaveCount(0);
-  await expect(page.locator('.chip[data-tone="upload"]:focus')).toHaveCount(1);
+  await expect(twoWay).toHaveAttribute("aria-checked", "false");
+  await expect(twoWay).toBeFocused();
+  await page.press(" ");
+  await expect(twoWay).toHaveAttribute("aria-checked", "true");
   await expect(graph).toBeVisible();
   const settings = await openSettings(page);
-  await settings
-    .getByRole("switch", { name: "Bidirectional stage" })
-    .evaluate((input: HTMLElement) => input.click());
+  const available = settings.getByRole("switch", { name: "Show bidirectional stage" });
+  await available.evaluate((input: HTMLElement) => input.click());
+  await expect(twoWay).toHaveCount(0);
+  await expect(graph).toBeVisible();
+  await available.evaluate((input: HTMLElement) => input.click());
   await closeSettings(page);
   await expect(twoWay).toHaveAttribute("aria-checked", "true");
 });
@@ -589,6 +604,15 @@ test.chrome(
     await page.setViewportSize({ width: 320, height: 800 });
     await page.press("r");
     await expect(phase(page, "download")).toHaveCount(1, { timeout: 10_000 });
+    const upload = page.getByRole("switch", { name: /^Upload stage/ });
+    await expect(page.getByRole("switch", { name: /^Download stage/ })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await upload.click();
+    await expect(upload).toHaveAttribute("aria-checked", "false");
+    await upload.click();
+    await expect(upload).toHaveAttribute("aria-checked", "true");
     const aligned = () =>
       page.evaluate(() => {
         const labels = document.querySelectorAll(
@@ -603,6 +627,7 @@ test.chrome(
           const text = range.getBoundingClientRect();
           const { top, height } = label.getBoundingClientRect();
           return (
+            label.getBoundingClientRect().width > 0 &&
             text.width > 0 &&
             text.left >= box.left &&
             text.right <= box.right &&

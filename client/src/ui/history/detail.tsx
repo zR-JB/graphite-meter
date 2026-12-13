@@ -25,15 +25,8 @@ import { ServerScope } from "../kit/scope";
 import { tip } from "../kit/tip";
 import { LatencyProfileView, ResultSummary, ServerResults, type LaneInput } from "../measure";
 import { accountingNotice, accounting as probeAccounting } from "../measure/lanes-model";
+import { TITLE } from "./model";
 
-export const TITLE = new Intl.DateTimeFormat(undefined, {
-  weekday: "short",
-  month: "short",
-  day: "numeric",
-  year: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
 const PROBES_TIP =
   "Probe accounting\nA timeout: no reply by the probe's deadline\nUnfinished or failed sends are not timeouts";
 const UNKNOWN = "Some outcomes unknown";
@@ -85,10 +78,7 @@ export function ResultDetail(props: {
   /** "" shows every server together; each result opens on all of them. */
   const lens = signal("");
   const plots = readPlots(record.plots);
-  const lane = Math.max(
-    0,
-    ...Object.values(plots).flatMap((plot) => plot.samples.map((s) => s.bytesPerSec)),
-  );
+  const lane = Math.max(0, ...Object.values(plots).map((plot) => plot.peakBytesPerSec));
   const scale = computed(() => {
     const units = app.units();
     const maximum = app.preferences.config().visualization.throughputMaxBytesPerSec;
@@ -164,6 +154,13 @@ export function ResultDetail(props: {
     fact(PATH[role], value, aside, PATH_TIP[role]);
 
   const inspected = signal("");
+  const showServer = (id: string) =>
+    guard(() =>
+      batch(() => {
+        lens.set(id);
+        inspected.set("");
+      }),
+    );
   const shown = computed(() => {
     const id = inspected() || lens() || run.latencyFocus;
     return run.selection.find((server) => server.id === id) ?? run.selection[0];
@@ -202,15 +199,6 @@ export function ResultDetail(props: {
       tabindex="-1"
     >
       <header class="sheet-head detail-head page-fill">
-        <button
-          class="btn btn-quiet back"
-          type="button"
-          ref={tip("Back to results")}
-          onclick={props.onClose}
-        >
-          <Icon name="chevron" />
-          Results
-        </button>
         {/* Beside the list the result folds away from its own edge, apart from History's close and unlike it. */}
         <button
           class="btn btn-icon btn-quiet fold"
@@ -219,7 +207,7 @@ export function ResultDetail(props: {
           ref={tip(CLOSE_TIP)}
           onclick={props.onClose}
         >
-          <Icon name="chevrons" />
+          <Icon name="collapse" />
         </button>
         <div class="title">
           <h2 id={title}>
@@ -242,20 +230,6 @@ export function ResultDetail(props: {
               <dt>Transferred</dt>
               <dd>{() => fmtBytes(transferred, app.preferences.unitBase())}</dd>
             </div>
-            {Object.keys(plots).length > 0 &&
-              (() =>
-                !lens() && (
-                  <div>
-                    <dt
-                      ref={tip(
-                        "Charts group nearby readings to save space. Result figures use the original measurements.",
-                      )}
-                    >
-                      Charts
-                    </dt>
-                    <dd>Sampled</dd>
-                  </div>
-                ))}
           </dl>
         </div>
         <div class="head-actions">
@@ -265,14 +239,7 @@ export function ResultDetail(props: {
               label="Servers shown in this result"
               servers={() => run.selection}
               value={lens}
-              onChange={(id) =>
-                guard(() =>
-                  batch(() => {
-                    lens.set(id);
-                    inspected.set("");
-                  }),
-                )
-              }
+              onChange={showServer}
               aggregate={() =>
                 allServersLabel(run.selection.length, run.participants.length, run.servers.length)
               }
@@ -303,7 +270,14 @@ export function ResultDetail(props: {
           ceiling={() => scale().chartBytesPerSec}
           units={units}
           showWire={app.preferences.showWireEstimates}
+          showAll={() => showServer("")}
         />
+        {() =>
+          !lens() &&
+          Object.keys(plots).length > 0 && (
+            <p class="hint">Charts use grouped samples. Figures use raw data.</p>
+          )
+        }
         <div class="facts">
           <Show when={() => lanes().length > 0}>
             {() => (

@@ -13,7 +13,7 @@ A self-hosted speed and latency test, in one container or one binary, for the br
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.png">
-  <img src="docs/assets/hero-light.png" width="100%" alt="The browser app on a desktop after a completed test, 9.39 Gbit/s down and 9.41 Gbit/s up with 0.4 ms idle latency and 1.3 ms added under load, and a phone in front of it showing another test at 1196 Mbit/s down with 2.7 ms latency">
+  <img src="docs/assets/hero-light.png" width="100%" alt="A desktop result of 9.35 Gbit/s down and 9.40 Gbit/s up, with 0.4 ms idle latency and 1.3 ms added under load. A phone in front shows 1196 Mbit/s down and 2.7 ms idle latency.">
 </picture>
 
 <sub>Browser app 0.14.11 in Chrome on a desktop and a phone.</sub>
@@ -73,7 +73,7 @@ graphite-meter-client --url https://meter.example.net --server frankfurt --serve
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/phones-dark.png">
-  <img src="docs/assets/phones-light.png" width="700" alt="Two phone screens: Settings with three test servers and their chosen paths, and History with four results">
+  <img src="docs/assets/phones-light.png" width="700" alt="Two phone screens show Settings with three test servers and History with four results.">
 </picture>
 
 <sub>Browser app 0.14.11 in Chrome on a phone.</sub>

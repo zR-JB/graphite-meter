@@ -15,12 +15,11 @@ import { MoreMenu } from "../kit/menu";
 import { Splitter } from "../kit/splitter";
 import type { Shell } from "../shell/api";
 import { createArchive, type Selected } from "./archive";
-import { ResultDetail, TITLE } from "./detail";
+import { ResultDetail } from "./detail";
 import { ResultsList, type Sort } from "./list";
-import { span } from "./model";
+import { daysAt, span, TITLE } from "./model";
 import { ViewControl } from "./view";
 
-const MINUTE_MS = 60_000;
 /** Controls that take the arrow keys themselves. */
 const OWNS_ARROWS =
   "[role=slider], [role=separator], [role=radiogroup], [role=radio], [role=tab], [role=menu], [role=menuitem]";
@@ -42,7 +41,7 @@ const CONFIRM = {
   },
   clear: {
     title: "Clear History?",
-    description: "All saved results are permanently removed from this browser.",
+    description: "All results in this browser will be permanently deleted.",
     cancel: "Keep History",
     confirm: "Clear History",
   },
@@ -56,6 +55,7 @@ export function HistoryWorkspace(props: {
 }): Node {
   const { app, shell } = props;
   const archive = createArchive(app.history, props.selectedId);
+  const dates = computed(() => span(archive.records()));
   const hasRecords = computed(() => archive.records().length > 0);
   const visit = new AbortController();
   onCleanup(() => visit.abort());
@@ -77,14 +77,19 @@ export function HistoryWorkspace(props: {
     if (by !== "date" && !app.preferences.historyColumns().includes(by))
       untrack(() => setSort("date", true));
   });
-  // How long ago a result finished reads in minutes while the page shows, and afresh as it shows again.
-  const now = signal(epochMs());
-  const tick = () => {
-    if (document.visibilityState === "visible") now.set(epochMs());
+  const days = signal(daysAt(epochMs()));
+  let midnight: number;
+  const updateDay = () => {
+    window.clearTimeout(midnight);
+    if (document.hidden) return;
+    const now = epochMs();
+    const next = daysAt(now);
+    if (next.today !== days.peek().today) days.set(next);
+    midnight = window.setTimeout(updateDay, new Date(now).setHours(24, 0, 0, 0) - now);
   };
-  const clock = setInterval(tick, MINUTE_MS);
-  document.addEventListener("visibilitychange", tick, visit);
-  onCleanup(() => clearInterval(clock));
+  updateDay();
+  document.addEventListener("visibilitychange", updateDay, visit);
+  onCleanup(() => window.clearTimeout(midnight));
 
   const actionError = archive.error;
   const dismissed = signal(dismissals.get(app.history) ?? 0);
@@ -294,11 +299,12 @@ export function HistoryWorkspace(props: {
       app,
       shell,
       records: archive.records,
+      singleDay: () => dates().singleDay,
       sort,
       setSort,
       pages,
       selectedId: props.selectedId,
-      now,
+      days,
     });
     list = results;
     onCleanup(() => {
@@ -353,7 +359,6 @@ export function HistoryWorkspace(props: {
         <div class="empty-state" data-tone="err" role="alert">
           <span class="empty-icon">!</span>
           <h2>History is unavailable</h2>
-          <p>The browser could not open its saved results.</p>
           <button class="btn btn-accent" type="button" onclick={() => void archive.load()}>
             Retry
           </button>
@@ -368,10 +373,10 @@ export function HistoryWorkspace(props: {
         {shown === "empty" &&
           (() =>
             app.saving() ? (
-              <p>Run a test to save its result in this browser.</p>
+              <p>Run a test to save it here.</p>
             ) : (
               [
-                <p>Saving is paused. Resume it to keep future results in this browser.</p>,
+                <p>Saving is paused.</p>,
                 <button class="btn btn-accent" type="button" onclick={resume}>
                   Resume saving
                 </button>,
@@ -384,6 +389,14 @@ export function HistoryWorkspace(props: {
   const workspace = (
     <section class="history-workspace enter" aria-labelledby="history-title" tabindex="-1">
       <header class="sheet-head history-head">
+        <button
+          type="button"
+          class="btn btn-icon btn-quiet back"
+          aria-label="Back to results"
+          onclick={() => shell.history(null)}
+        >
+          <Icon name="chevron" />
+        </button>
         <h1 id="history-title">History</h1>
         <Show when={hasRecords}>
           {() => (
@@ -393,8 +406,8 @@ export function HistoryWorkspace(props: {
                 <dd>{() => String(archive.records().length)}</dd>
               </div>
               <div>
-                <dt>Span</dt>
-                <dd>{() => span(archive.records())}</dd>
+                <dt class="sr-only">Date range</dt>
+                <dd>{() => dates().text}</dd>
               </div>
             </dl>
           )}
@@ -404,6 +417,10 @@ export function HistoryWorkspace(props: {
             {() => (
               <ViewControl
                 columns={app.preferences.historyColumns}
+                bidirectional={() =>
+                  app.preferences.showBidirectional() ||
+                  archive.records().some((record) => record.stages.bidirectional !== "skipped")
+                }
                 onColumns={(historyColumns) => app.preferences.set({ historyColumns })}
                 sort={sort}
                 onSort={setSort}
@@ -441,9 +458,7 @@ export function HistoryWorkspace(props: {
             <Show when={paused}>
               {() => (
                 <p class="notice" data-tone="warn">
-                  <span>
-                    <strong>Saving is paused.</strong> Saved results remain.
-                  </span>
+                  <strong>Saving is paused.</strong>
                   <button class="btn" type="button" onclick={resume}>
                     Resume saving
                   </button>

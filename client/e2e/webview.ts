@@ -1,7 +1,8 @@
 import { expect as bunExpect, test as bunTest } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { browser, openDriver, type Driver } from "./browsers";
+import { browser, freshBrowser, openDriver, type Driver } from "./browsers";
+import { artifacts } from "./servers";
 
 export { browser };
 
@@ -19,7 +20,6 @@ interface ElementState {
   attrs: Record<string, string>;
 }
 
-const artifacts = resolve("test-results/webview");
 // JSON is already a valid JavaScript expression for CDP evaluation.
 const encode = (value: unknown) =>
   JSON.stringify(value, (_key, item) =>
@@ -285,8 +285,9 @@ export class Locator {
     );
   }
   async click() {
-    const point = await retry(() =>
-      this.evaluate(async (el: HTMLButtonElement) => {
+    const point = await retry(async () => {
+      const target = await this.evaluate(async (el: HTMLButtonElement) => {
+        if (document.hidden) return null;
         await document.fonts.ready;
         el.scrollIntoView({ block: "center", inline: "center" });
         const before = el.getBoundingClientRect();
@@ -296,14 +297,17 @@ export class Locator {
         const y = box.y + box.height / 2;
         const hit = document.elementFromPoint(x, y);
         const covered = !hit || !(el.contains(hit) || hit.contains(el));
-        const moved = box.x !== before.x || box.y !== before.y;
+        const moved = x !== before.x + before.width / 2 || y !== before.y + before.height / 2;
         // A blocked control ignores clicks without being disabled.
         const disabled = el.disabled || el.ariaDisabled === "true";
-        if (box.width === 0 || moved || disabled || covered)
+        if (!box.width || !box.height || moved || disabled || covered)
           throw new Error(`not actionable: ${hit?.outerHTML.slice(0, 120)}`);
         return { x, y };
-      }),
-    ).catch((error) => {
+      });
+      if (target) return target;
+      await this.page.activate();
+      throw new Error("waiting for the tab to be visible");
+    }).catch((error) => {
       throw new Error(`${error.message} for ${JSON.stringify(this.steps)}`);
     });
     await this.page.click(point.x, point.y);
@@ -425,7 +429,7 @@ export class Page {
   }
   async addInitScript(fn: (arg: any) => unknown, arg?: unknown) {
     const driver = await this.init();
-    await driver.addInitScript(`(${fn})(${encode(arg)})`);
+    await within("installing the page script", driver.addInitScript(`(${fn})(${encode(arg)})`));
   }
   async activate() {
     const driver = await this.init();
@@ -435,7 +439,10 @@ export class Page {
     const driver = await this.init();
     const document = (href: string) => href.split("#")[0];
     // A same-document hash change never fires the load event navigate() awaits.
-    if (url.includes("#") && document(url) === document(await driver.url()))
+    if (
+      url.includes("#") &&
+      document(url) === document(await within("reading the URL", driver.url()))
+    )
       await this.evaluate((href) => location.assign(href), url);
     else await within(`navigating to ${url}`, driver.navigate(url));
   }
@@ -498,13 +505,14 @@ export class Page {
     return this.inspect<StorageState>(`(${read})()`);
   }
   async setViewportSize(size: { width: number; height: number }) {
-    await (await this.init()).resize(size.width, size.height);
+    const driver = await this.init();
+    await within("resizing the page", driver.resize(size.width, size.height));
   }
   async clearStorage(origins: string[]) {
-    await (await this.init()).clearStorage(origins);
+    await within("clearing storage", (await this.init()).clearStorage(origins));
   }
   async blockRequests(urls: string[]) {
-    await (await this.init()).blockRequests(urls);
+    await within("blocking requests", (await this.init()).blockRequests(urls));
   }
   /** The run's visible state, for a failure message: phase, run control, blocker, gauge status and notices. */
   async summary() {
@@ -542,8 +550,9 @@ export class Page {
     return `page state: ${JSON.stringify(state)}\nrecent console:\n${recent.join("\n")}`;
   }
   async artifact(name: string) {
-    await mkdir(artifacts, { recursive: true });
-    const stem = resolve(artifacts, name.replace(/[^a-z0-9_-]+/gi, "-"));
+    const views = artifacts("webview");
+    await mkdir(views, { recursive: true });
+    const stem = resolve(views, name.replace(/[^a-z0-9_-]+/gi, "-"));
     const driver = await this.init();
     const shot = await within(
       "capturing the page",
@@ -556,7 +565,7 @@ export class Page {
     const log = [...this.errors, ...this.console].join("\n");
     await Bun.write(
       `${stem}.txt`,
-      `${await driver.url().catch(String)}\n\n${storage}\n\n${log}\n\n${dom}`,
+      `${await this.inspect("location.href").catch(String)}\n\n${storage}\n\n${log}\n\n${dom}`,
     );
   }
   [Symbol.asyncDispose]() {
@@ -566,7 +575,13 @@ export class Page {
   async close() {
     this.closed = true;
     const driver = await this.driver?.catch(() => undefined);
-    if (driver) await within("leaving the page", driver.close(), 5_000).catch(() => {});
+    if (driver)
+      await within("leaving the page", driver.close(), 5_000).catch(async (error) => {
+        if (browser === "firefox") {
+          console.warn("Discarding the Firefox session:", error);
+          await freshBrowser();
+        }
+      });
     await this.resources.disposeAsync();
   }
 }

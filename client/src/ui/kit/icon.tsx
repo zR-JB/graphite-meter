@@ -1,4 +1,4 @@
-import { FACET, NEEDLE } from "../../../auth/brand";
+import { HEX_G, SLASH } from "../../../auth/brand";
 
 // Draws the interface's glyphs as strokes in the current color on a 24-unit grid, sized by their context.
 const GLYPHS = {
@@ -28,7 +28,7 @@ const GLYPHS = {
   ],
   check: () => [<path d="M20 6 9 17l-5-5" />],
   chevron: () => [<path d="m9 5 7 7-7 7" />],
-  chevrons: () => [<path d="m6 6 6 6-6 6" />, <path d="m13 6 6 6-6 6" />],
+  collapse: () => [<path d="M20 4v16M4 12h11m-5-5 5 5-5 5" />],
   external: () => [<path d="M8 16 16 8M9 8h7v7" />],
   copy: () => [
     <rect x="9" y="9" width="12" height="12" rx="2" />,
@@ -36,16 +36,12 @@ const GLYPHS = {
   ],
   close: () => [<path d="M18 6 6 18M6 6l12 12" />],
   info: () => [<circle cx="12" cy="12" r="9" />, <path d="M12 11v5" />, <path d="M12 8h.01" />],
-  history: () => [
-    <path d="M3 6.5h18V20H3z" />,
-    <path d="M7 3h10" />,
-    <path d="M7 10.5h10M7 14.5h6" />,
-  ],
+  history: () => [<path d="M3 11a9 9 0 1 1 2.2 7M3 5v6h6" />, <path d="M12 7v5l3 2" />],
   table: () => [
     <rect x="3" y="4" width="18" height="16" rx="2" />,
     <path d="M3 9h18M3 14.5h18M10 9v11" />,
   ],
-  columns: () => [<rect x="3" y="4" width="18" height="16" rx="2" />, <path d="M9 4v16M9 10h12" />],
+  columns: () => [<rect x="3" y="4" width="18" height="16" rx="2" />, <path d="M9 4v16m6-16v16" />],
   more: () => [
     <circle cx="5" cy="12" r="1" fill="currentColor" />,
     <circle cx="12" cy="12" r="1" fill="currentColor" />,
@@ -55,7 +51,7 @@ const GLYPHS = {
     <circle cx="12" cy="8.4" r="3.6" />,
     <path d="M5.4 19.2c.6-3.6 2.8-5.4 6.6-5.4s6 1.8 6.6 5.4" />,
   ],
-  play: () => [<path d="M6 4v16l13-8Z" />],
+  play: () => [<path d="M7 4v16l13-8Z" />],
   power: () => [<path d="M12 3.6v8.4" />, <path d="M7.2 6.6a7.2 7.2 0 1 0 9.6 0" />],
   exit: () => [<path d="M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M16 7l5 5-5 5M9 12h12" />],
   trash: () => [<path d="M4 7h16M9 4h6l1 3H8zM6.5 7l.8 13h9.4l.8-13M10 11v5M14 11v5" />],
@@ -86,8 +82,8 @@ export const Icon = (props: { name: IconName; tone?: boolean }) => (
 export function BrandGlyph(): Node {
   return (
     <svg class="brand-glyph" viewBox="0 0 24 24" aria-hidden="true">
-      <path fill="var(--phase-latency)" d={FACET} />
-      <path fill="currentColor" d={NEEDLE} />
+      <path fill="currentColor" d={HEX_G} />
+      <path d={SLASH} />
     </svg>
   );
 }

@@ -180,6 +180,7 @@ function launchFirefox(): Promise<Bidi> {
   if (firefox) return firefox.bidi;
   const profile = mkdtempSync(join(tmpdir(), "gm-firefox-"));
   let child: Bun.Subprocess<"ignore", "ignore", "pipe"> | undefined;
+  let idle: ReturnType<typeof setTimeout> | undefined;
   const remove = () => {
     child?.kill();
     try {
@@ -190,23 +191,28 @@ function launchFirefox(): Promise<Bidi> {
   async function stop(): Promise<void> {
     if (firefox !== launch) return;
     firefox = undefined;
+    clearTimeout(idle);
     process.off("exit", remove);
     if (child) {
       child.kill();
-      await Promise.race([child.exited, Bun.sleep(5_000)]);
-      child.kill("SIGKILL");
+      const force = setTimeout(() => child?.kill("SIGKILL"), 5_000).unref();
       await child.exited;
+      clearTimeout(force);
     }
     remove();
   }
   let banner = "";
-  const late = new Promise<never>((_, fail) =>
-    setTimeout(
+  let deadline: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, fail) => {
+    deadline = setTimeout(
       () => fail(new Error(`Firefox started no WebDriver BiDi session in 30 s: ${banner}`)),
       30_000,
-    ).unref(),
-  );
-  const launch = { bidi: Promise.race([start(), late]), stop };
+    ).unref();
+  });
+  const launch = {
+    bidi: Promise.race([start(), late]).finally(() => clearTimeout(deadline)),
+    stop,
+  };
   firefox = launch;
   launch.bidi.catch(stop);
   return launch.bidi;
@@ -259,7 +265,7 @@ function launchFirefox(): Promise<Bidi> {
       const { value, done } = await reader.read();
       if (done) throw new Error(`Firefox exited before listening: ${banner}`);
       banner += new TextDecoder().decode(value);
-      endpoint = /WebDriver BiDi listening on (ws:\/\/\S+)/.exec(banner)?.[1];
+      endpoint = /WebDriver BiDi listening on (ws:\/\/\S+)\s/.exec(banner)?.[1];
     }
     // Firefox stops when its stderr fills, so keep draining it.
     void (async () => {
@@ -274,8 +280,8 @@ function launchFirefox(): Promise<Bidi> {
     const pending = new Map<number, PromiseWithResolvers<any>>();
     const listeners = new Set<(method: string, params: any) => void>();
     let closed: Error | undefined;
-    socket.onclose = () => {
-      closed = new Error("Firefox closed its WebDriver BiDi session");
+    socket.onclose = (event) => {
+      closed = new Error(`Firefox closed WebDriver BiDi (${event.code}): ${event.reason}`);
       for (const call of pending.values()) call.reject(closed);
       pending.clear();
       void stop();
@@ -300,8 +306,12 @@ function launchFirefox(): Promise<Bidi> {
         return call.promise;
       },
       on(listener) {
+        clearTimeout(idle);
         listeners.add(listener);
-        return () => listeners.delete(listener);
+        return () => {
+          listeners.delete(listener);
+          if (!listeners.size) idle = setTimeout(stop, 1_000).unref();
+        };
       },
     };
     // The suite's servers present a certificate made for the run.
@@ -361,7 +371,6 @@ async function firefoxDriver(events: DriverEvents): Promise<Driver> {
     });
     interception = { intercept, subscription };
   }
-  await begin();
   const off = bidi.on((method, params) => {
     if (
       method === "log.entryAdded" &&
@@ -392,6 +401,12 @@ async function firefoxDriver(events: DriverEvents): Promise<Driver> {
         .catch(() => {});
     }
   });
+  try {
+    await begin();
+  } catch (error) {
+    off();
+    throw error;
+  }
   async function evaluate<T>(source: string): Promise<T> {
     const result = await bidi.send("script.evaluate", {
       expression: `(async () => JSON.stringify(await (${source})))()`,
@@ -462,9 +477,12 @@ async function firefoxDriver(events: DriverEvents): Promise<Driver> {
         "base64",
       ),
     async close() {
-      off();
-      await intercept(false);
-      await bidi.send("browser.removeUserContext", { userContext });
+      try {
+        await intercept(false);
+        await bidi.send("browser.removeUserContext", { userContext });
+      } finally {
+        off();
+      }
     },
   };
 }

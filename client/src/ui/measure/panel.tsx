@@ -61,11 +61,14 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
 
   effect(() => {
     ready();
+    live.latencyEnabled();
     if (!section.isConnected || away.peek()) return;
-    if (desktop.peek()) {
+    if (desktop.peek() || (!ready.peek() && wide.peek())) {
       const play = prepareFlip([
         "dial",
-        "station",
+        "choices",
+        "plan",
+        "run",
         "connection",
         "duration",
         "times",
@@ -106,10 +109,6 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
         away={away}
         lens={<Lens app={app} live={live} />}
       />
-      <div class="station" data-flip="station">
-        {key}
-        <StageTrack wide={wide} app={app} live={live} away={away} />
-      </div>
       <Show when={ready}>
         {() => (
           <>
@@ -118,6 +117,17 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
           </>
         )}
       </Show>
+      <Show when={() => live.latencyEnabled() && (!ready() || prepared() === Infinity)}>
+        {() => (
+          <div class="latency-panel" inert={ready} data-flip="lanes">
+            <LatencyProfile app={app} live={live} away={resting} />
+          </div>
+        )}
+      </Show>
+      <div class="station">
+        <StageTrack wide={wide} app={app} live={live} away={away} />
+        {key}
+      </div>
       <Show when={() => !ready() || prepared() > 0}>
         {() => (
           <div
@@ -127,13 +137,6 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
             data-rates-only={() => (live.shownPlan().loadedLatency ? undefined : "")}
           >
             <ResultCards stages={stages} app={app} live={live} away={resting} />
-          </div>
-        )}
-      </Show>
-      <Show when={() => live.latencyEnabled() && (!ready() || prepared() === Infinity)}>
-        {() => (
-          <div class="latency-panel" inert={ready} data-flip="lanes">
-            <LatencyProfile app={app} live={live} away={resting} />
           </div>
         )}
       </Show>

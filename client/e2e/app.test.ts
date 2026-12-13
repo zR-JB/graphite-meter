@@ -181,10 +181,14 @@ test("the page requires Trusted Types and refuses script it did not make", async
   );
   expect(refusals).toEqual(["TypeError", "TypeError"]);
   // The guard reports each refusal; Firefox's console reports them too.
-  const reports = () =>
-    page.errors.filter((error) => error.includes("CSP violation: require-trusted-types-for"));
-  await expect.poll(() => reports().length).toBe(2);
-  expect(page.errors.every((error) => error.includes("require-trusted-types-for"))).toBe(true);
+  const count = (pattern: RegExp) => page.errors.filter((error) => pattern.test(error)).length;
+  await expect
+    .poll(() => [
+      count(/CSP violation: require-trusted-types-for/),
+      count(/^Content-Security-Policy: .*require-trusted-types-for/),
+    ])
+    .toEqual([2, browser === "firefox" ? 2 : 0]);
+  expect(page.errors).toHaveLength(browser === "firefox" ? 4 : 2);
   page.errors.length = 0;
 });
 
@@ -407,9 +411,24 @@ test("a completed run logs nothing, draws its arcs and fits every layout and the
   expect(distance).toBeLessThan(90);
   await choice.click();
   await expect(page.locator(".terminal-direction")).toHaveText("Upload");
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 393, height: 812 });
   await expect(page.locator(".result-arc")).toHaveCount(2);
   await expect(page.locator('.record .card[data-current][data-tone="upload"]')).toBeVisible();
+  const readings = page.getByRole("radiogroup", { name: "Gauge result" });
+  const position = () =>
+    readings.evaluate((el: Element) =>
+      Math.round(
+        el.getBoundingClientRect().top - el.closest(".instrument")!.getBoundingClientRect().top,
+      ),
+    );
+  await page.evaluate(settled);
+  const top = await position();
+  for (const stage of ["latency", "download", "upload"]) {
+    await readings.locator(`[data-tone="${stage}"]`).click();
+    await expect(page.locator(`.record .card[data-current][data-tone="${stage}"]`)).toBeVisible();
+    await page.evaluate(settled);
+    expect(await position()).toBe(top);
+  }
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect(page.locator(".terminal-direction")).toHaveText("Upload");
   await choice.focus();
@@ -417,7 +436,13 @@ test("a completed run logs nothing, draws its arcs and fits every layout and the
   expect(await uploadInk()).not.toBe(inactive);
   await page.press("ArrowLeft");
   await expect(page.locator(".terminal-direction")).toHaveText("Download");
-  await expect(page.locator('.dial-choices [aria-pressed="true"]')).toHaveCount(1);
+  await expect(readings.getByRole("radio", { name: /^Download/ })).toBeFocused();
+  await expect(readings.locator('[aria-checked="true"][tabindex="0"]')).toHaveCount(1);
+  await page.press("End");
+  await expect(choice).toBeFocused();
+  await expect(choice).toHaveAttribute("aria-checked", "true");
+  await page.press("ArrowRight");
+  await expect(page.locator(".terminal-direction")).toHaveText("Download");
   expect(await page.locator(".phase-toast.visible").count()).toBe(0);
   for (const [width, height] of viewports)
     for (const scheme of ["light", "dark"]) {

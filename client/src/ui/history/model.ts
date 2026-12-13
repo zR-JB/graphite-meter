@@ -18,7 +18,7 @@ import {
   toRateUnit,
   type Units,
 } from "../../view/format";
-import { LATENCY, OUTCOME, reasonLabel, STAGE, STAGE_STATE, TIP } from "../../view/words";
+import { LATENCY, reasonLabel, STAGE, STAGE_STATE, TIP } from "../../view/words";
 import { causeAt, lower } from "../measure/cards-model";
 import type { IconName } from "../kit/icon";
 
@@ -40,11 +40,12 @@ export const COLUMN: Record<
     ...STAGE.bidirectional,
     tip: "Bidirectional\nDownload and upload at once, added together",
   },
-  idle: { ...LATENCY.idle, icon: STAGE.latency.icon, tip: TIP.latency },
+  idle: { ...LATENCY.idle, icon: STAGE.latency.icon, tip: `${TIP.latency}\nLower is better` },
   loaded: {
-    ...LATENCY.loaded,
+    label: "Highest loaded latency",
+    short: "Max loaded",
     icon: STAGE.latency.icon,
-    tip: "Loaded latency\nHighest median round trip during a transfer",
+    tip: "Highest loaded latency\nThe largest transfer median before rounding. Lower is better.",
   },
 };
 
@@ -104,10 +105,15 @@ export function columnScales(
   };
 }
 
-// The browser's own locale, as everywhere dates show.
+const clock = { hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit" } as const;
+export const TITLE = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  ...clock,
+});
 const DATES = {
-  exact: new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }),
-  time: new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }),
+  time: new Intl.DateTimeFormat(undefined, clock),
   day: new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }),
   date: new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }),
   month: new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }),
@@ -141,8 +147,8 @@ function dayHeading(time: number, days: Days): string {
 }
 
 /** One date when the oldest and newest share a day, else a range that names a shared year once. */
-export function span(records: readonly HistoryEntry[]): string {
-  if (!records.length) return "";
+export function span(records: readonly HistoryEntry[]) {
+  if (!records.length) return { text: "", singleDay: false };
   let first = Infinity;
   let last = -Infinity;
   for (const { completedAt } of records) {
@@ -150,9 +156,9 @@ export function span(records: readonly HistoryEntry[]): string {
     last = Math.max(last, completedAt);
   }
   const [from, to] = [dateLabel(first), dateLabel(last)];
-  if (from === to) return from;
+  if (from === to) return { text: from, singleDay: true };
   const sameYear = new Date(first).getFullYear() === new Date(last).getFullYear();
-  return `${sameYear ? DATES.day.format(first) : from} to ${to}`;
+  return { text: `${sameYear ? DATES.day.format(first) : from} – ${to}`, singleDay: false };
 }
 
 export interface Cell {
@@ -161,6 +167,7 @@ export interface Cell {
   /** What its bar draws against the column's peak; null for a missing value, which shows a word and no bar. */
   value: number | null;
   note: string;
+  load?: HistoryEntry["loadedStage"];
   /** Why a value is partial, as its tip says it; "" for a value every server measured. */
   partial: string;
 }
@@ -170,20 +177,19 @@ interface RowBase {
   completedAt: number;
   iso: string;
   heading: string;
+  primary: string;
+  exact: string;
 }
 export type Row =
   | (RowBase & {
       kind: "result";
-      /** The exact time, for the title and the accessible name. */
-      exact: string;
-      primary: string;
       where: string;
       outcome: Outcome;
       cells: Cell[];
-      label: string;
+      description: string;
     })
   /** A record that passed validation but could not be put into words: it still links to its detail. */
-  | (RowBase & { kind: "unreadable"; date: string });
+  | (RowBase & { kind: "unreadable" });
 
 /** What every row's words depend on besides its record and the day. Peaks are not among them: bars draw them. */
 export interface RowContext {
@@ -191,6 +197,7 @@ export interface RowContext {
   scales: Record<HistoryColumn, Pick<Scale, "tier" | "unit">>;
   units: Units;
   byDay: boolean;
+  singleDay: boolean;
 }
 
 /** Under a rate, the latency its load added; under idle, its jitter; under loaded, whose load it was. */
@@ -199,7 +206,7 @@ function note(entry: HistoryEntry, column: HistoryColumn): string {
   if (column === "loaded")
     return entry.loadedStage ? STAGE[entry.loadedStage].short.toLowerCase() : "";
   const added = entry.addedLatency?.[column];
-  return added == null ? "" : `${fmtAddedMs(added)} ms`;
+  return added == null ? "" : fmtAddedMs(added);
 }
 
 /** Why a value is missing, in the stage's own word; a bidirectional stage that kept one direction says which. */
@@ -230,28 +237,27 @@ function partial(entry: HistoryEntry, column: HistoryColumn): string {
 }
 
 const notePhrase = (column: HistoryColumn, text: string) =>
-  column === "idle" ? `${text} ms` : column === "loaded" ? `under ${text}` : `${text} added`;
+  column === "idle" ? `${text} ms` : column === "loaded" ? `under ${text}` : `${text} ms added`;
 
 /** The words that follow the calendar: in date order the heading and time; otherwise the day and time, or a date. */
 function dated(
   completedAt: number,
-  byDay: boolean,
+  { byDay, singleDay }: RowContext,
   days: Days,
 ): { heading: string; primary: string } {
   const time = DATES.time.format(completedAt);
   const heading = dayHeading(completedAt, days);
   const recent = heading === "Today" || heading === "Yesterday";
+  if (singleDay && !byDay) return { heading: "", primary: time };
   if (byDay)
     return { heading, primary: recent ? time : `${DATES.day.format(completedAt)}, ${time}` };
   if (!recent && new Date(completedAt).getFullYear() !== days.year)
-    return { heading: "", primary: dateLabel(completedAt) };
+    return { heading: "", primary: `${dateLabel(completedAt)}, ${time}` };
   return { heading: "", primary: `${recent ? heading : DATES.day.format(completedAt)}, ${time}` };
 }
 
-function resultRow(entry: HistoryEntry, context: RowContext, days: Days): Row {
-  const { completedAt, id, outcome } = entry;
+function resultRow(entry: HistoryEntry, context: RowContext, base: RowBase): Row {
   const { columns, scales, units } = context;
-  const exact = DATES.exact.format(completedAt);
   const where = entry.servers > 1 ? `${entry.servers} servers` : entry.server;
   const cells = columns.map((column): Cell => {
     const value = entry.keys[column];
@@ -259,45 +265,53 @@ function resultRow(entry: HistoryEntry, context: RowContext, days: Days): Row {
       return { column, text: missing(entry, column), value, note: "", partial: "" };
     const { tier } = scales[column];
     const text = tier === null ? fmtMs(value) : fmtSpeed(toRateUnit(value, units, tier));
-    return { column, text, value, note: note(entry, column), partial: partial(entry, column) };
+    return {
+      column,
+      text,
+      value,
+      note: note(entry, column),
+      load: column === "loaded" ? entry.loadedStage : null,
+      partial: partial(entry, column),
+    };
   });
-  const label = [
-    [exact, where, `${OUTCOME[outcome].label.toLowerCase()} result`].filter(Boolean).join(", "),
+  const source =
+    entry.servers > 1 &&
+    entry.latencyServer &&
+    (entry.keys.idle != null || entry.keys.loaded != null)
+      ? `latency to ${entry.latencyServer}`
+      : "";
+  const description = [
+    [dateLabel(entry.completedAt), source].filter(Boolean).join(", "),
     ...cells.map(({ column, text, value, note, partial }) => {
       const reading = `${COLUMN[column].label} ${text}${value === null ? "" : ` ${scales[column].unit}`}${partial ? ", partial" : ""}`;
       return note ? `${reading}, ${notePhrase(column, note)}` : reading;
     }),
   ].join(". ");
   return {
+    ...base,
     kind: "result",
-    id,
-    completedAt,
-    iso: new Date(completedAt).toISOString(),
-    ...dated(completedAt, context.byDay, days),
-    exact,
     where,
-    outcome,
+    outcome: entry.outcome,
     cells,
-    label,
+    description,
   };
 }
 
 /** A row's words; a record they cannot be made from becomes an unreadable row. */
 function presentRow(entry: HistoryEntry, context: RowContext, days: Days): Row {
+  const { id, completedAt } = entry;
+  const base = {
+    id,
+    completedAt,
+    iso: new Date(completedAt).toISOString(),
+    ...dated(completedAt, context, days),
+    exact: TITLE.format(completedAt),
+  };
   try {
-    return resultRow(entry, context, days);
+    return resultRow(entry, context, base);
   } catch (error) {
     reportError(error);
-    const { id, completedAt } = entry;
-    const { heading } = dated(completedAt, context.byDay, days);
-    return {
-      kind: "unreadable",
-      id,
-      completedAt,
-      iso: new Date(completedAt).toISOString(),
-      heading,
-      date: dateLabel(completedAt),
-    };
+    return { ...base, kind: "unreadable" };
   }
 }
 
@@ -308,9 +322,8 @@ export function rowPresenter(context: RowContext): (entry: HistoryEntry, days: D
     if (cached?.days === days) return cached.row;
     let row = cached?.row ?? presentRow(entry, context, days);
     if (cached) {
-      const { heading, primary } = dated(entry.completedAt, context.byDay, days);
-      if (heading !== row.heading || (row.kind === "result" && primary !== row.primary))
-        row = row.kind === "result" ? { ...row, heading, primary } : { ...row, heading };
+      const { heading, primary } = dated(entry.completedAt, context, days);
+      if (heading !== row.heading || primary !== row.primary) row = { ...row, heading, primary };
     }
     kept.set(entry, { row, days });
     return row;

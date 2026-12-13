@@ -1,5 +1,6 @@
 import {
   catalog,
+  closeSettings,
   downloadOnly,
   frankfurt,
   open,
@@ -39,8 +40,10 @@ test.chrome(
         );
         expect(clipped, `settings at ${width}px`).toEqual([]);
       }
-      const preset = settings.button("Custom");
-      const wire = settings.locator("label.switch", { hasText: "Show estimated wire rate" });
+      await settings.button(/^Throughput path/).click();
+      const preset = settings.getByRole("group", { name: "Duration preset" }).button("Medium");
+      await preset.click();
+      const wire = settings.locator("label.switch", { hasText: "Estimated wire rate" });
       const radio = settings.locator('input.check[type="radio"]:checked').nth(0);
       const radioMark = () =>
         radio.evaluate((el: HTMLElement) => {
@@ -51,7 +54,10 @@ test.chrome(
       const selected = await radioMark();
       expect(selected.scale).toBe("1");
       expect(selected.fill).not.toBe("rgba(0, 0, 0, 0)");
-      await preset.click();
+      const custom = settings.button("Custom");
+      await custom.click();
+      await expect(custom).toHaveAttribute("aria-expanded", "true");
+      await expect(custom).toHaveAttribute("aria-pressed", "false");
       await expect(preset).toHaveAttribute("aria-pressed", "true");
       await page.evaluate(settled);
       const thumb = await preset.evaluate((el: HTMLElement) => {
@@ -61,7 +67,7 @@ test.chrome(
       expect(thumb.opacity).toBe("1");
       expect(Math.abs(thumb.width - thumb.button)).toBeLessThan(1);
 
-      const input = settings.getByRole("switch", { name: "Show estimated wire rate" });
+      const input = settings.getByRole("switch", { name: "Estimated wire rate" });
       if (await checked(input)) await wire.click();
       await page.evaluate(settled);
       const mark = () =>
@@ -97,6 +103,59 @@ test.chrome(
   },
 );
 
+test("the schedule follows enabled stages and remembers an opted-in stage even when off", async (page) => {
+  await open(page);
+  await ready(page);
+  const twoWay = page.getByRole("switch", { name: /^Bidirectional stage/ });
+  await expect(twoWay).toHaveCount(0);
+  await page.getByRole("switch", { name: /^Download stage/ }).click();
+  const settings = await openSettings(page);
+  await expect(settings.locator('.duration-strip [data-tone="download"]')).toHaveCount(0);
+  await expect(settings.locator('.duration-strip [data-tone="upload"]')).toHaveCount(1);
+  const enable = settings.locator("label.switch", { hasText: "Show bidirectional stage" });
+  await enable.click();
+  await expect(settings.locator('.duration-strip [data-tone="bidirectional"]')).toHaveCount(1);
+  await closeSettings(page);
+  await twoWay.click();
+  await expect(twoWay).toHaveAttribute("aria-checked", "false");
+  await page.reload();
+  await expect(twoWay).toHaveAttribute("aria-checked", "false");
+  await openSettings(page);
+  await expect(settings.locator('.duration-strip [data-tone="bidirectional"]')).toHaveCount(0);
+  await enable.click();
+  await closeSettings(page);
+  await expect(twoWay).toHaveCount(0);
+});
+
+test("search reveals hidden choices without changing the preset or the open paths", async (page) => {
+  await open(page);
+  await ready(page);
+  const settings = await openSettings(page);
+  const search = settings.locator('input[type="search"]');
+  const latency = settings.button(/^Latency path/);
+  const throughput = settings.button(/^Throughput path/);
+  const medium = settings.button("Medium");
+  await medium.click();
+  await throughput.click();
+  await search.fill("websocket");
+  await expect(settings.getByRole("radio", { name: /^WebSocket/ }).nth(0)).toBeVisible();
+  await expect(throughput).toHaveCount(0);
+  await latency.click();
+  await expect(latency).toHaveAttribute("aria-expanded", "false");
+  await search.fill("download time");
+  const duration = settings.getByRole("spinbutton", { name: "Download stage time" });
+  await expect(duration).toBeVisible();
+  await expect(medium).toHaveAttribute("aria-pressed", "true");
+  await duration.fill("4");
+  await settings.button("Clear search").click();
+  await expect(search).toBeFocused();
+  await expect(throughput).toHaveAttribute("aria-expanded", "true");
+  await expect(latency).toHaveAttribute("aria-expanded", "false");
+  await expect(settings.button("Custom")).toHaveAttribute("aria-expanded", "false");
+  await settings.button("Custom").click();
+  await expect(duration).toHaveValue("4 s");
+});
+
 test("filtered settings keep edits through Escape and cancel until reset is confirmed", async (page) => {
   await open(page);
   const settings = await openSettings(page);
@@ -104,6 +163,10 @@ test("filtered settings keep edits through Escape and cancel until reset is conf
   const bytes = settings.button("Bytes");
   const reset = settings.button("Reset settings");
   await expect(search).toBeEnabled();
+  await search.fill("maximum");
+  const auto = settings.getByRole("switch", { name: "Automatic scale" });
+  expect(await checked(auto)).toBe(true);
+  await expect(settings.locator(".group:not([hidden]) .hint")).toContainText("maximum");
   await search.fill("units");
   await expect(reset).toHaveCount(0);
   await bytes.click();
@@ -117,7 +180,7 @@ test("filtered settings keep edits through Escape and cancel until reset is conf
   await settings.button("Custom").click();
   const warmup = settings.getByRole("spinbutton", { name: "Warmup time" });
   await warmup.fill("1.23");
-  const wireLabel = "Show estimated wire rate";
+  const wireLabel = "Estimated wire rate";
   const wire = settings.getByRole("switch", { name: wireLabel });
   await settings.locator("label.switch", { hasText: wireLabel }).click();
   expect(await checked(wire)).toBe(false);
@@ -391,7 +454,7 @@ test("a path picker's fold opens and closes from the keyboard, its name kept and
   await open(page);
   const settings = await openSettings(page);
   const picker = settings.getByRole("group", { name: "Throughput path" });
-  const fold = picker.button("Other paths");
+  const fold = picker.button(/^Throughput path/);
   const other = picker.getByRole("radio", { name: /^HTTP\/2/ });
   await expect(fold).toBeEnabled();
   await expect(fold).toHaveAttribute("aria-expanded", "false");

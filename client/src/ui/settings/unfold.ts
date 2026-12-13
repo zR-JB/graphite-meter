@@ -2,9 +2,29 @@
 import { clear, insert, type Child } from "../../lib/jsx-runtime";
 import { visible } from "../kit/focus";
 import { reducedMotion } from "../../lib/motion";
-import { computed, effect, onCleanup, scope, untrack } from "../../lib/signal";
+import { computed, effect, onCleanup, scope, signal, untrack, type Read } from "../../lib/signal";
 
 const UNFOLD_MS = 180;
+
+export function disclosure(
+  search: Read<readonly string[]> | undefined,
+  labels: () => string,
+  open = signal(false),
+) {
+  const dismissed = signal<readonly string[] | undefined>(undefined);
+  const expanded = computed(() => {
+    if (open()) return true;
+    const terms = search?.();
+    if (!terms?.length || terms === dismissed()) return false;
+    const text = labels().toLowerCase();
+    return terms.some((term) => term.length > 1 && text.includes(term));
+  });
+  const expand = (show: boolean) => {
+    if (!show) dismissed.set(search?.peek());
+    open.set(show);
+  };
+  return { expanded, expand };
+}
 
 /** A row from nothing to its own height, padding and edge; it shows by halfway. */
 function frames(row: HTMLElement): Keyframe[] {

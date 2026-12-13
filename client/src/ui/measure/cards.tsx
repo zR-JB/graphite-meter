@@ -1,13 +1,27 @@
 import type { App } from "../../app/app";
 import type { Plots } from "../../app/history/plots";
 import type { Direction } from "../../engine/types";
-import type { Grid, RunResult } from "../../engine/run/result";
+import {
+  perStage,
+  type Grid,
+  type MultiServerResult,
+  type RunResult,
+} from "../../engine/run/result";
 import { STAGES, type Stage } from "../../engine/run/schedule";
 import { For, Show } from "../../lib/dom";
 import { computed, effect, signal, untrack, type Read } from "../../lib/signal";
-import { fmtMs, fmtSpeed, MISSING, rateUnit, toRateUnit, type RateUnits } from "../../view/format";
+import {
+  fmtAddedMs,
+  fmtLatency,
+  fmtMs,
+  fmtSpeed,
+  MISSING,
+  rateUnit,
+  toRateUnit,
+  type RateUnits,
+} from "../../view/format";
 import { replyTrackMs } from "../../view/scales";
-import { STAGE, TIP, type Word } from "../../view/words";
+import { compactStage, LATENCY, STAGE, TIP, type Word } from "../../view/words";
 import { announce } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { tipGroup } from "../kit/rove";
@@ -34,6 +48,12 @@ import type { Live } from "./live";
 import { Figure, painter } from "./paint";
 import { StageGraph, type Cursor } from "./strip";
 
+function revealReading(target: HTMLElement) {
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: "start" });
+}
+
 /** One stage's card. The headline is re-made, rising in, when the lens shows another server. */
 function Card(props: {
   card: Read<CardModel>;
@@ -43,6 +63,7 @@ function Card(props: {
   lens: Read<string>;
   strip: () => Node | null;
   ratesOnly?: boolean;
+  load?: () => { label: string; value: string } | null;
 }) {
   const { card, strip, reason, change } = props;
   const stage = card.peek().stage;
@@ -96,10 +117,13 @@ function Card(props: {
     effect(() => {
       if (!painted()) shown.set(value());
     });
-    const help = stage === "latency" && key === "stability" ? TIP.latencyStability : FACT[key].tip;
+    const fact =
+      stage === "latency" && key === "stability"
+        ? { label: "Latency stability", tip: TIP.latencyStability }
+        : FACT[key];
     return (
       <div>
-        <dt ref={tip(help)}>{FACT[key].label}</dt>
+        <dt ref={tip(fact.tip)}>{fact.label}</dt>
         <dd class={() => (value() === MISSING && !painted() ? "quiet" : undefined)}>{shown.box}</dd>
       </div>
     );
@@ -121,7 +145,9 @@ function Card(props: {
       <span class="face">
         <span class="name">
           <Icon tone name={STAGE[stage].icon} />
-          <h3 data-short={STAGE[stage].short}>{STAGE[stage].label}</h3>
+          <h3 data-short={STAGE[stage].short}>
+            {stage === "latency" ? LATENCY.idle.label : STAGE[stage].label}
+          </h3>
           <Show when={word}>
             {(shown) => (
               <span class="status">
@@ -154,6 +180,22 @@ function Card(props: {
             </span>
           )}
         </Show>
+        <Show when={() => (reason() || change() ? null : props.load?.())}>
+          {(load) => (
+            <button
+              type="button"
+              class="link-row load-reading"
+              aria-description="Show latency by stage"
+              onclick={(event) => {
+                const panel = event.currentTarget.closest(".instrument")!;
+                revealReading(panel.querySelector<HTMLElement>(".latency-card")!);
+              }}
+            >
+              <span class="label">{() => load().label}</span> {() => load().value}
+              <Icon name="chevron" />
+            </button>
+          )}
+        </Show>
         <Show when={wire}>
           {(shown) => (
             <span class="wire">
@@ -161,7 +203,7 @@ function Card(props: {
                 {CARDS.wire}
               </span>{" "}
               <span class="rate">{() => shown().value}</span>{" "}
-              <span class="delta">{() => shown().overhead}</span>
+              <span class="delta">{() => shown().overhead} overhead</span>
             </span>
           )}
         </Show>
@@ -202,13 +244,65 @@ function Card(props: {
   return { element, first, second, glided: live };
 }
 
+export function ResultReading(props: {
+  stage: Stage;
+  wide?: Read<boolean>;
+  value: () => string;
+  unit: () => string;
+}) {
+  const { stage, value, unit } = props;
+  return (
+    <>
+      <span class="result-name">
+        {props.wide && <Icon tone name={STAGE[stage].icon} />}
+        {() => (props.wide?.() ? STAGE[stage].short : compactStage(stage))}
+      </span>{" "}
+      <span class="result-value">
+        {value} <span>{() => (value() === MISSING ? "" : unit())}</span>
+      </span>
+    </>
+  );
+}
+
 function Summary(props: {
   stages: () => readonly Stage[];
   card: (stage: Stage) => HTMLElement;
+  overview?: Node;
+  servers: () => MultiServerResult | null;
+  lens: Read<string>;
+  focus: () => string | null;
+  showAll: () => void;
 }): Node {
+  const transfers = computed(() => props.stages().some((stage) => stage !== "latency"));
+  const scope = computed(() => {
+    const run = props.servers();
+    if (!run || run.selection.length < 2) return null;
+    const name = (id: string | null) => run.selection.find((server) => server.id === id)?.name;
+    if (props.lens())
+      return [name(props.lens()), transfers() && CARDS.graphScope].filter(Boolean).join(" · ");
+    const target = name(props.focus());
+    return [transfers() && "Combined rates", target && `Latency to ${target}`]
+      .filter(Boolean)
+      .join(" · ");
+  });
   return (
     <div class="result-summary">
-      <div class="result-cards">
+      <Show when={scope}>
+        {(label) => (
+          <div class="graph-scope">
+            <span ref={clip()}>{label}</span>
+            <Show when={props.lens}>
+              {() => (
+                <button type="button" class="btn" onclick={props.showAll}>
+                  {CARDS.showAll}
+                </button>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
+      {props.overview}
+      <div class="result-cards" data-focused={() => props.lens() || undefined}>
         <For each={props.stages} by={(stage) => stage}>
           {(stage) => props.card(stage())}
         </For>
@@ -356,6 +450,7 @@ export function ResultSummary(props: {
   plots: Plots;
   ceiling: () => number;
   showWire: () => boolean;
+  showAll: () => void;
 }): Node {
   const { lens, result, table, plots } = props;
   const cursor: Cursor = signal(null);
@@ -395,21 +490,69 @@ export function ResultSummary(props: {
   const stages = computed(() =>
     STAGES.filter((stage) => (evidence().status[stage] ?? "skipped") !== "skipped"),
   );
+  const readings = perStage((stage) =>
+    computed(() => {
+      const status = evidence().status[stage];
+      return settled(status)
+        ? settledCard(stage, status, evidence(), props.units(), props.showWire())
+        : blankCard(stage, "unreached");
+    }),
+  );
   const card = (stage: Stage) =>
     Card({
-      card: computed(() => {
-        const status = evidence().status[stage];
-        return settled(status)
-          ? settledCard(stage, status, evidence(), props.units(), props.showWire())
-          : blankCard(stage, "unreached");
-      }),
+      card: readings[stage],
       strip: strip(stage),
       ratesOnly: !plots[stage]?.buckets.length,
       reason: computed(() => cardLine(table, stage, lens())),
       change: computed(() => changeLine(result.multiServer, stage, lens(), props.units())),
       lens,
     }).element;
-  return <Summary stages={stages} card={card} />;
+  const overview = (
+    <Show when={() => stages().length > 1}>
+      {() => (
+        <nav class="result-choices result-index" aria-label="Jump to measurement">
+          <For each={stages} by={(stage) => stage}>
+            {(item) => {
+              const stage = item();
+              const reading = readings[stage];
+              return (
+                <button
+                  type="button"
+                  data-tone={stage}
+                  aria-description={() => reading().word?.label}
+                  onclick={(event) => {
+                    const target = event.currentTarget
+                      .closest(".result-summary")!
+                      .querySelector<HTMLElement>(`.card[data-tone="${stage}"]`)!;
+                    revealReading(target);
+                  }}
+                >
+                  <ResultReading
+                    stage={stage}
+                    value={() => reading().figure}
+                    unit={() => reading().unit}
+                  />
+                </button>
+              );
+            }}
+          </For>
+        </nav>
+      )}
+    </Show>
+  );
+  return (
+    <Summary
+      stages={stages}
+      card={card}
+      overview={overview}
+      servers={() => result.multiServer}
+      lens={lens}
+      focus={() =>
+        Object.values(result.latencyByStage).some(Boolean) ? result.multiServer.latencyFocus : null
+      }
+      showAll={props.showAll}
+    />
+  );
 }
 
 /** The live console's cards: settled stages from the results, the running one on the frame clock, the rest waiting. */
@@ -525,6 +668,16 @@ export function ResultCards(props: {
     });
     const { element, first, second, glided } = Card({
       card: view,
+      load: () => {
+        if (stage === "latency" || !settled(state())) return null;
+        const source = lens() && run.details()?.servers.find(({ server }) => server.id === lens());
+        const loaded = (source ? source.latencyByStage : live.summaries())[stage]?.p50Ms;
+        if (loaded == null) return null;
+        const added = (source ? source.addedLatency : live.added())?.[stage];
+        return added == null
+          ? { label: LATENCY.loaded.label, value: fmtLatency(loaded) }
+          : { label: "Added latency", value: `${fmtAddedMs(added)} ms` };
+      },
       reason: computed(() => live.reason(stage)),
       change: computed(() =>
         settled(evidence().status[stage])
@@ -597,18 +750,13 @@ export function ResultCards(props: {
   });
 
   return (
-    <>
-      <Show when={() => lens() && props.stages().some((stage) => stage !== "latency")}>
-        {() => (
-          <div class="graph-scope">
-            {CARDS.graphScope}
-            <button type="button" class="btn" onclick={() => live.showServer("")}>
-              {CARDS.showAll}
-            </button>
-          </div>
-        )}
-      </Show>
-      <Summary stages={props.stages} card={card} />
-    </>
+    <Summary
+      stages={props.stages}
+      card={card}
+      servers={run.details}
+      lens={lens}
+      focus={() => (live.latencyEnabled() ? live.focus() : null)}
+      showAll={() => live.showServer("")}
+    />
   );
 }

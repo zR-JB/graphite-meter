@@ -272,9 +272,10 @@ latency summaries, byte totals, rates and wire estimates. Missing values stay nu
 reasons for missing servers and outcome consistency. Contradictions are logged and saved as Incomplete.
 
 For each stage the combined view saves up to 64 points per direction and 64 for latency (12 KiB total
-plus metadata). Time slots store single-precision tick-weighted rates and reply ranges. Latency follows
-the run's latency server. Charts never determine saved figures. Earlier records without charts and
-individual server views show figures alone.
+plus metadata). Time slots store single-precision tick-weighted rates and reply ranges. The automatic
+chart scale uses the peak sample before grouping, or the stored samples for older results. Latency
+follows the run's latency server. Charts never determine saved figures. Earlier records without charts
+and individual server views show figures alone.
 
 Database upgrades convert schema 4 and 5 records to schema 6. History rechecks stage status on read and
 reports unreadable records without deleting them. Older `preparation-failed` and `server-busy` reasons map

@@ -157,6 +157,10 @@ export function createApp() {
     return timeline(adaptWarmup(run.upcoming(), rttMs));
   });
   const plannedMs = computed(() => plannedSegments().at(-1)?.end ?? 0);
+  const plannedWarmupMs = computed(() => {
+    const first = plannedSegments()[0];
+    return first?.phase === "warmup" ? first.end - first.start : 0;
+  });
   // A run's latency replaces the idle series, and a newly shown server starts its own.
   const stopIdle = effect(() => {
     servers.latencyServer();
@@ -223,6 +227,7 @@ export function createApp() {
     limitError,
     /** The running test's length, else the next one's, its warmup adapted to the latency server's round trip. */
     plannedMs,
+    plannedWarmupMs,
     plannedSegments,
     latencyPin,
     idle: { buckets: idle.buckets, version: idle.version as Read<number> },

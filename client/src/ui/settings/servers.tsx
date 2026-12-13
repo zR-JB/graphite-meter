@@ -254,7 +254,15 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
               <span id="settings-servers-label" ref={tip(TIP.testServers)}>
                 Test servers
               </span>
-              <small>{() => `${servers.upcoming().length} selected, up to ${MAX_SELECTED}`}</small>
+              <small>
+                {() => servers.upcoming().length} selected
+                <Show when={() => entries().length > MAX_SELECTED}>
+                  {() => <span class="selection-limit"> · {MAX_SELECTED} max</span>}
+                </Show>
+              </small>
+              <small class="check-time" ref={tip(TIP.preflight)}>
+                Check time
+              </small>
             </div>
             <div
               class="kv choices"
@@ -267,8 +275,7 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
               </For>
             </div>
             <span class="sr-only" id="settings-preflight-note">
-              Preflight request times include connection setup and the response. They are not
-              latency measurements.
+              {TIP.preflight}
             </span>
           </div>
         )}
