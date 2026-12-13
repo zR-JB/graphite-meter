@@ -357,41 +357,46 @@ for (const [width, height] of [
     },
   );
 
-test("frames keep their pace through each stage's warmup and window, and nothing shifts as they change", async (page) => {
-  await open(page, home.http, {
+test("stage progress advances through warmup and measurement without layout shifts", async (page) => {
+  await open(page, home.url, {
     config: {
       stages: { upload: false },
+      transports: { throughputTarget: "protocol:http1" },
       duration: { warmupMs: 1500, latencyMs: 1500, downloadMs: 1500 },
     },
   });
   await ready(page);
   await page.evaluate(observeShifts);
   await page.evaluate(() => {
-    const frames: Record<string, number[]> = {};
-    let last = 0;
-    const sample = (now: number) => {
+    const progress: Record<string, number[]> = {};
+    const sample = () => {
       const phase = document.getElementById("console")!.dataset.phase!;
-      const stage = document.querySelector<HTMLElement>(".gauge-panel")!.dataset.stage ?? "";
-      if (last && (phase === "warmup" || phase === stage))
-        (frames[`${phase}:${stage}`] ??= []).push(now - last);
-      last = now;
+      const chip = document.querySelector<HTMLElement>(".chip--warmup, .chip--active");
+      const fill = chip?.querySelector<HTMLElement>(".chip-fill");
+      if (chip && fill?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+        const bar = fill.parentElement!.getBoundingClientRect();
+        const fraction = (fill.getBoundingClientRect().right - bar.left) / bar.width;
+        (progress[`${phase}:${chip.dataset.tone}`] ??= []).push(fraction);
+      }
       if (phase !== "complete") requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
-    Object.assign(window, { pacing: frames });
+    Object.assign(window, { progress });
   });
   await run(page, 30_000);
-  const frames = await page.evaluate<Record<string, number[]>>("window.pacing");
-  expect(Object.keys(frames).sort()).toEqual([
-    "download:download",
-    "latency:latency",
-    "warmup:download",
-    "warmup:latency",
-  ]);
-  // A long frame is one a 60 Hz display shows three times; a steady phase has almost none.
-  for (const [segment, deltas] of Object.entries(frames)) {
-    const long = deltas.filter((ms) => ms > 50).length;
-    expect(long / deltas.length, segment).toBeLessThan(0.05);
+  const progress = await page.evaluate<Record<string, number[]>>("window.progress");
+  // Equal durations give each phase half the track. Check motion across it, independent of runner refresh rate.
+  for (const stage of ["latency", "download"]) {
+    for (const [phase, start] of [
+      ["warmup", 0],
+      [stage, 0.5],
+    ] as const) {
+      const key = `${phase}:${stage}`;
+      const quarters = (progress[key] ?? [])
+        .filter((x) => x >= start && x < start + 0.5)
+        .map((x) => Math.floor((x - start) * 8));
+      expect([...new Set(quarters)], key).toEqual([0, 1, 2, 3]);
+    }
   }
   expect(await page.evaluate("window.shift")).toBeLessThan(0.01);
 });

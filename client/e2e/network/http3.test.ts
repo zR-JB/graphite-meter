@@ -14,11 +14,11 @@ import { expect, test } from "../webview";
 // Chrome reaches these servers' HTTP/3 only by its forced-QUIC flag; its Alt-Svc racing and broken-alternative
 // marking are not covered, since no public test instance is available.
 test(
-  "T3: HTTP/3 runs started 20 s after the check or the last run carry every lane over HTTP/3",
+  "T3: HTTP/3 carries every lane on a cold start and after 20 s idle",
   async (page) => {
     await using fleet = await shapedFleet([link(100, 100)], { signIn: true });
     await openApp(page, fleet, runConfig("protocol:http3"));
-    for (const run of await repeatRuns(page, fleet, [20_000, 20_000])) {
+    for (const run of await repeatRuns(page, fleet, [0, 20_000])) {
       expect(run.record!.result.multiServer.servers[0]!.throughput.browserProtocol).toBe("h3");
       const { downloads, uploads, quicTransfers } = run.servers[0]!;
       expect(downloads).toBeGreaterThan(0);

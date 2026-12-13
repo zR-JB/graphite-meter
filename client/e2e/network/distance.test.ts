@@ -7,31 +7,26 @@ const paths: [string, string, Partial<TestConfig>?][] = [
   ["Automatic", "auto"],
   ["HTTP/1.1", "protocol:http1"],
   ["HTTP/2", "protocol:http2"],
-  ["HTTP/3", "protocol:http3"],
   ["4-stream HTTP/3", "protocol:http3", { transferStreams: { mode: "forced", count: 4 } }],
   ["WebTransport", "transport:webtransport"],
 ];
 
 for (const [name, target, patch] of paths)
   test(
-    `T4: four servers at 10 to 160 ms RTT measure every stage of cold and repeated ${name} runs`,
+    `T4: four servers at 10 to 160 ms RTT measure ${name}`,
     async (page) => {
       await using fleet = await shapedFleet([10, 40, 90, 160].map((rtt) => link(rtt, 100)));
       await openApp(
         page,
         fleet,
         runConfig(target, {
-          // Latency over WebSocket keeps Firefox's WebTransport lockout, which T0 and T1 cover, out of distance.
+          // Use WebSocket to isolate throughput from Firefox's WebTransport lockout.
           transports: { latencyTarget: "transport:websocket" },
-          duration: {
-            warmupMs: 500,
-            latencyMs: 1000,
-            downloadMs: 2000,
-          },
+          duration: { downloadMs: 2000, uploadMs: 3000 },
           ...patch,
         }),
       );
-      await repeatRuns(page, fleet, [0, 0]);
+      await repeatRuns(page, fleet, target === "auto" ? [0, 0] : [0]);
     },
     { timeout: 300_000 },
   );

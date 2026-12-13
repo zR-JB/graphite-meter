@@ -11,7 +11,12 @@ test(
     await using fleet = await shapedFleet([link(20, 100)], {
       env: [{ GM_H2_PUBLIC_ORIGIN: server!.h2 }],
     });
-    await openApp(page, fleet, runConfig(server!.h2), server!.http);
+    await openApp(
+      page,
+      fleet,
+      runConfig(server!.h2, { stages: { latency: false, download: false } }),
+      server!.http,
+    );
     const mark = fleet.logs[0]!.mark();
     const ended = await attempt(page, fleet);
     expect(measured(ended)).toEqual({ outcome: "complete", failures: [] });

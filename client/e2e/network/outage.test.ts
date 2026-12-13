@@ -1,45 +1,36 @@
 // Section 2.1 with faults: a UDP outage in one run and another client behind the browser's address.
 import {
+  attempt,
   checkBudget,
   link,
   measured,
   openApp,
+  reached,
   runConfig,
   shapedFleet,
   start,
-  type Attempt,
 } from "./harness";
 import { expect, test } from "../webview";
 
 test(
-  "T1: after 2 s of lost UDP and beside a same-address neighbour, later WebTransport runs complete unrefused",
+  "T1: after 2 s of lost UDP and beside a same-address neighbour, WebTransport recovers without refusals",
   async (page) => {
     await using fleet = await shapedFleet([link(20, 200)], { signIn: true });
-    await openApp(page, fleet, runConfig("transport:webtransport"));
+    await openApp(
+      page,
+      fleet,
+      runConfig("transport:webtransport", { duration: { downloadMs: 3000 } }),
+    );
     fleet.neighbour(`${fleet.servers[0]!.h3}/probe`);
-    const runs: Attempt[] = [];
-    for (const gap of [5, 14, 20]) {
-      await Bun.sleep(gap * 1000);
-      const run = await start(page, fleet);
-      // A second into the download, or once the run ended, as today's Firefox may fail it before it starts.
-      if (!runs.length) {
-        await expect
-          .poll(
-            () =>
-              page.evaluate(() => document.querySelector("#console")?.getAttribute("data-phase")),
-            {
-              timeout: 20_000,
-            },
-          )
-          .toMatch(/^(download|upload|complete|error|aborted)$/);
-        await Bun.sleep(1000);
-        await fleet.udpOutage(fleet.servers[0]!, 2000);
-      }
-      runs.push(await run.end());
-    }
-    const later = runs.slice(1);
-    expect(later.map(measured)).toEqual(later.map(() => ({ outcome: "complete", failures: [] })));
-    expect(runs.map(({ servers: [server] }) => server!.refused)).toEqual(runs.map(() => 0));
+    const running = await start(page, fleet);
+    await reached(page, "download");
+    await fleet.withoutUdp(fleet.servers[0]!, () => Bun.sleep(2000));
+    const interrupted = await running.end();
+    await Bun.sleep(14_000);
+    const recovered = await attempt(page, fleet);
+    expect(measured(recovered)).toEqual({ outcome: "complete", failures: [] });
+    const runs = [interrupted, recovered];
+    for (const run of runs) expect(run.servers[0]!.refused).toBe(0);
     const failures = runs.flatMap((run) => measured(run).failures);
     expect(failures.filter((failure) => / server-(busy|capacity):/.test(failure))).toEqual([]);
     checkBudget(runs);

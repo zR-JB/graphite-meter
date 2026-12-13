@@ -13,14 +13,11 @@ import {
 import { ready } from "../fleet";
 import { expect, test } from "../webview";
 
-const OUTAGE_MS = 15_000;
-
 test.chrome(
   "a shared startup UDP outage does not prevent all four latency paths recovering",
   async (page) => {
     await using fleet = await shapedFleet(Array.from({ length: 4 }, () => link(20, 200)));
-    const outage = fleet.udpOutage(null, 10_000);
-    try {
+    await fleet.withoutUdp(null, async () => {
       await openApp(
         page,
         fleet,
@@ -30,16 +27,18 @@ test.chrome(
         undefined,
         false,
       );
-      await outage;
-      expect(await page.evaluate<number>("window.__gmFailedHandshakes")).toBeGreaterThanOrEqual(4);
-      const result = await attempt(page, fleet);
-      expect(measured(result)).toEqual({ outcome: "complete", failures: [] });
-      expect(result.record?.result.multiServer.servers.map(({ stages }) => stages.latency)).toEqual(
-        ["complete", "complete", "complete", "complete"],
-      );
-    } finally {
-      await outage;
-    }
+      await expect
+        .poll(() => page.evaluate<number>("window.__gmFailedHandshakes"), { timeout: 20_000 })
+        .toBeGreaterThanOrEqual(4);
+    });
+    const result = await attempt(page, fleet);
+    expect(measured(result)).toEqual({ outcome: "complete", failures: [] });
+    expect(result.record?.result.multiServer.servers.map(({ stages }) => stages.latency)).toEqual([
+      "complete",
+      "complete",
+      "complete",
+      "complete",
+    ]);
   },
   { timeout: 120_000 },
 );
@@ -63,8 +62,8 @@ test.chrome(
     for (let round = 0; round < 6 && (await failed()) < 8; round++) {
       const running = await start(page, fleet);
       await reached(page, "latency");
-      await fleet.udpOutage(server!, OUTAGE_MS);
-      expect(measured(await running.end()).outcome).not.toBe("complete");
+      const interrupted = await fleet.withoutUdp(server!, running.end);
+      expect(measured(interrupted).outcome).not.toBe("complete");
       expect(await failed()).toBeLessThanOrEqual(8);
     }
     expect(await failed()).toBe(8);

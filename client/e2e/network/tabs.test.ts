@@ -1,8 +1,7 @@
 // Section 2.5: a second tab idle on the app, which in Firefox is a user context of its own, sharing no Web Locks.
 import {
-  attempt,
+  repeatRuns,
   link,
-  measured,
   openApp,
   reached,
   runConfig,
@@ -25,15 +24,12 @@ async function openTabs(page: Page, other: Page, fleet: Fleet) {
 }
 
 test(
-  "T2: WebTransport runs complete with a second tab idle on the app",
+  "WebTransport resumes beyond the 30 s QUIC idle bound with a second tab open",
   async (page) => {
     await using fleet = await shapedFleet([link(20, 200)], { signIn: true });
     await using other = new Page();
     await openTabs(page, other, fleet);
-    for (const gap of [5, 16]) {
-      await Bun.sleep(gap * 1000);
-      expect(measured(await attempt(page, fleet))).toEqual({ outcome: "complete", failures: [] });
-    }
+    await repeatRuns(page, fleet, [0, 35_000]);
   },
   { timeout: 180_000 },
 );

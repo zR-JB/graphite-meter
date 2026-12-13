@@ -20,13 +20,8 @@ test(
       page,
       fleet,
       runConfig("protocol:http1", {
-        stages: { latency: false },
-        duration: {
-          warmupMs: 500,
-          latencyMs: 1000,
-          downloadMs: 6000,
-          uploadMs: 2000,
-        },
+        stages: { latency: false, upload: false },
+        duration: { downloadMs: 6000 },
         transferStreams: { mode: "forced", count: 2 },
       }),
     );
@@ -37,7 +32,9 @@ test(
     await settings.getByRole("button", { name: "Streams per direction, increase" }).click();
     await expect(settings).toContainText("Applies to the next test");
     await closeSettings(page);
-    expect(measured(await running.end()).outcome).toBe("complete");
+    const first = await running.end();
+    expect(measured(first).outcome).toBe("complete");
+    expect(first.record!.result.multiServer.servers[0]!.throughput.protocol).toBe("http1");
     const next = await attempt(page, fleet);
     expect(measured(next)).toEqual({ outcome: "complete", failures: [] });
     expect(next.record!.result.multiServer.servers[0]!.throughput.protocol).toBe("http2");
