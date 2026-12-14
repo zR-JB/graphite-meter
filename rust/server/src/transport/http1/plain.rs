@@ -5,7 +5,7 @@ use crate::{
     app::{FastDownload, FastUpload},
     engine::download::{BLOCK_BYTES, SENDFILE_BYTES},
     transport::{
-        NOTSENT_LOWAT, bound_unsent,
+        bound_unsent,
         lowat::{PacedSendSock, PacedSock, PacedWait, SendOutcome, tcp_path_info},
         quickack,
     },
@@ -283,8 +283,8 @@ thread_local! {
     static UL_DISCARD: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(Vec::with_capacity(UL_DISCARD_CAP));
 }
 
-const YIELD_BYTES: u64 = 1 << 20;
-const UL_DISCARD_CAP: usize = 256 << 10;
+const YIELD_BYTES: u64 = 4 << 20;
+const UL_DISCARD_CAP: usize = 512 << 10;
 
 /// Runs consecutive probes on the latency runtime and hands the next request back with its original start time.
 async fn serve_fast_probe_bus(
@@ -329,18 +329,28 @@ async fn send_download(
     download: FastDownload,
     close: bool,
 ) -> Option<TcpStream> {
-    // Cap unsent bytes away from local proxies without disabling kernel send-buffer autotuning.
+    // Bound unsent kernel queue memory without disabling send-buffer autotuning.
     const BOUNDED_MIN_RTT_US: u32 = 1_500;
     const WAN_MIN_RTT_US: u32 = 4_000;
+    const WAN_MULTI_LOWAT: u32 = 256 << 10;
+    const WAN_SINGLE_LOWAT: u32 = 512 << 10;
+    const BOUNDED_LOWAT: u32 = 256 << 10;
+    let active = download.sendfile.enter();
     let path = tcp_path_info(&socket).ok();
+    let bounded = path.is_some_and(|info| info.min_rtt_us >= BOUNDED_MIN_RTT_US);
     let wan = path.is_some_and(|info| info.min_rtt_us >= WAN_MIN_RTT_US);
-    let notsent_cap = if path.is_some_and(|info| info.min_rtt_us >= BOUNDED_MIN_RTT_US)
-        && bound_unsent(&socket, NOTSENT_LOWAT)
-    {
-        Some(NOTSENT_LOWAT)
+    let target_lowat = if wan {
+        Some(if active.count() >= 3 {
+            WAN_MULTI_LOWAT
+        } else {
+            WAN_SINGLE_LOWAT
+        })
+    } else if bounded {
+        Some(BOUNDED_LOWAT)
     } else {
         None
     };
+    let notsent_cap = target_lowat.filter(|&cap| bound_unsent(&socket, cap));
     let head_wire = encode_h1_head(&download.response, close);
     let mut head_sent = 0usize;
     let mut ended = pin!(download.lane.ended());
@@ -369,15 +379,17 @@ async fn send_download(
         }
     }
     let fd = &download.sendfile.file;
-    let yield_limit = if wan { 4 << 20 } else { YIELD_BYTES };
+    let yield_limit = 4 << 20;
     let mut remaining = download.bytes;
     let mut offset: u64 = 0;
     let mut since_yield: u64 = 0;
-    let mut paced = PacedSendSock::new(socket, wan, notsent_cap);
+    let mut paced = PacedSendSock::new(socket, wan, bounded, notsent_cap);
     let mut pace_sleep = pin!(tokio::time::sleep(PacedSendSock::MIN_PACE));
     while remaining > 0 {
         let len = (SENDFILE_BYTES as u64 - offset).min(remaining) as usize;
-        let outcome = paced.sendfile(fd, offset, len, remaining).ok()?;
+        let outcome = paced
+            .sendfile(fd, offset, len, remaining, active.count())
+            .ok()?;
         let bytes = match outcome {
             SendOutcome::Closed => return None,
             SendOutcome::Wrote(n)

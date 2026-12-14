@@ -5,7 +5,13 @@ use crate::limits::{Budget, Lease};
 use bytes::Bytes;
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
-use std::{os::fd::OwnedFd, sync::OnceLock};
+use std::{
+    os::fd::OwnedFd,
+    sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
@@ -23,10 +29,34 @@ pub(crate) const SENDFILE_BYTES: usize = TILES * BLOCK_BYTES;
 pub(crate) struct Sendfile {
     backing: Bytes,
     pub file: OwnedFd,
+    active: AtomicUsize,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct ActiveDownload<'a>(&'a AtomicUsize);
+
+#[cfg(target_os = "linux")]
+impl ActiveDownload<'_> {
+    pub fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ActiveDownload<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 #[cfg(target_os = "linux")]
 impl Sendfile {
+    /// Registers an active plain-TCP download lane so socket memory budgets can share the link.
+    pub fn enter(&self) -> ActiveDownload<'_> {
+        self.active.fetch_add(1, Ordering::Relaxed);
+        ActiveDownload(&self.active)
+    }
+
     /// Returns the backing fd and byte offset when `slice` points into the shared download block.
     pub fn locate(&self, slice: &[u8]) -> Option<(&OwnedFd, u64)> {
         if slice.is_empty() {
@@ -140,6 +170,7 @@ impl Block {
                 Some(Arc::new(Sendfile {
                     backing: self.bytes.clone(),
                     file,
+                    active: AtomicUsize::new(0),
                 }))
             })
             .clone()
