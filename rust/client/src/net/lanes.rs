@@ -726,8 +726,11 @@ async fn direct_download(
     let initial = (trailing.len() as u64).min(total);
     lane.received(initial);
     let mut remaining = total - initial;
-    // Linux `MSG_TRUNC` never writes to this buffer; uninitialized capacity touches zero physical pages.
-    let mut discard: Vec<u8> = Vec::with_capacity(256 << 10);
+    // Linux `MSG_TRUNC` never writes to this buffer; one thread-local capacity avoids per-attempt heap churn.
+    thread_local! {
+        static DL_DISCARD: std::cell::RefCell<Vec<u8>> =
+            std::cell::RefCell::new(Vec::with_capacity(256 << 10));
+    }
     let allow_raw = length.is_some()
         && graphite_meter_net::lowat::tcp_path_info(&socket)
             .ok()
@@ -737,8 +740,9 @@ async fn direct_download(
     let mut since_yield: u64 = 0;
     let mut pace_sleep = std::pin::pin!(tokio::time::sleep(PacedSock::PACE));
     while remaining > 0 {
-        let cap = remaining.min(discard.capacity() as u64) as usize;
-        match paced.recv_trunc(&mut discard, cap) {
+        let cap = remaining.min(256 << 10) as usize;
+        let received = DL_DISCARD.with_borrow_mut(|discard| paced.recv_trunc(discard, cap));
+        match received {
             Ok(0) if length.is_none() => break,
             Ok(n) if n > 0 => {
                 let n = n.min(cap) as u64;
@@ -778,7 +782,213 @@ async fn direct_download(
     Ok(true)
 }
 
+#[cfg(target_os = "linux")]
+fn upload_sendfile(block: &[u8]) -> Option<&'static (std::os::fd::OwnedFd, usize, usize)> {
+    use rustix::fs::{
+        Advice, FsWord, MemfdFlags, Mode, OFlags, SealFlags, fadvise, fcntl_add_seals, fdatasync,
+        memfd_create, open, statfs,
+    };
+    use std::{fs::File, io::Write, num::NonZeroU64, os::fd::OwnedFd, sync::OnceLock};
+
+    const TILES: usize = 4;
+    const TMPFS_MAGIC: FsWord = 0x0102_1994u32 as FsWord;
+    const RAMFS_MAGIC: FsWord = 0x8584_58f6u32 as FsWord;
+    static FILE: OnceLock<Option<(OwnedFd, usize, usize)>> = OnceLock::new();
+
+    FILE.get_or_init(|| {
+        if block.is_empty() {
+            return None;
+        }
+        let tile = |fd: OwnedFd| -> Option<OwnedFd> {
+            let mut file = File::from(fd);
+            for _ in 0..TILES {
+                file.write_all(block).ok()?;
+            }
+            Some(file.into())
+        };
+        let total = TILES * block.len();
+        let tmp = ["/var/tmp", "/tmp"].into_iter().find_map(|dir| {
+            let fs = statfs(dir).ok()?;
+            if fs.f_type == TMPFS_MAGIC || fs.f_type == RAMFS_MAGIC {
+                return None;
+            }
+            let fd = open(
+                dir,
+                OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .ok()?;
+            let file = tile(fd)?;
+            let _ = fdatasync(&file);
+            let len = NonZeroU64::new(total as u64);
+            let _ = fadvise(&file, 0, len, Advice::DontNeed);
+            let _ = fadvise(&file, 0, len, Advice::WillNeed);
+            Some(file)
+        });
+        let fd = tmp.or_else(|| {
+            let fd = memfd_create(
+                c"gm-upload",
+                MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+            )
+            .ok()?;
+            let fd = tile(fd)?;
+            let _ = fcntl_add_seals(
+                &fd,
+                SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL,
+            );
+            Some(fd)
+        })?;
+        Some((fd, block.len(), total))
+    })
+    .as_ref()
+}
+
+/// Direct plain HTTP/1.1 upload using Linux zero-copy `sendfile` and batched readiness waits.
+#[cfg(target_os = "linux")]
+async fn direct_upload(
+    mut socket: TcpStream,
+    client: &Client,
+    request: &Request,
+    block: &[u8],
+    lane: &mut Lane<'_>,
+) -> Result<(), Fault> {
+    use tokio::io::Interest;
+
+    const LATE: Fault = Fault::TimedOut("upload answer");
+    let head = client.head(request)?;
+    let wire = format_h1_request(&head, Some(TRANSFER_BYTES));
+    lane.announce();
+
+    let mut head_sent = 0usize;
+    let mut early_readable = false;
+    let head_result = timeout(CONTROL_TIMEOUT, async {
+        while head_sent < wire.len() {
+            match socket.try_write(&wire[head_sent..]) {
+                Ok(0) => return Err(Fault::Lost),
+                Ok(n) => head_sent += n,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    let ready = socket
+                        .ready(Interest::WRITABLE | Interest::READABLE)
+                        .await
+                        .map_err(|_| Fault::Lost)?;
+                    if ready.is_readable() {
+                        early_readable = true;
+                        return Ok(());
+                    }
+                }
+                Err(_) => return Err(Fault::Lost),
+            }
+        }
+        Ok(())
+    })
+    .await;
+
+    let mut remaining = TRANSFER_BYTES;
+    if !early_readable && matches!(head_result, Ok(Ok(()))) {
+        let mut unrecorded: u64 = 0;
+        let mut since_yield: u64 = 0;
+        if let Some((fd, tile_len, total_len)) = upload_sendfile(block) {
+            let tile_len = *tile_len as u64;
+            let total_len = *total_len as u64;
+            let mut offset: u64 = 0;
+            while remaining > 0 {
+                let len = (total_len - offset).min(remaining) as usize;
+                let mut pos = offset;
+                match socket.try_io(Interest::WRITABLE, || {
+                    rustix::fs::sendfile(&socket, fd, Some(&mut pos), len)
+                        .map_err(std::io::Error::from)
+                }) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let n = n as u64;
+                        remaining -= n;
+                        offset = (offset + n) % tile_len;
+                        unrecorded += n;
+                        since_yield += n;
+                        if since_yield >= YIELD_BYTES {
+                            lane.sent
+                                .fetch_add(std::mem::take(&mut unrecorded), Ordering::Relaxed);
+                            since_yield = 0;
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        if unrecorded > 0 {
+                            lane.sent
+                                .fetch_add(std::mem::take(&mut unrecorded), Ordering::Relaxed);
+                        }
+                        since_yield = 0;
+                        let Ok(ready) = socket.ready(Interest::WRITABLE | Interest::READABLE).await
+                        else {
+                            break;
+                        };
+                        if ready.is_readable() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        } else {
+            let mut offset = 0usize;
+            while remaining > 0 {
+                let len = ((block.len() - offset) as u64).min(remaining) as usize;
+                match socket.try_write(&block[offset..offset + len]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        remaining -= n as u64;
+                        offset = (offset + n) % block.len();
+                        unrecorded += n as u64;
+                        since_yield += n as u64;
+                        if since_yield >= YIELD_BYTES {
+                            lane.sent
+                                .fetch_add(std::mem::take(&mut unrecorded), Ordering::Relaxed);
+                            since_yield = 0;
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        if unrecorded > 0 {
+                            lane.sent
+                                .fetch_add(std::mem::take(&mut unrecorded), Ordering::Relaxed);
+                        }
+                        since_yield = 0;
+                        let Ok(ready) = socket.ready(Interest::WRITABLE | Interest::READABLE).await
+                        else {
+                            break;
+                        };
+                        if ready.is_readable() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        if unrecorded > 0 {
+            lane.sent.fetch_add(unrecorded, Ordering::Relaxed);
+        }
+    } else if head_result.is_err() {
+        return Err(LATE);
+    }
+
+    let answer = async {
+        let (status, headers, _) = read_h1_response_head(&mut socket).await?;
+        client
+            .refusal(request, status, &headers)
+            .map_or(Ok(()), Err)
+    };
+    if remaining > 0 {
+        return match timeout(super::conn::EARLY_ANSWER, answer).await {
+            Ok(Err(fault)) => Err(fault),
+            _ => Err(Fault::Lost),
+        };
+    }
+    timeout(CONTROL_TIMEOUT, answer).await.unwrap_or(Err(LATE))
+}
+
 /// Direct plain HTTP/1.1 upload bypassing hyper framing/buffering, preserving TCP autotuning on all platforms.
+#[cfg(not(target_os = "linux"))]
 async fn direct_upload(
     mut socket: TcpStream,
     client: &Client,
