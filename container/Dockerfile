@@ -155,10 +155,13 @@ COPY --from=browser /src/client/ /src/client/
 COPY --from=browser /root/.bun/install/cache/ /root/.bun/install/cache/
 COPY --from=browser /tmp/browser-modules.json /tmp/browser-modules.json
 ARG VERSION
+ARG SOURCE_OFFER=1
 RUN target=$(python3 scripts/ci/workspace.py target server "linux/$TARGETARCH") \
     && find rust -path rust/target -prune -o -type f -exec touch {} + \
+    && offer_flag="" \
+    && if [ "$SOURCE_OFFER" = "0" ]; then offer_flag="--no-source-offer"; fi \
     && python3 -m scripts.legal.rust --package graphite-meter-server --target "$target" --profile "$PROFILE" \
-        --version "$VERSION" --out rust/target/server-notices --browser-assets client/dist \
+        --version "$VERSION" --out rust/target/server-notices --browser-assets client/dist $offer_flag \
         --browser-scan /tmp/browser-modules.json \
     && cp "rust/target/$target/$PROFILE/graphite-meter-server" /graphite-meter \
     && install -d -m 0700 /tmp/gm-scratch

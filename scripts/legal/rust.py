@@ -68,6 +68,7 @@ class Build:
     out: Path
     browser: tuple[Path, Path] | None = None  # the server's browser build and its module scan
     target_dir: Path | None = None  # Cargo's own under rust/target, for builds that run side by side
+    source_offer: bool = True  # False skips the vendored tarball when only the binary is kept (E2E CI)
 
     @property
     def development(self) -> bool:
@@ -350,7 +351,15 @@ def collect(build: Build) -> Path:
         state = prepare(build)
         executable, actual = build_verify(build, state)
         if not build.development:
-            source_offer(build, state, actual)
+            if build.source_offer:
+                source_offer(build, state, actual)
+            else:
+                assert build.target is not None
+                name = build_name(build.package, build.target)
+                write_changed(
+                    build.out / "SOURCE.txt",
+                    source_txt(Project.read(ROOT).repository, build.version, name, build.target).encode(),
+                )
     except BaseException:
         # A later build must not embed notices whose checks failed.
         (build.out / "LEGAL.txt").unlink(missing_ok=True)
@@ -386,6 +395,7 @@ def parse(arguments: list[str] | None = None) -> tuple[Build, bool]:
     parser.add_argument("--browser-assets", type=Path, help="the server's production browser build")
     parser.add_argument("--browser-scan", type=Path, help="the module scan of that browser build")
     parser.add_argument("--review-template", action="store_true", help="print pending reviews and build nothing")
+    parser.add_argument("--no-source-offer", action="store_true", help="skip building the vendored source-offer archive")
     args = parser.parse_args(arguments)
     workspace = load()
     shipped = workspace.server if args.package == "graphite-meter-server" else workspace.tui
@@ -404,7 +414,7 @@ def parse(arguments: list[str] | None = None) -> tuple[Build, bool]:
     if not out.is_relative_to(ROOT):
         parser.error("--out must lie inside the checkout")
     return Build(PACKAGES[PACKAGES.index(args.package)], target, PROFILES[PROFILES.index(args.profile)],
-                 args.version, out, browser), args.review_template
+                 args.version, out, browser, source_offer=not args.no_source_offer), args.review_template
 
 
 def main() -> None:

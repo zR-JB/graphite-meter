@@ -331,8 +331,12 @@ export async function start(page: Page, fleet: Fleet) {
     async end(timeout = 90_000): Promise<Attempt> {
       await expect.poll(running, { timeout }).toBe(false);
       let record: HistoryRecord | undefined;
-      // A result is saved shortly after the run ends; a start that failed saves none.
-      for (let wait = 0; wait < 20 && (record?.completedAt ?? -1) < startedAt; wait++) {
+      // A result is saved shortly after the run ends; a start that stayed idle saves none.
+      const phase = await page.evaluate<string>(
+        () => document.getElementById("console")?.dataset.phase ?? "",
+      );
+      const attempts = phase === "idle" ? 1 : 20;
+      for (let wait = 0; wait < attempts && (record?.completedAt ?? -1) < startedAt; wait++) {
         if (wait) await Bun.sleep(100);
         record = await page.evaluate(readLatest, HISTORY_DB);
       }

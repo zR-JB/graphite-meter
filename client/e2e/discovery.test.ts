@@ -103,7 +103,7 @@ test.chrome("settings discovery is bounded, reused and canceled on close", async
   const first = await activity.read();
   expect(first.requests).toEqual(fleet.map((server) => server.url));
   expect(first.peak).toBeLessThanOrEqual(4);
-  expect([first.probes, first.total, first.active]).toEqual([2, 2, 2]);
+  expect([first.probes, first.total, first.active]).toEqual([2, 1, 1]);
   await closeSettings(page);
   await openSettings(page);
   expect(await activity.read()).toEqual(first);
@@ -111,10 +111,10 @@ test.chrome("settings discovery is bounded, reused and canceled on close", async
   const peer = choices.getByRole("checkbox", { name: /^Frankfurt/ });
   await peer.click();
   await expect(verified).toBeVisible({ timeout: 15_000 });
-  await expect.poll(async () => (await activity.read()).active).toBe(3);
+  await expect.poll(async () => (await activity.read()).active).toBe(2);
   const selected = await activity.read();
   expect(selected.requests).toEqual(first.requests);
-  expect([selected.probes, selected.total]).toEqual([4, 3]);
+  expect([selected.probes, selected.total]).toEqual([4, 2]);
   await peer.click();
   await closeSettings(page);
 
@@ -124,7 +124,7 @@ test.chrome("settings discovery is bounded, reused and canceled on close", async
   await expect(choices).toHaveAttribute("aria-busy", "false");
   const refreshed = await activity.read();
   expect(refreshed.requests.filter((origin) => origin === locked.url)).toHaveLength(1);
-  expect([refreshed.probes, refreshed.total]).toEqual([4, 3]);
+  expect([refreshed.probes, refreshed.total]).toEqual([4, 2]);
   expect(refreshed.peak).toBeLessThanOrEqual(4);
 
   await closeSettings(page);

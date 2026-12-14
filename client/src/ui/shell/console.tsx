@@ -52,7 +52,13 @@ export function mountConsole(
 ): { shell: Shell; dispose(): void } {
   const [shell, dispose] = scope(() => {
     markDocument(app.preferences);
-    const frame = (<main id="console" data-phase={app.run.phase} />) as HTMLElement;
+    const frame = (
+      <main
+        id="console"
+        data-phase={app.run.phase}
+        data-readiness={() => (app.blocker() ? "blocked" : app.servers.selectionState())}
+      />
+    ) as HTMLElement;
     // In the page first, so the layout starts from the console's real width.
     root.append(frame);
     onCleanup(() => frame.remove());
