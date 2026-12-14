@@ -65,18 +65,37 @@ fn fail(error: &str) -> ExitCode {
 
 /// The interface when `interactive`, else one run of `config` and its report; `kept` is the remembered server.
 fn run(config: Config, kept: Option<Origin>, interactive: bool) -> io::Result<ExitCode> {
+    use graphite_meter_client::model::Stage;
+
     let cpus = std::thread::available_parallelism().map_or(1, usize::from);
     let explicit_workers = std::env::var_os("TOKIO_WORKER_THREADS").is_some_and(|v| !v.is_empty());
-    let mut runtime = tokio::runtime::Builder::new_multi_thread();
-    if !explicit_workers {
-        runtime.worker_threads(cpus.min(2));
-    }
-    let runtime = runtime.enable_all().build()?;
-    let pool = Arc::new(if explicit_workers {
-        Pool::probing(runtime.handle())?
+    let probing = interactive || config.loaded_latency || config.stages.contains(&Stage::Latency);
+    let (runtime, pool) = if explicit_workers {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .thread_stack_size(graphite_meter_net::WORKER_STACK_BYTES)
+            .enable_all()
+            .build()?;
+        let pool = Pool::probing(runtime.handle())?;
+        (runtime, pool)
     } else {
-        Pool::probing_workers(runtime.handle(), cpus)?
-    });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .thread_stack_size(graphite_meter_net::WORKER_STACK_BYTES)
+            .enable_all()
+            .build()?;
+        let workers = if interactive {
+            cpus.min(4)
+        } else {
+            let streams = config
+                .streams
+                .forced
+                .map_or(config.streams.auto, usize::from);
+            let servers = config.servers.len().max(1);
+            (streams.saturating_mul(servers)).clamp(1, 6).min(cpus)
+        };
+        let pool = Pool::workers(workers, probing)?;
+        (runtime, pool)
+    };
+    let pool = Arc::new(pool);
     runtime.block_on(async {
         let terminal = io::stdout().is_terminal();
         let signals = signals(!interactive)?;

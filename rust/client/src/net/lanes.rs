@@ -79,18 +79,31 @@ pub struct Lanes {
     failed: Option<Fault>,
 }
 
+#[repr(align(64))]
+#[derive(Default)]
+struct LaneBytes(AtomicU64);
+
 #[derive(Default)]
 struct Tally {
-    bytes: AtomicU64,
+    lanes: Vec<LaneBytes>,
     ready: AtomicUsize,
     /// Each lane's failure while it retries without moving bytes.
     retrying: Mutex<Vec<Option<Failure>>>,
     session: watch::Sender<Option<Arc<Session>>>,
+    #[cfg(target_os = "linux")]
+    send_scope: Arc<graphite_meter_net::lowat::SendPacingScope>,
 }
 
 impl Tally {
     fn retrying(&self, lane: usize, failure: Option<Failure>) {
         lock(&self.retrying)[lane] = failure;
+    }
+
+    fn total_bytes(&self) -> u64 {
+        self.lanes
+            .iter()
+            .map(|lane| lane.0.load(Ordering::Relaxed))
+            .sum()
     }
 }
 
@@ -114,6 +127,7 @@ impl Lanes {
             _ => MAX_LANE_STREAMS,
         };
         let tally = Arc::new(Tally {
+            lanes: (0..count).map(|_| LaneBytes::default()).collect(),
             retrying: Mutex::new(vec![None; count]),
             ..Tally::default()
         });
@@ -171,7 +185,7 @@ impl Lanes {
 
     /// Payload bytes the download lanes consumed; upload lanes count none, as the receiver counts uploads.
     pub fn bytes(&self) -> u64 {
-        self.tally.bytes.load(Ordering::Relaxed)
+        self.tally.total_bytes()
     }
 
     /// Every lane opened once: a download its first answer, an upload its first request.
@@ -212,9 +226,13 @@ impl Lanes {
     }
 }
 
-/// A random block, so no hop compresses the upload; a host without randomness cannot measure and panics.
+/// A shared heap-allocated random block so no hop compresses uploads and no thread faults 256 KiB of stack.
 fn block() -> Bytes {
-    Bytes::copy_from_slice(&graphite_meter_net::random::<BLOCK_BYTES>())
+    use std::sync::OnceLock;
+    static BLOCK: OnceLock<Bytes> = OnceLock::new();
+    BLOCK
+        .get_or_init(|| Bytes::from(graphite_meter_net::random_vec(BLOCK_BYTES)))
+        .clone()
 }
 
 /// A group's shared connection or session, replaced one dial at a time once unusable.
@@ -268,6 +286,7 @@ struct Lane<'a> {
     number: usize,
     announced: bool,
     moved: bool,
+    received_total: u64,
     sent: Arc<AtomicU64>,
     #[cfg(target_os = "linux")]
     fallback: bool,
@@ -280,6 +299,7 @@ impl<'a> Lane<'a> {
             number,
             announced: false,
             moved: false,
+            received_total: 0,
             sent: Arc::default(),
             #[cfg(target_os = "linux")]
             fallback: false,
@@ -295,7 +315,10 @@ impl<'a> Lane<'a> {
     fn received(&mut self, bytes: u64) {
         if bytes > 0 {
             self.moved = true;
-            self.tally.bytes.fetch_add(bytes, Ordering::Relaxed);
+            self.received_total = self.received_total.saturating_add(bytes);
+            if let Some(slot) = self.tally.lanes.get(self.number) {
+                slot.0.store(self.received_total, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -398,7 +421,11 @@ impl Group {
                     return direct_upload(socket, client, &request, &self.block, lane).await;
                 }
                 lane.announce();
-                let block = self.block.slice(..(64 << 10));
+                let block = if protocol == Protocol::Http3 {
+                    self.block.clone()
+                } else {
+                    self.block.slice(..(64 << 10))
+                };
                 let payload = || Payload::repeat(block.clone(), lane.sent.clone());
                 let (_conn, mut answer) = open(conn, client, &request, payload).await?;
                 while answer.chunk().await?.is_some() {}
@@ -727,10 +754,12 @@ async fn direct_download(
     lane.received(initial);
     let mut remaining = total - initial;
     // Linux `MSG_TRUNC` never writes to this buffer; one thread-local capacity avoids per-attempt heap churn.
+    const DL_DISCARD_CAP: usize = 2 << 20;
     thread_local! {
         static DL_DISCARD: std::cell::RefCell<Vec<u8>> =
-            std::cell::RefCell::new(Vec::with_capacity(256 << 10));
+            std::cell::RefCell::new(Vec::with_capacity(DL_DISCARD_CAP));
     }
+    graphite_meter_net::lowat::set_quickack(&socket, true);
     let allow_raw = length.is_some()
         && graphite_meter_net::lowat::tcp_path_info(&socket)
             .ok()
@@ -740,18 +769,34 @@ async fn direct_download(
     let mut since_yield: u64 = 0;
     let mut pace_sleep = std::pin::pin!(tokio::time::sleep(PacedSock::PACE));
     while remaining > 0 {
-        let cap = remaining.min(256 << 10) as usize;
-        let received = DL_DISCARD.with_borrow_mut(|discard| paced.recv_trunc(discard, cap));
-        match received {
-            Ok(0) if length.is_none() => break,
-            Ok(n) if n > 0 => {
-                let n = n.min(cap) as u64;
-                remaining -= n;
-                unrecorded += n;
-                if unrecorded >= RECORD_BATCH || length.is_none() {
-                    lane.received(std::mem::take(&mut unrecorded));
+        let step = DL_DISCARD.with_borrow_mut(|discard| {
+            loop {
+                if remaining == 0 {
+                    return Ok(true);
                 }
-                since_yield += n;
+                let cap = remaining.min(DL_DISCARD_CAP as u64) as usize;
+                match paced.recv_trunc(discard, cap) {
+                    Ok(0) if length.is_none() => return Ok(false),
+                    Ok(n) if n > 0 => {
+                        let n = n.min(cap) as u64;
+                        remaining -= n;
+                        unrecorded += n;
+                        if unrecorded >= RECORD_BATCH || length.is_none() {
+                            lane.received(std::mem::take(&mut unrecorded));
+                        }
+                        since_yield += n;
+                        if since_yield >= YIELD_BYTES {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(_) => return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
+                    Err(err) => return Err(err),
+                }
+            }
+        });
+        match step {
+            Ok(false) => break,
+            Ok(true) => {
                 if since_yield >= YIELD_BYTES {
                     since_yield = 0;
                     tokio::task::yield_now().await;
@@ -772,7 +817,7 @@ async fn direct_download(
                     Err(_) => return Err(Fault::Lost),
                 }
             }
-            _ => {
+            Err(_) => {
                 lane.received(unrecorded);
                 return Err(Fault::Lost);
             }
@@ -843,18 +888,62 @@ fn upload_sendfile(block: &[u8]) -> Option<&'static (std::os::fd::OwnedFd, usize
     .as_ref()
 }
 
-/// Direct plain HTTP/1.1 upload using Linux zero-copy `sendfile` and batched readiness waits.
+#[cfg(target_os = "linux")]
+struct ActiveUpload<'a>(&'a graphite_meter_net::lowat::SendPacingScope);
+
+#[cfg(target_os = "linux")]
+impl Drop for ActiveUpload<'_> {
+    fn drop(&mut self) {
+        self.0.leave();
+    }
+}
+
+/// Direct plain HTTP/1.1 upload using Linux zero-copy `sendfile` and paced kernel queueing.
 #[cfg(target_os = "linux")]
 async fn direct_upload(
     mut socket: TcpStream,
     client: &Client,
     request: &Request,
-    block: &[u8],
+    block: &Bytes,
     lane: &mut Lane<'_>,
 ) -> Result<(), Fault> {
+    use graphite_meter_net::lowat::{PacedSendSock, SendOutcome, tcp_path_info};
     use tokio::io::Interest;
 
     const LATE: Fault = Fault::TimedOut("upload answer");
+    const BOUNDED_MIN_RTT_US: u32 = 1_500;
+    const WAN_MIN_RTT_US: u32 = 4_000;
+    const WAN_MULTI_LOWAT: u32 = 256 << 10;
+    const WAN_SINGLE_LOWAT: u32 = 512 << 10;
+    const BOUNDED_LOWAT: u32 = 256 << 10;
+
+    // Initialize the sendfile backing off the async worker before sending headers or starting timers.
+    let block_for_init = block.clone();
+    let sendfile_backing = tokio::task::spawn_blocking(move || upload_sendfile(&block_for_init))
+        .await
+        .ok()
+        .flatten();
+
+    let scope = &*lane.tally.send_scope;
+    scope.enter();
+    let _active = ActiveUpload(scope);
+    let path = tcp_path_info(&socket).ok();
+    let bounded = path.is_some_and(|info| info.min_rtt_us >= BOUNDED_MIN_RTT_US);
+    let wan = path.is_some_and(|info| info.min_rtt_us >= WAN_MIN_RTT_US);
+    let target_lowat = if wan {
+        Some(if scope.count() >= 3 {
+            WAN_MULTI_LOWAT
+        } else {
+            WAN_SINGLE_LOWAT
+        })
+    } else if bounded {
+        Some(BOUNDED_LOWAT)
+    } else {
+        None
+    };
+    let notsent_cap =
+        target_lowat.filter(|&cap| graphite_meter_net::lowat::set_notsent_lowat(&socket, cap));
+
     let head = client.head(request)?;
     let wire = format_h1_request(&head, Some(TRANSFER_BYTES));
     lane.announce();
@@ -863,7 +952,14 @@ async fn direct_upload(
     let mut early_readable = false;
     let head_result = timeout(CONTROL_TIMEOUT, async {
         while head_sent < wire.len() {
-            match socket.try_write(&wire[head_sent..]) {
+            match socket.try_io(Interest::WRITABLE, || {
+                rustix::net::send(
+                    &socket,
+                    &wire[head_sent..],
+                    rustix::net::SendFlags::MORE | rustix::net::SendFlags::NOSIGNAL,
+                )
+                .map_err(std::io::Error::from)
+            }) {
                 Ok(0) => return Err(Fault::Lost),
                 Ok(n) => head_sent += n,
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -887,48 +983,68 @@ async fn direct_upload(
     if !early_readable && matches!(head_result, Ok(Ok(()))) {
         let mut unrecorded: u64 = 0;
         let mut since_yield: u64 = 0;
-        if let Some((fd, tile_len, total_len)) = upload_sendfile(block) {
+        if let Some((fd, tile_len, total_len)) = sendfile_backing {
             let tile_len = *tile_len as u64;
             let total_len = *total_len as u64;
             let mut offset: u64 = 0;
+            let mut paced = PacedSendSock::new_client(socket, wan, bounded, notsent_cap);
+            let mut pace_sleep = std::pin::pin!(tokio::time::sleep(PacedSendSock::MIN_PACE));
             while remaining > 0 {
                 let len = (total_len - offset).min(remaining) as usize;
-                let mut pos = offset;
-                match socket.try_io(Interest::WRITABLE, || {
-                    rustix::fs::sendfile(&socket, fd, Some(&mut pos), len)
-                        .map_err(std::io::Error::from)
-                }) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let n = n as u64;
-                        remaining -= n;
-                        offset = (offset + n) % tile_len;
-                        unrecorded += n;
-                        since_yield += n;
-                        if since_yield >= YIELD_BYTES {
-                            lane.sent
-                                .fetch_add(std::mem::take(&mut unrecorded), Ordering::Relaxed);
-                            since_yield = 0;
-                            tokio::task::yield_now().await;
-                        }
+                let Ok(outcome) = paced.sendfile(fd, offset, len, remaining, scope) else {
+                    break;
+                };
+                let bytes = match outcome {
+                    SendOutcome::Closed | SendOutcome::Readable => break,
+                    SendOutcome::Wrote(n)
+                    | SendOutcome::WroteAndWait(n)
+                    | SendOutcome::WroteAndSleep { bytes: n, .. } => n,
+                    SendOutcome::Writable | SendOutcome::Sleep(_) => 0,
+                };
+                if bytes > 0 {
+                    let n = bytes as u64;
+                    remaining -= n;
+                    offset = (offset + n) % tile_len;
+                    unrecorded += n;
+                    since_yield += n;
+                    if matches!(outcome, SendOutcome::Wrote(_)) && since_yield < YIELD_BYTES {
+                        continue;
                     }
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        if unrecorded > 0 {
-                            lane.sent
-                                .fetch_add(std::mem::take(&mut unrecorded), Ordering::Relaxed);
-                        }
-                        since_yield = 0;
-                        let Ok(ready) = socket.ready(Interest::WRITABLE | Interest::READABLE).await
-                        else {
+                }
+                if unrecorded > 0 {
+                    lane.sent
+                        .fetch_add(std::mem::take(&mut unrecorded), Ordering::Relaxed);
+                }
+                since_yield = 0;
+                if remaining == 0 {
+                    break;
+                }
+                match outcome {
+                    SendOutcome::Wrote(_) => tokio::task::yield_now().await,
+                    SendOutcome::Sleep(wait) | SendOutcome::WroteAndSleep { wait, .. } => {
+                        pace_sleep
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + wait);
+                        (&mut pace_sleep).await;
+                    }
+                    SendOutcome::Writable | SendOutcome::WroteAndWait(_) => {
+                        let Ok(ready) = paced.ready_write_or_read().await else {
                             break;
                         };
                         if ready.is_readable() {
                             break;
                         }
                     }
-                    Err(_) => break,
+                    SendOutcome::Closed | SendOutcome::Readable => break,
                 }
             }
+            if unrecorded > 0 {
+                lane.sent.fetch_add(unrecorded, Ordering::Relaxed);
+            }
+            socket = match paced.into_tokio() {
+                Ok(sock) => sock,
+                Err(_) => return Err(Fault::Lost),
+            };
         } else {
             let mut offset = 0usize;
             while remaining > 0 {
@@ -964,9 +1080,9 @@ async fn direct_upload(
                     Err(_) => break,
                 }
             }
-        }
-        if unrecorded > 0 {
-            lane.sent.fetch_add(unrecorded, Ordering::Relaxed);
+            if unrecorded > 0 {
+                lane.sent.fetch_add(unrecorded, Ordering::Relaxed);
+            }
         }
     } else if head_result.is_err() {
         return Err(LATE);
@@ -1158,7 +1274,7 @@ mod tests {
         };
         let tally = Tally::default();
         let mut lane = Lane::new(&tally, 0);
-        let block = vec![0; 64 << 10];
+        let block = Bytes::from(vec![0; 64 << 10]);
         let upload = direct_upload(socket, &client, &request, &block, &mut lane);
         let (_, answer) = timeout(Duration::from_secs(2), async {
             tokio::join!(refusal, upload)
@@ -1199,7 +1315,10 @@ mod tests {
                 protocol: Protocol::Http1,
             };
             let group = Group {
-                tally: Arc::default(),
+                tally: Arc::new(Tally {
+                    lanes: vec![LaneBytes::default()],
+                    ..Tally::default()
+                }),
                 client: Client::new(false, Arc::new(graphite_meter_net::Pool::inline())),
                 path,
                 work: Work::Download,
@@ -1211,7 +1330,7 @@ mod tests {
                 for count in 1..=2 {
                     group.attempt(&mut lane).await.unwrap();
                     assert_eq!(lane.fallback, fallback);
-                    assert_eq!(group.tally.bytes.load(Ordering::Relaxed), count * 11);
+                    assert_eq!(group.tally.total_bytes(), count * 11);
                 }
             };
             timeout(Duration::from_secs(2), async {

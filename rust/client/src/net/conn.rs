@@ -135,6 +135,7 @@ impl Conn {
         let (sender, driver) = http2::Builder::new(TokioExecutor::new())
             .timer(TokioTimer::new())
             .max_frame_size(H2_FRAME_BYTES)
+            .max_send_buf_size(1 << 20)
             .initial_stream_window_size(H2_STREAM_WINDOW)
             .initial_connection_window_size(H2_CONNECTION_WINDOW)
             .keep_alive_interval(H2_KEEP_ALIVE)
