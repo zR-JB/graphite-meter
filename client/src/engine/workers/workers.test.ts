@@ -310,7 +310,7 @@ test("a reopened upload lane respects its share of the POST budget", async () =>
     sent.length = 0;
     lane.send({ ...UPLOAD, sharing });
     await elapse(30);
-    expect(sent.at(-1)).toBe(Math.floor((192 * 1024 ** 2) / sharing));
+    expect(sent.at(-1)).toBe(Math.floor((128 * 1024 ** 2) / sharing));
   }
 });
 

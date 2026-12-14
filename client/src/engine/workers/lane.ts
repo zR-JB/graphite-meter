@@ -131,21 +131,22 @@ async function upload(
   { url, request, streams, sharing, rttMs, lane }: Extract<LaneCommand, { type: "upload" }>,
   signal: AbortSignal,
 ): Promise<LaneReport> {
+  const chromium =
+    typeof navigator !== "undefined" && /Chrom(?:e|ium)\//i.test(navigator.userAgent);
   const largest = largestPost(
     streams,
     sharing,
     (navigator as { deviceMemory?: number }).deviceMemory,
+    chromium,
   );
   if (body.size !== largest) {
     const block = new Blob([randomBlock()]);
     const initial = repeated(block, largest);
     body = initial;
-    if (typeof navigator !== "undefined" && /Firefox\//.test(navigator.userAgent)) {
-      const part = repeated(block, partBytes(largest));
-      void new Response(part)
-        .blob()
-        .then((file) => body === initial && (body = repeated(file, largest)), ignore);
-    }
+    const part = repeated(block, partBytes(largest));
+    void new Response(part)
+      .blob()
+      .then((file) => body === initial && (body = repeated(file, largest)), ignore);
   }
   const spread = laneSpread(lane, streams);
   let bytes =

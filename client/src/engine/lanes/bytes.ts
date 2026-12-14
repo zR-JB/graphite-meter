@@ -158,14 +158,18 @@ const MAX_PARTS = 8;
 export const partBytes = (largest: number) =>
   Math.max(1, Math.ceil(largest / (MAX_PARTS * BLOCK_BYTES))) * BLOCK_BYTES;
 
-/** Without a memory estimate, all servers share the same upload budget. */
+/** A lane's share of a posting budget by device memory; plain HTTP hides deviceMemory in Chromium while Firefox stalls larger POSTs. */
 export function largestPost(
   streams: number,
   sharing: number,
   deviceMemory: number | undefined,
+  chromium = false,
 ): number {
-  const lanes = deviceMemory === undefined ? sharing : streams;
-  const poolMiB =
-    deviceMemory === undefined ? 192 : deviceMemory <= 2 ? 16 : deviceMemory <= 4 ? 24 : 256;
+  const [poolMiB, lanes] =
+    deviceMemory === undefined
+      ? chromium
+        ? [256, streams]
+        : [128, sharing]
+      : [deviceMemory <= 2 ? 16 : deviceMemory <= 4 ? 24 : 256, streams];
   return Math.max(2 * MIB, Math.floor((poolMiB * MIB) / Math.max(1, lanes)));
 }

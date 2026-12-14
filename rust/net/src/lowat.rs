@@ -597,6 +597,8 @@ pub struct PacedSendSock {
     since_wmem_check: u64,
     last_acked: Option<(Instant, u64)>,
     last_raw_acked: u64,
+    last_raw_retrans: u32,
+    raw_loss_wakes: u8,
     rate_bps: u64,
     raw_burst: u64,
     raw_refill_floor: u64,
@@ -673,6 +675,8 @@ impl PacedSendSock {
             since_wmem_check: 0,
             last_acked: None,
             last_raw_acked: 0,
+            last_raw_retrans: 0,
+            raw_loss_wakes: 0,
             rate_bps: 0,
             raw_burst: 0,
             raw_refill_floor: 0,
@@ -682,6 +686,19 @@ impl PacedSendSock {
             pace: Self::MIN_PACE,
             stalls: 0,
         }
+    }
+
+    fn low_loss_for_dereg(info: &TcpPathInfo, min_cwnd: u32) -> bool {
+        info.snd_cwnd >= min_cwnd
+            && u64::from(info.total_retrans) * 500 <= u64::from(info.segs_out)
+            && (info.total_retrans <= 8
+                || u64::from(info.total_retrans) * 2000 <= u64::from(info.segs_out))
+    }
+
+    fn should_exit_raw_for_loss(info: &TcpPathInfo, raw_loss_wakes: u8) -> bool {
+        info.total_retrans > 0
+            && (raw_loss_wakes >= 2 || info.total_retrans >= 12)
+            && u64::from(info.total_retrans) * 2000 > u64::from(info.segs_out)
     }
 
     pub fn is_raw(&self) -> bool {
@@ -804,6 +821,8 @@ impl PacedSendSock {
         self.pace = initial_pace;
         self.raw_burst = 0;
         self.last_raw_acked = info.bytes_acked;
+        self.last_raw_retrans = info.total_retrans;
+        self.raw_loss_wakes = 0;
         self.queued_after_refill = u64::from(info.notsent_bytes);
         self.stalls = 0;
         Ok(true)
@@ -844,9 +863,11 @@ impl PacedSendSock {
                     self.reattach()?;
                     return Ok(SendOutcome::Writable);
                 }
-                if info.total_retrans > 0
-                    && u64::from(info.total_retrans) * 2000 > u64::from(info.segs_out)
-                {
+                if info.total_retrans > self.last_raw_retrans {
+                    self.last_raw_retrans = info.total_retrans;
+                    self.raw_loss_wakes = self.raw_loss_wakes.saturating_add(1);
+                }
+                if Self::should_exit_raw_for_loss(&info, self.raw_loss_wakes) {
                     self.reattach()?;
                     return Ok(SendOutcome::Writable);
                 }
@@ -1168,27 +1189,23 @@ impl PacedSendSock {
                 if self.steady_refills >= needed_refills {
                     if let Some(SockState::Tokio(tok)) = self.sock.as_ref()
                         && let Ok(info) = tcp_path_info(tok)
+                        && Self::low_loss_for_dereg(&info, min_cwnd)
+                        && info.notsent_bytes >= (min_burst as u32)
+                        && self.enter_raw_from_tokio(
+                            &info,
+                            moved,
+                            Some(dt.as_micros()),
+                            Self::MIN_PACE,
+                        )?
                     {
-                        let low_loss_dereg = info.snd_cwnd >= min_cwnd
-                            && u64::from(info.total_retrans) * 2000 <= u64::from(info.segs_out);
-                        if low_loss_dereg
-                            && info.notsent_bytes >= (min_burst as u32)
-                            && self.enter_raw_from_tokio(
-                                &info,
-                                moved,
-                                Some(dt.as_micros()),
-                                Self::MIN_PACE,
-                            )?
-                        {
-                            return Ok(if wrote > 0 {
-                                SendOutcome::WroteAndSleep {
-                                    bytes: wrote,
-                                    wait: self.pace,
-                                }
-                            } else {
-                                SendOutcome::Sleep(self.pace)
-                            });
-                        }
+                        return Ok(if wrote > 0 {
+                            SendOutcome::WroteAndSleep {
+                                bytes: wrote,
+                                wait: self.pace,
+                            }
+                        } else {
+                            SendOutcome::Sleep(self.pace)
+                        });
                     }
                     self.steady_refills = 0;
                 }
@@ -1220,6 +1237,7 @@ impl PacedSendSock {
             self.since_wmem_check = 0;
             self.steady_refills = 0;
             self.cubic_short_rtt = false;
+            self.raw_loss_wakes = 0;
             self.stalls = 0;
         }
         Ok(())
@@ -1553,5 +1571,42 @@ mod tests {
             SendOutcome::Writable | SendOutcome::Closed
         ));
         assert!(!paced.is_raw());
+    }
+
+    #[test]
+    fn loss_guards_tolerate_isolated_slow_start_drops_but_exit_on_sustained_loss() {
+        let info = |retrans, segs, cwnd| TcpPathInfo {
+            delivery_bytes_per_sec: 0,
+            bytes_acked: 0,
+            busy_us: 0,
+            state: 1,
+            rtt_us: 20_000,
+            min_rtt_us: 20_000,
+            snd_cwnd: cwnd,
+            total_retrans: retrans,
+            segs_out: segs,
+            notsent_bytes: 256 << 10,
+        };
+        // Clean fq_codel slow-start overshoot (4–8 drops over 5k–10k segs): stays eligible and does not exit on 1 wake.
+        assert!(PacedSendSock::low_loss_for_dereg(&info(6, 5_000, 120), 64));
+        assert!(!PacedSendSock::should_exit_raw_for_loss(
+            &info(6, 5_000, 120),
+            1
+        ));
+        // Sustained 0.1% loss: repeated loss wakes or >= 12 drops above 0.05% exit Raw mode and block re-entry.
+        assert!(PacedSendSock::should_exit_raw_for_loss(
+            &info(6, 5_000, 120),
+            2
+        ));
+        assert!(PacedSendSock::should_exit_raw_for_loss(
+            &info(12, 12_000, 120),
+            1
+        ));
+        assert!(!PacedSendSock::low_loss_for_dereg(
+            &info(12, 12_000, 120),
+            64
+        ));
+        // Low cwnd always blocks deregistration.
+        assert!(!PacedSendSock::low_loss_for_dereg(&info(0, 5_000, 40), 64));
     }
 }
