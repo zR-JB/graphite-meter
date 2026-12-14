@@ -140,22 +140,21 @@ export function Horizon(props: {
         ctx.restore();
         return;
       }
-      if (!fade) {
-        fade = ctx.createLinearGradient(left ? 0 : w, 0, left ? w : 0, 0);
-        fade.addColorStop(0, "transparent");
-        fade.addColorStop(0.16, "#000");
-        fade.addColorStop(0.58, "#000");
-        fade.addColorStop(1, "transparent");
-      }
-      if (ink !== color) {
+      if (!fade || ink !== color) {
         let resolved = themeColors.get(color);
         if (!resolved) {
           canvas.dataset.tone = color;
           resolved = getComputedStyle(canvas).color;
           themeColors.set(color, resolved);
         }
+        // Fade outer and inner edges directly in path-space strokeStyle instead of a full-canvas destination-in pass.
+        fade = ctx.createLinearGradient(320, 0, 0, 0);
+        fade.addColorStop(0, "transparent");
+        fade.addColorStop(0.16, resolved);
+        fade.addColorStop(0.58, resolved);
+        fade.addColorStop(1, "transparent");
         ctx.lineCap = "round";
-        ctx.strokeStyle = resolved;
+        ctx.strokeStyle = fade;
         ink = color;
       }
       ctx.clearRect(0, 0, w, h);
@@ -170,11 +169,6 @@ export function Horizon(props: {
         ctx.globalAlpha = i < 0 ? 0.08 : i ? 0.7 * (1 - t) ** 1.4 + 0.045 : 0.96;
         ctx.stroke(source);
       }
-      ctx.restore();
-      ctx.save();
-      ctx.globalCompositeOperation = "destination-in";
-      ctx.fillStyle = fade;
-      ctx.fillRect(0, 0, w, h);
       ctx.restore();
       if (left) {
         leftSource = source;
@@ -211,7 +205,11 @@ export function Horizon(props: {
       }
       if (motion && delta === 0) return;
       motion?.cancel();
-      motion = canvas.animate(travelFrames, { duration: 3 * interval, fill: "both" });
+      motion = canvas.animate(travelFrames, {
+        duration: 3 * interval,
+        easing: "steps(18, jump-none)",
+        fill: "both",
+      });
       motion.startTime = Number(now) - interval;
     });
     onCleanup(() => motion?.cancel());

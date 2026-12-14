@@ -79,22 +79,24 @@ test("a lane takes its total at each 250 ms edge from the window's opening and r
   expect(reported.at(-1)).toEqual([0, [3_200, 3_200]]);
 });
 
-test("upload lanes share one budget across servers when device memory is unknown", () => {
-  for (const [lanes, sharing, deviceMemory, expected] of [
-    [1, 3, 8, 256 * MiB],
-    [4, 4, 8, 64 * MiB],
-    [4, 4, 2, 4 * MiB],
-    [4, 4, 4, 6 * MiB],
-    [16, 16, 2, 2 * MiB],
-    [0, 0, 8, 256 * MiB],
-    [1, 1, undefined, 192 * MiB],
-    [6, 6, undefined, 32 * MiB],
-    [1, 3, undefined, 64 * MiB],
-    [128, 128, undefined, 2 * MiB],
+test("upload lanes size POSTs by device memory, keeping Chromium fast on plain HTTP and Firefox below its stall cliff", () => {
+  for (const [lanes, sharing, deviceMemory, chromium, expected] of [
+    [1, 3, 8, false, 256 * MiB],
+    [4, 4, 8, false, 64 * MiB],
+    [4, 4, 2, true, 4 * MiB],
+    [4, 4, 4, true, 6 * MiB],
+    [16, 16, 2, false, 2 * MiB],
+    [0, 0, 8, false, 256 * MiB],
+    [1, 1, undefined, false, 128 * MiB],
+    [6, 6, undefined, false, Math.floor((128 * MiB) / 6)],
+    [1, 3, undefined, false, Math.floor((128 * MiB) / 3)],
+    [6, 6, undefined, true, Math.floor((256 * MiB) / 6)],
+    [6, 12, undefined, true, Math.floor((256 * MiB) / 6)],
+    [128, 128, undefined, false, 2 * MiB],
   ] as const)
     expect(
-      largestPost(lanes, sharing, deviceMemory),
-      `${lanes} of ${sharing} lanes, ${deviceMemory} GB`,
+      largestPost(lanes, sharing, deviceMemory, chromium),
+      `${lanes} of ${sharing} lanes, ${deviceMemory} GB, chromium=${chromium}`,
     ).toBe(expected);
 });
 

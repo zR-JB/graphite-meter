@@ -408,6 +408,8 @@
       color: var(--tone);
       transform-origin: right;
       pointer-events: none;
+      contain: strict;
+      will-change: transform;
     }
     & span:first-child canvas[data-tone="upload"],
     & span:last-child canvas:not([data-tone="upload"]) {
