@@ -6,14 +6,14 @@ import { downloadRefused, lost, refused } from "../lanes/endings";
 
 /** A POST sends for at least this long: each answer idles its lane for a turnaround the other lanes cannot fully cover. */
 const TARGET_POST_MS = 2_000;
-/** Longest POST target on high-RTT links: bounds ramp & stop latency while keeping 160 ms turnaround overhead ~3%. */
-const MAX_POST_MS = 5_000;
-/** Round trips a POST sends for, as each answer idles its lane for about one: keeps high-RTT lanes ≥ 96% busy. */
-const TURNAROUNDS = 30;
+/** Longest POST target on high-RTT links: bounds ramp & stop latency while keeping 160 ms turnaround overhead ~2%. */
+const MAX_POST_MS = 8_000;
+/** Round trips a POST sends for, as each answer idles its lane for about one: keeps high-RTT lanes ≥ 97% busy. */
+const TURNAROUNDS = 45;
 /** The first and smallest POST, below which per-request overhead dominates. */
 const MIN_POST_BYTES = 128 * 1024;
 /** Initial POST size on high-RTT paths (>= 80 ms) so ramp completes inside warmup without oversized tail POSTs. */
-const HIGH_RTT_POST_BYTES = 512 * 1024;
+const HIGH_RTT_POST_BYTES = 1024 * 1024;
 const HIGH_RTT_MS = 80;
 /** Bodies last at least this long: while the stage's end is unknown, so the last ends in its warmup, and past its end, so a stop waits for one. */
 const SHORT_BODY_MS = 250;

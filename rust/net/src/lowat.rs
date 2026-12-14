@@ -613,7 +613,7 @@ impl PacedSendSock {
     const MAX_PACE_MULTI: Duration = Duration::from_millis(100);
     const TOKIO_WMEM_STEP: u64 = 256 << 10;
     const TOKIO_WMEM_CAP_BOUNDED: u64 = 1536 << 10;
-    const LOCAL_WMEM_STEP: u64 = 256 << 10;
+    const LOCAL_WMEM_STEP: u64 = 512 << 10;
     const LOCAL_WMEM_CAP: u64 = 512 << 10;
     const LOCAL_WMEM_PAUSE: Duration = Duration::from_micros(200);
     const RATE_WINDOW: Duration = Duration::from_millis(100);
@@ -841,6 +841,12 @@ impl PacedSendSock {
                 const TCP_ESTABLISHED: u8 = 1;
                 const TCP_CLOSE_WAIT: u8 = 8;
                 if info.state != TCP_ESTABLISHED && info.state != TCP_CLOSE_WAIT {
+                    self.reattach()?;
+                    return Ok(SendOutcome::Writable);
+                }
+                if info.total_retrans > 0
+                    && u64::from(info.total_retrans) * 2000 > u64::from(info.segs_out)
+                {
                     self.reattach()?;
                     return Ok(SendOutcome::Writable);
                 }
@@ -1164,7 +1170,7 @@ impl PacedSendSock {
                         && let Ok(info) = tcp_path_info(tok)
                     {
                         let low_loss_dereg = info.snd_cwnd >= min_cwnd
-                            && u64::from(info.total_retrans) * 500 <= u64::from(info.segs_out);
+                            && u64::from(info.total_retrans) * 2000 <= u64::from(info.segs_out);
                         if low_loss_dereg
                             && info.notsent_bytes >= (min_burst as u32)
                             && self.enter_raw_from_tokio(
