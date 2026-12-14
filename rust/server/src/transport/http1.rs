@@ -3,6 +3,11 @@
 #[cfg(target_os = "linux")]
 mod plain;
 
+pub(crate) fn release_thread_scratch() {
+    #[cfg(target_os = "linux")]
+    plain::release_thread_scratch();
+}
+
 #[cfg(target_os = "linux")]
 use super::lowat::{BulkRead, UPLOAD_READ_MIN, tcp_path_info};
 use super::{
@@ -165,7 +170,7 @@ impl Http1 {
         });
         let mut io = Io::new(stream, shared.clone(), start + EXCHANGE_BOUND);
         io.prefix = io::Cursor::new(prefix);
-        io.sendfile = self.app.download_sendfile();
+        io.sendfile = self.app.download_sendfile_ready();
         let bus = Bus::default();
         let service = {
             let (app, bus, shared) = (self.app.clone(), bus.clone(), shared.clone());
@@ -212,6 +217,7 @@ impl Http1 {
         let io = parts.io.into_inner();
         let mut leftover = parts.read_buf.to_vec();
         leftover.extend_from_slice(io.prefix.chunk());
+        let feed_was_on = io.feed;
         let mut socket = io.inner;
 
         let upgraded = lock(&bus).take();
@@ -225,6 +231,9 @@ impl Http1 {
             return None;
         }
         if ok && returned_idle && !shutdown.is_cancelled() {
+            if feed_was_on {
+                Feed::bound(&mut socket, false);
+            }
             return Some((socket, leftover));
         }
         let _ = socket.shutdown().await;

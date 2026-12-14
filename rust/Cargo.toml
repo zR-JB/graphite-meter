@@ -108,6 +108,8 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.graphite-meter-http3]
 opt-level = 3
+[profile.release.package.graphite-meter-net]
+opt-level = 3
 [profile.release.package.h2]
 opt-level = 3
 [profile.release.package.mio]
@@ -117,6 +119,8 @@ opt-level = 3
 [profile.release.package.noq-proto]
 opt-level = 3
 [profile.release.package.noq-udp]
+opt-level = 3
+[profile.release.package.rustix]
 opt-level = 3
 [profile.release.package.aws-lc-rs]
 opt-level = 3

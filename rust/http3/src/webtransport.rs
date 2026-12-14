@@ -56,11 +56,28 @@ async fn unless_ended<T>(
     session: &watch::Receiver<Phase>,
     work: impl Future<Output = T>,
 ) -> Result<T, Error> {
-    let gone = session.borrow().is_ended();
+    if session.borrow().is_ended() {
+        return Err(Error::SessionEnded);
+    }
     tokio::select! {
         biased;
-        done = work, if !gone => Ok(done),
+        done = work => Ok(done),
         _ = async { session.clone().wait_for(Phase::is_ended).await.map(drop) } => Err(Error::SessionEnded),
+    }
+}
+
+/// Mutable-receiver variant for hot stream loops: avoids cloning the `watch::Receiver` on `Pending`.
+async fn unless_ended_mut<T>(
+    session: &mut watch::Receiver<Phase>,
+    work: impl Future<Output = T>,
+) -> Result<T, Error> {
+    if session.borrow().is_ended() {
+        return Err(Error::SessionEnded);
+    }
+    tokio::select! {
+        biased;
+        done = work => Ok(done),
+        _ = session.wait_for(Phase::is_ended) => Err(Error::SessionEnded),
     }
 }
 
@@ -731,7 +748,7 @@ impl RecvStream {
             chunks[0] = std::mem::take(first);
             Ok(Some(1))
         };
-        let Ok(read) = unless_ended(&self.session, read).await else {
+        let Ok(read) = unless_ended_mut(&mut self.session, read).await else {
             self.stop(Code::WT_SESSION_GONE);
             return Err(Error::SessionEnded);
         };
@@ -787,19 +804,19 @@ impl SendStream {
         Ok(opened)
     }
 
-    fn stream(&mut self) -> Result<(&mut noq::SendStream, &watch::Receiver<Phase>), Error> {
+    fn stream(&mut self) -> Result<(&mut noq::SendStream, &mut watch::Receiver<Phase>), Error> {
         if self.session.borrow().is_ended() {
             return Err(Error::SessionEnded);
         }
         Ok((
             &mut self.lane.as_mut().expect("open stream").stream,
-            &self.session,
+            &mut self.session,
         ))
     }
 
     pub async fn write_all(&mut self, bytes: &[u8]) -> Result<(), Error> {
         let (stream, session) = self.stream()?;
-        Ok(unless_ended(session, stream.write_all(bytes)).await??)
+        Ok(unless_ended_mut(session, stream.write_all(bytes)).await??)
     }
 
     /// noq keeps `chunk` uncopied, charged by length, so it must not pin a larger buffer.
@@ -808,7 +825,7 @@ impl SendStream {
         let mut unwritten = &mut chunks[..];
         while !unwritten.is_empty() {
             let (stream, session) = self.stream()?;
-            unless_ended(session, stream.write_leased_chunks(&mut unwritten)).await??;
+            unless_ended_mut(session, stream.write_leased_chunks(&mut unwritten)).await??;
         }
         Ok(())
     }

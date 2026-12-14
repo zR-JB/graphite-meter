@@ -2,15 +2,17 @@
 
 use super::{Meter, Transfer};
 use crate::limits::{Budget, Lease};
+#[cfg(target_os = "linux")]
+use crate::{lock, peer::ClientKey};
 use bytes::Bytes;
+#[cfg(target_os = "linux")]
+use graphite_meter_net::lowat::SendPacingScope;
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use std::{
+    collections::HashMap,
     os::fd::OwnedFd,
-    sync::{
-        OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Mutex, OnceLock},
 };
 use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -29,32 +31,66 @@ pub(crate) const SENDFILE_BYTES: usize = TILES * BLOCK_BYTES;
 pub(crate) struct Sendfile {
     backing: Bytes,
     pub file: OwnedFd,
-    active: AtomicUsize,
+    clients: Mutex<HashMap<ClientKey, Arc<SendPacingScope>>>,
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) struct ActiveDownload<'a>(&'a AtomicUsize);
+pub(crate) struct ActiveDownload<'a> {
+    owner: &'a Sendfile,
+    key: Option<ClientKey>,
+    scope: Arc<SendPacingScope>,
+}
 
 #[cfg(target_os = "linux")]
 impl ActiveDownload<'_> {
-    pub fn count(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
+    pub fn scope(&self) -> &SendPacingScope {
+        &self.scope
     }
 }
 
 #[cfg(target_os = "linux")]
 impl Drop for ActiveDownload<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        if self.scope.leave() == 0
+            && let Some(key) = &self.key
+        {
+            let mut clients = lock(&self.owner.clients);
+            if clients
+                .get(key)
+                .is_some_and(|entry| Arc::ptr_eq(entry, &self.scope))
+            {
+                clients.remove(key);
+            }
+        }
     }
 }
 
 #[cfg(target_os = "linux")]
 impl Sendfile {
-    /// Registers an active plain-TCP download lane so socket memory budgets can share the link.
-    pub fn enter(&self) -> ActiveDownload<'_> {
-        self.active.fetch_add(1, Ordering::Relaxed);
-        ActiveDownload(&self.active)
+    /// Registers an active plain-TCP download lane scoped to its owning client so unrelated
+    /// clients never share pacing state or memory budgets.
+    pub fn enter(&self, key: Option<ClientKey>) -> ActiveDownload<'_> {
+        let scope = match &key {
+            Some(client) => {
+                let mut clients = lock(&self.clients);
+                let scope = clients
+                    .entry(client.clone())
+                    .or_insert_with(|| Arc::new(SendPacingScope::new()))
+                    .clone();
+                scope.enter();
+                scope
+            }
+            None => {
+                let scope = Arc::new(SendPacingScope::new());
+                scope.enter();
+                scope
+            }
+        };
+        ActiveDownload {
+            owner: self,
+            key,
+            scope,
+        }
     }
 
     /// Returns the backing fd and byte offset when `slice` points into the shared download block.
@@ -170,10 +206,16 @@ impl Block {
                 Some(Arc::new(Sendfile {
                     backing: self.bytes.clone(),
                     file,
-                    active: AtomicUsize::new(0),
+                    clients: Mutex::new(HashMap::new()),
                 }))
             })
             .clone()
+    }
+
+    /// Returns an already-initialized sendfile backing without performing blocking disk I/O.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn sendfile_ready(&self) -> Option<Arc<Sendfile>> {
+        self.sendfile.get().and_then(Clone::clone)
     }
 
     /// Opens a source of `bytes` payload bytes, one running transfer of the meter while any of its clones lives.

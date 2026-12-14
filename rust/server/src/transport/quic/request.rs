@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 
-const FRAME_BYTES: usize = 16 << 10;
+const FRAME_BYTES: usize = 256 << 10;
 /// Large replies past this many on one connection yield to their siblings after each frame.
 const FAIRNESS_REPLIES: usize = 16;
 /// Replies larger than this count toward a connection's fairness bound.

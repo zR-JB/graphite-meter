@@ -29,6 +29,7 @@ struct FastHead {
 
 enum FastKind {
     Upload(u64),
+    ChunkedUpload,
     Download,
     Probe,
 }
@@ -99,14 +100,25 @@ fn parse_fast_head(buf: &[u8], split: usize) -> Option<FastHead> {
         .uri(uri)
         .version(Version::HTTP_11);
     let mut content_length: Option<u64> = None;
+    let mut chunked = false;
     let mut close = false;
     for header in req.headers {
         let name = HeaderName::from_bytes(header.name.as_bytes()).ok()?;
         let value = HeaderValue::from_bytes(header.value).ok()?;
-        if name == header::TRANSFER_ENCODING || name == header::EXPECT || name == header::UPGRADE {
+        if name == header::EXPECT || name == header::UPGRADE {
             return None;
         }
-        if name == header::CONTENT_LENGTH {
+        if name == header::TRANSFER_ENCODING {
+            if chunked
+                || !value
+                    .as_bytes()
+                    .trim_ascii()
+                    .eq_ignore_ascii_case(b"chunked")
+            {
+                return None;
+            }
+            chunked = true;
+        } else if name == header::CONTENT_LENGTH {
             if content_length.is_some() {
                 return None;
             }
@@ -116,15 +128,21 @@ fn parse_fast_head(buf: &[u8], split: usize) -> Option<FastHead> {
         }
         builder = builder.header(name, value);
     }
+    if chunked && content_length.is_some() {
+        return None;
+    }
     let request = builder.body(Body::empty()).ok()?;
     let length = content_length.unwrap_or(0);
     let path = request.uri().path();
     let kind = match *request.method() {
+        Method::POST if path == Route::Upload.path() && chunked => FastKind::ChunkedUpload,
         Method::POST if path == Route::Upload.path() && length >= MIN_FAST_UPLOAD => {
             FastKind::Upload(length)
         }
-        Method::GET if path == Route::Download.path() && length == 0 => FastKind::Download,
-        Method::HEAD if path == Route::Probe.path() && length == 0 => FastKind::Probe,
+        Method::GET if path == Route::Download.path() && !chunked && length == 0 => {
+            FastKind::Download
+        }
+        Method::HEAD if path == Route::Probe.path() && !chunked && length == 0 => FastKind::Probe,
         _ => return None,
     };
     Some(FastHead {
@@ -159,12 +177,9 @@ fn write_h1_head(
         let _ = write!(wire, "content-length: {len}\r\n");
     }
     if !headers.contains_key(header::DATE) {
-        let now = jiff::Timestamp::now();
-        let _ = write!(
-            wire,
-            "date: {}\r\n",
-            now.strftime("%a, %d %b %Y %H:%M:%S GMT")
-        );
+        wire.extend_from_slice(b"date: ");
+        wire.extend_from_slice(&cached_http_date());
+        wire.extend_from_slice(b"\r\n");
     }
     if force_close && !headers.contains_key(header::CONNECTION) {
         wire.extend_from_slice(b"connection: close\r\n");
@@ -280,11 +295,34 @@ async fn read_head<const CHUNK: usize>(
 
 thread_local! {
     // MSG_TRUNC leaves the buffer untouched, so one per worker suffices.
-    static UL_DISCARD: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(Vec::with_capacity(UL_DISCARD_CAP));
+    static UL_DISCARD: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 const YIELD_BYTES: u64 = 4 << 20;
-const UL_DISCARD_CAP: usize = 512 << 10;
+const UL_DISCARD_CAP: usize = 2 << 20;
+
+pub(super) fn release_thread_scratch() {
+    UL_DISCARD.with_borrow_mut(|buf| {
+        if buf.capacity() > 0 {
+            *buf = Vec::new();
+        }
+    });
+}
+
+fn cached_http_date() -> [u8; 29] {
+    use std::sync::Mutex;
+    static CACHE: Mutex<(i64, [u8; 29])> = Mutex::new((i64::MIN, [b' '; 29]));
+    let now = jiff::Timestamp::now();
+    let sec = now.as_second();
+    let mut guard = crate::lock(&CACHE);
+    if guard.0 != sec {
+        let formatted = now.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        if let Ok(bytes) = <[u8; 29]>::try_from(formatted.as_bytes()) {
+            *guard = (sec, bytes);
+        }
+    }
+    guard.1
+}
 
 /// Runs consecutive probes on the latency runtime and hands the next request back with its original start time.
 async fn serve_fast_probe_bus(
@@ -335,12 +373,12 @@ async fn send_download(
     const WAN_MULTI_LOWAT: u32 = 256 << 10;
     const WAN_SINGLE_LOWAT: u32 = 512 << 10;
     const BOUNDED_LOWAT: u32 = 256 << 10;
-    let active = download.sendfile.enter();
+    let active = download.sendfile.enter(download.client_key);
     let path = tcp_path_info(&socket).ok();
     let bounded = path.is_some_and(|info| info.min_rtt_us >= BOUNDED_MIN_RTT_US);
     let wan = path.is_some_and(|info| info.min_rtt_us >= WAN_MIN_RTT_US);
     let target_lowat = if wan {
-        Some(if active.count() >= 3 {
+        Some(if active.scope().count() >= 3 {
             WAN_MULTI_LOWAT
         } else {
             WAN_SINGLE_LOWAT
@@ -388,10 +426,10 @@ async fn send_download(
     while remaining > 0 {
         let len = (SENDFILE_BYTES as u64 - offset).min(remaining) as usize;
         let outcome = paced
-            .sendfile(fd, offset, len, remaining, active.count())
+            .sendfile(fd, offset, len, remaining, active.scope())
             .ok()?;
         let bytes = match outcome {
-            SendOutcome::Closed => return None,
+            SendOutcome::Closed | SendOutcome::Readable => return None,
             SendOutcome::Wrote(n)
             | SendOutcome::WroteAndWait(n)
             | SendOutcome::WroteAndSleep { bytes: n, .. } => n,
@@ -412,7 +450,7 @@ async fn send_download(
             since_yield = 0;
             download.lane.moved();
         }
-        if remaining == 0 && matches!(outcome, SendOutcome::WroteAndWait(_)) {
+        if remaining == 0 {
             break;
         }
         if download.lane.due().is_some() {
@@ -433,10 +471,13 @@ async fn send_download(
                 _ = &mut ended => return None,
                 res = paced.writable() => res.ok()?,
             },
-            SendOutcome::Closed => return None,
+            SendOutcome::Closed | SendOutcome::Readable => return None,
         }
     }
     let socket = paced.into_tokio().ok()?;
+    if !close && notsent_cap.is_some() {
+        bound_unsent(&socket, crate::transport::NOTSENT_LOWAT);
+    }
     let _ = download.lane.finish();
     (!close).then_some(socket)
 }
@@ -516,6 +557,23 @@ impl Http1 {
                         }
                         Err(answer) => Some((answer, true)),
                     },
+                    FastKind::ChunkedUpload => match self.app.admit_fast_upload(
+                        &head.request,
+                        &connection,
+                        Exchange::until(deadline),
+                    ) {
+                        Ok(upload) => {
+                            let Some(next) = self
+                                .receive_chunked_upload(socket, &connection, &mut buf, head, upload)
+                                .await
+                            else {
+                                return;
+                            };
+                            socket = next;
+                            continue;
+                        }
+                        Err(answer) => Some((answer, true)),
+                    },
                 };
                 if let Some((answer, drain)) = refusal {
                     let wire = encode_h1_response(&answer, true);
@@ -548,7 +606,7 @@ impl Http1 {
         mut upload: FastUpload,
     ) -> Option<TcpStream> {
         use graphite_meter_proto::lane::LaneEnding;
-        const UL_RECORD_BATCH: usize = 64 << 10;
+        const UL_RECORD_BATCH: usize = 256 << 10;
         let FastHead {
             request,
             close,
@@ -581,21 +639,46 @@ impl Http1 {
                     upload.sink.record(std::mem::take(&mut unrecorded));
                     break Some(upload.lane.finish());
                 }
-                let cap = remaining.min(UL_DISCARD_CAP as u64) as usize;
-                let recv_res = UL_DISCARD.with_borrow_mut(|discard| paced.recv_trunc(discard, cap));
-                match recv_res {
-                    Ok(0) => break None,
-                    Ok(n) => {
-                        let n = n.min(cap);
-                        remaining -= n as u64;
-                        unrecorded += n;
-                        if unrecorded >= UL_RECORD_BATCH {
-                            upload.sink.record(std::mem::take(&mut unrecorded));
-                            if let Some(ending) = upload.lane.due() {
-                                break Some(ending);
-                            }
+                let step = UL_DISCARD.with_borrow_mut(|discard| {
+                    if discard.capacity() < UL_DISCARD_CAP {
+                        discard.reserve_exact(UL_DISCARD_CAP - discard.capacity());
+                    }
+                    loop {
+                        if remaining == 0 {
+                            return Ok(true);
                         }
-                        since_yield += n as u64;
+                        let cap = remaining.min(UL_DISCARD_CAP as u64) as usize;
+                        match paced.recv_trunc(discard, cap) {
+                            Ok(0) => return Ok(false),
+                            Ok(n) => {
+                                let n = n.min(cap);
+                                remaining -= n as u64;
+                                unrecorded += n;
+                                if unrecorded >= UL_RECORD_BATCH {
+                                    upload.sink.record(std::mem::take(&mut unrecorded));
+                                    if upload.lane.due().is_some() {
+                                        return Ok(true);
+                                    }
+                                }
+                                since_yield += n as u64;
+                                if since_yield >= YIELD_BYTES {
+                                    return Ok(true);
+                                }
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                });
+                match step {
+                    Ok(false) => break None,
+                    Ok(true) => {
+                        if remaining == 0 {
+                            upload.sink.record(std::mem::take(&mut unrecorded));
+                            break Some(upload.lane.finish());
+                        }
+                        if let Some(ending) = upload.lane.due() {
+                            break Some(ending);
+                        }
                         if since_yield >= YIELD_BYTES {
                             since_yield = 0;
                             tokio::task::yield_now().await;
@@ -653,6 +736,223 @@ impl Http1 {
         }
         Some(socket)
     }
+
+    async fn receive_chunked_upload(
+        &self,
+        mut socket: TcpStream,
+        connection: &Connection,
+        buf: &mut Vec<u8>,
+        head: FastHead,
+        mut upload: FastUpload,
+    ) -> Option<TcpStream> {
+        use graphite_meter_proto::lane::LaneEnding;
+        const UL_RECORD_BATCH: usize = 256 << 10;
+        const MAX_CHUNK_LINE: usize = 256;
+        const MAX_TRAILERS: usize = 8 << 10;
+
+        let FastHead {
+            close, body_offset, ..
+        } = head;
+        buf.drain(..body_offset);
+        let mut unrecorded: usize = 0;
+        let mut since_yield: u64 = 0;
+        let mut complete = false;
+        let ending = {
+            let mut ended = pin!(upload.lane.ended());
+            'chunks: loop {
+                // Read chunk-size line: `<hex>[;ext]\r\n`.
+                let line_end = loop {
+                    if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
+                        break pos;
+                    }
+                    if buf.len() >= MAX_CHUNK_LINE {
+                        break 'chunks None;
+                    }
+                    upload.sink.record(std::mem::take(&mut unrecorded));
+                    if let Some(ending) = upload.lane.due() {
+                        break 'chunks Some(ending);
+                    }
+                    let mut tmp = [0u8; 512];
+                    let read = tokio::select! {
+                        biased;
+                        ending = &mut ended => break 'chunks Some(ending),
+                        res = socket.read(&mut tmp) => match res {
+                            Ok(0) | Err(_) => break 'chunks None,
+                            Ok(n) => n,
+                        },
+                    };
+                    buf.extend_from_slice(&tmp[..read]);
+                };
+                let Some(chunk_len) = parse_chunk_size(&buf[..line_end]) else {
+                    break 'chunks None;
+                };
+                buf.drain(..line_end + 2);
+                if chunk_len == 0 {
+                    // Consume trailers ending in `\r\n` (empty trailer = immediate `\r\n`).
+                    loop {
+                        if buf.starts_with(b"\r\n") {
+                            buf.drain(..2);
+                            complete = true;
+                            upload.sink.record(std::mem::take(&mut unrecorded));
+                            break 'chunks Some(upload.lane.finish());
+                        }
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            buf.drain(..pos + 4);
+                            complete = true;
+                            upload.sink.record(std::mem::take(&mut unrecorded));
+                            break 'chunks Some(upload.lane.finish());
+                        }
+                        if buf.len() >= MAX_TRAILERS {
+                            break 'chunks None;
+                        }
+                        let mut tmp = [0u8; 512];
+                        let read = tokio::select! {
+                            biased;
+                            ending = &mut ended => break 'chunks Some(ending),
+                            res = socket.read(&mut tmp) => match res {
+                                Ok(0) | Err(_) => break 'chunks None,
+                                Ok(n) => n,
+                            },
+                        };
+                        buf.extend_from_slice(&tmp[..read]);
+                    }
+                }
+                // Drain buffered portion of this chunk first.
+                let buffered = (buf.len() as u64).min(chunk_len) as usize;
+                if buffered > 0 {
+                    buf.drain(..buffered);
+                    unrecorded += buffered;
+                    since_yield += buffered as u64;
+                }
+                let mut chunk_rem = chunk_len - buffered as u64;
+                // Zero-copy kernel discard for the remaining chunk payload.
+                while chunk_rem > 0 {
+                    let step = UL_DISCARD.with_borrow_mut(|discard| {
+                        if discard.capacity() < UL_DISCARD_CAP {
+                            discard.reserve_exact(UL_DISCARD_CAP - discard.capacity());
+                        }
+                        loop {
+                            if chunk_rem == 0 {
+                                return Ok(true);
+                            }
+                            let cap = chunk_rem.min(UL_DISCARD_CAP as u64) as usize;
+                            let res = socket.try_io(Interest::READABLE, || {
+                                let (_, len) = rustix::net::recv(
+                                    &socket,
+                                    &mut discard.spare_capacity_mut()[..cap],
+                                    rustix::net::RecvFlags::TRUNC,
+                                )?;
+                                Ok(len)
+                            });
+                            match res {
+                                Ok(0) => return Ok(false),
+                                Ok(n) => {
+                                    let n = n.min(cap);
+                                    chunk_rem -= n as u64;
+                                    unrecorded += n;
+                                    if unrecorded >= UL_RECORD_BATCH {
+                                        upload.sink.record(std::mem::take(&mut unrecorded));
+                                        if upload.lane.due().is_some() {
+                                            return Ok(true);
+                                        }
+                                    }
+                                    since_yield += n as u64;
+                                    if since_yield >= YIELD_BYTES {
+                                        return Ok(true);
+                                    }
+                                }
+                                Err(err) => return Err(err),
+                            }
+                        }
+                    });
+                    match step {
+                        Ok(false) => break 'chunks None,
+                        Ok(true) => {
+                            if let Some(ending) = upload.lane.due() {
+                                break 'chunks Some(ending);
+                            }
+                            if since_yield >= YIELD_BYTES {
+                                since_yield = 0;
+                                tokio::task::yield_now().await;
+                            }
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                            since_yield = 0;
+                            upload.sink.record(std::mem::take(&mut unrecorded));
+                            if let Some(ending) = upload.lane.due() {
+                                break 'chunks Some(ending);
+                            }
+                            let waited = tokio::select! {
+                                biased;
+                                ending = &mut ended => break 'chunks Some(ending),
+                                ready = socket.readable() => ready,
+                            };
+                            if waited.is_err() {
+                                break 'chunks None;
+                            }
+                        }
+                        Err(_) => break 'chunks None,
+                    }
+                }
+                // Consume chunk-terminating `\r\n`.
+                while buf.len() < 2 {
+                    let mut tmp = [0u8; 256];
+                    let read = tokio::select! {
+                        biased;
+                        ending = &mut ended => break 'chunks Some(ending),
+                        res = socket.read(&mut tmp) => match res {
+                            Ok(0) | Err(_) => break 'chunks None,
+                            Ok(n) => n,
+                        },
+                    };
+                    buf.extend_from_slice(&tmp[..read]);
+                }
+                if &buf[..2] != b"\r\n" {
+                    break 'chunks None;
+                }
+                buf.drain(..2);
+            }
+        };
+
+        upload.sink.record(unrecorded);
+        let answer = self.app.finish_fast_upload(upload, connection, ending)?;
+        let close = close
+            || !complete
+            || ending != Some(LaneEnding::Finished)
+            || has_close(answer.headers());
+        let wire = encode_h1_response(&answer, close);
+        tokio::time::timeout(EXCHANGE_BOUND, socket.write_all(&wire))
+            .await
+            .ok()?
+            .ok()?;
+        if close {
+            close_after_reply(&mut socket, !complete).await;
+            return None;
+        }
+        Some(socket)
+    }
+}
+
+fn parse_chunk_size(line: &[u8]) -> Option<u64> {
+    let hex = match line.iter().position(|&b| b == b';') {
+        Some(idx) => &line[..idx],
+        None => line,
+    };
+    let hex = hex.trim_ascii_end();
+    if hex.is_empty() {
+        return None;
+    }
+    let mut size = 0u64;
+    for &b in hex {
+        let digit = match b {
+            b'0'..=b'9' => u64::from(b - b'0'),
+            b'a'..=b'f' => u64::from(b - b'a' + 10),
+            b'A'..=b'F' => u64::from(b - b'A' + 10),
+            _ => return None,
+        };
+        size = size.checked_mul(16)?.checked_add(digit)?;
+    }
+    Some(size)
 }
 
 #[cfg(test)]

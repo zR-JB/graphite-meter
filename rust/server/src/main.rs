@@ -96,6 +96,7 @@ fn serve(config: Config) -> Result<(), String> {
         (runtime, pool)
     } else {
         let mut builder = tokio::runtime::Builder::new_multi_thread();
+        builder.thread_stack_size(graphite_meter_net::WORKER_STACK_BYTES);
         if !explicit_workers {
             builder.worker_threads(cpus.min(2));
         }
@@ -106,7 +107,7 @@ fn serve(config: Config) -> Result<(), String> {
         let pool = if explicit_workers {
             Pool::beside(runtime.handle())
         } else {
-            Pool::beside_workers(runtime.handle(), cpus)
+            Pool::beside_workers(runtime.handle(), cpus.min(8))
         }
         .map_err(|error| format!("could not start the runtime threads: {error}"))?;
         (runtime, pool)

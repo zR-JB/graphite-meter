@@ -161,7 +161,9 @@ impl noq::SharedBudget for ConnectionBudget {
         held.overdraft -= overdraft;
         held.undrawn += bytes - overdraft;
         drop(held);
-        self.shared.refund(overdraft);
+        if overdraft > 0 {
+            self.shared.refund(overdraft);
+        }
     }
 }
 

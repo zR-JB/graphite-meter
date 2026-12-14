@@ -57,15 +57,27 @@ impl Ping {
 }
 
 impl Pong {
+    /// The longest reply: `PONG,`, ten digits, `,`, and twenty digits.
+    pub const MAX_BYTES: usize = 5 + 10 + 1 + 20;
+
     pub fn encode(self) -> String {
-        let (mut id, mut nanos) = (NumBuffer::new(), NumBuffer::new());
-        [
-            "PONG,",
-            self.id.format_into(&mut id),
-            ",",
-            self.handling_nanos.format_into(&mut nanos),
-        ]
-        .concat()
+        let mut buf = [0u8; Self::MAX_BYTES];
+        String::from_utf8_lossy(self.write(&mut buf)).into_owned()
+    }
+
+    pub fn write(self, bytes: &mut [u8; Self::MAX_BYTES]) -> &[u8] {
+        let (mut id_buf, mut nanos_buf) = (NumBuffer::new(), NumBuffer::new());
+        let id = self.id.format_into(&mut id_buf).as_bytes();
+        let nanos = self.handling_nanos.format_into(&mut nanos_buf).as_bytes();
+        bytes[..5].copy_from_slice(b"PONG,");
+        let mut pos = 5;
+        bytes[pos..pos + id.len()].copy_from_slice(id);
+        pos += id.len();
+        bytes[pos] = b',';
+        pos += 1;
+        bytes[pos..pos + nanos.len()].copy_from_slice(nanos);
+        pos += nanos.len();
+        &bytes[..pos]
     }
 
     /// Reads a reply; `None` for a malformed message, never a reply with an invented duration.
