@@ -240,16 +240,14 @@
         opacity: 0.5;
       }
     }
+    /* The line keeps a control's height with or without a key, so a re-check never moves the rows below. */
     & .validation {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
       gap: var(--space-2);
-      min-height: var(--space-4);
+      min-height: var(--control-h);
       font: var(--role-label);
-      &:empty {
-        display: none;
-      }
       & p {
         display: grid;
         grid-template-columns: auto minmax(0, 1fr);

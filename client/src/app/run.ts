@@ -113,6 +113,7 @@ export function createRun(env: RunEnvironment) {
     const current = snapshot();
     return current && "durationMs" in current ? current : null;
   });
+  const plans = signal<StagePlans | null>(null);
   const plan = signal<RunPlan | null>(null);
   const preparation = signal<Preparation>("idle");
   const startError = signal("");
@@ -178,6 +179,7 @@ export function createRun(env: RunEnvironment) {
       live.set(null);
       warmupRtt.set({});
       bytes.set(0);
+      plans.set(null);
       stageBase.set(0);
       snapshot.set(null);
       plan.set(null);
@@ -265,6 +267,7 @@ export function createRun(env: RunEnvironment) {
                 phase.set("aborted");
               } else {
                 snapshot.set(event.result);
+                plans.set(event.plans);
                 bytes.set(movedBytes(event.result.multiServer));
                 segment.set(null);
                 phase.set("complete");
@@ -558,6 +561,7 @@ export function createRun(env: RunEnvironment) {
     table,
     details: computed(() => snapshot()?.multiServer ?? null),
     result,
+    plans: plans as Read<StagePlans | null>,
     plan: plan as Read<RunPlan | null>,
     preparation: preparation as Read<Preparation>,
     startError: startError as Read<string>,

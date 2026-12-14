@@ -342,7 +342,7 @@ export function Dial(props: {
           ? Math.min(1, Math.max(0, live.rtt.at(now) / scaleMs.peek())) * SWEEP_DEG
           : null;
     const degrees = needle.angle(now, visible.peek() ? target : null);
-    if (!(Math.abs(degrees - drawn) < 0.01)) {
+    if (!(Math.abs(degrees - drawn) < 0.15)) {
       drawn = degrees;
       const { center, radius } = layout.peek();
       for (const sector of sectors) {
