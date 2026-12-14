@@ -86,8 +86,9 @@ refused unless it raises the minor version (the major from 1.0) over the latest 
    the requested source; its run is named after the request's run number. It binds `request.json` to the run title, the
    owner, the first attempt, exactly the jobs `release.py` names, each once and successful, and the one bounded artifact
    *Assemble request* wrote. It verifies the image, the archives and the source offer as data, and requires every main
-   CI job and CodeQL for a release of main or, for a PR prerelease, an open PR containing current main with identical
-   `.github`, `.githooks`, `scripts` and mise trees, its newest CI Gate and CodeQL check. A stable tag that already has
+   CI job and CodeQL for a release of main (waiting up to 15 minutes if CI or CodeQL for that exact commit is still
+   running, and failing immediately if main advances or a check fails) or, for a PR prerelease, an open PR containing
+   current main with identical `.github`, `.githooks`, `scripts` and mise trees, its newest CI Gate and CodeQL check. A stable tag that already has
    a published Release must carry exactly its assets. Publish mode also requires `ghcr-release` to have reviewers and
    main-only deployments.
 3. Approved publication. One `ghcr-release` job holds the only write credentials. It rechecks the handoff digests

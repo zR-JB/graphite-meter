@@ -18,6 +18,7 @@ import github_api as gh
 import screenshots
 from trust import (
     SHA_RE,
+    ChecksPending,
     env,
     env_int,
     env_sha,
@@ -30,6 +31,7 @@ from trust import (
     require_dispatch_run,
     require_exact_current_main,
     require_main_codeql,
+    require_no_pending_codeql,
     require_pr,
     require_protected_environment,
 )
@@ -41,6 +43,8 @@ REQUEST_LIMIT = 2 * assets.OCI_LIMIT
 VALIDATE_JOB, ASSEMBLE_JOB = "Validate request", "Assemble request"
 # Seconds between reads while GitHub's read path catches up with a write.
 DELAYS = (0.25, 0.5, 1, 2, 4, 8)
+# Bounded wait in `verify` when CI or CodeQL for the exact release commit is still running.
+WAIT_INTERVAL, WAIT_DEADLINE = 20, 15 * 60
 REQUEST_KEYS = {"schemaVersion", "repository", "tag", "sourceSha", "pr", "mode", "requestRunId", "requestRunAttempt"}
 
 
@@ -143,6 +147,7 @@ def require_publishable(repository: str, release: Release) -> tuple[str, int, st
         if release.stable:
             require_compatible_release_tag(repository, release.tag, sha)
         ci_run_id = require_ci_gate(repository, sha, event="push", branch="main")
+        require_no_pending_codeql(repository, sha)
         require_main_codeql(repository, sha)
         return main, ci_run_id, ""
     pr = release.pr
@@ -154,6 +159,21 @@ def require_publishable(repository: str, release: Release) -> tuple[str, int, st
         repository, sha, name="CodeQL", app_slug="github-advanced-security", pr_number=pr,
     )
     return main, ci_run_id, str(codeql_id)
+
+
+def wait_for_publishable(repository: str, release: Release) -> tuple[str, int, str]:
+    """Wait up to `WAIT_DEADLINE` seconds while CI or CodeQL for `release` is still running."""
+    deadline = time.monotonic() + WAIT_DEADLINE
+    while True:
+        try:
+            return require_publishable(repository, release)
+        except ChecksPending as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            delay = min(WAIT_INTERVAL, remaining)
+            print(f"::notice::waiting {delay:.0f}s for pending checks: {exc}", file=sys.stderr)
+            time.sleep(delay)
 
 
 BREAKING = "breaking change"
@@ -329,7 +349,7 @@ def command_verify() -> None:
         for name in sorted(assets.release_assets(release.version)):
             shutil.copyfile(candidate / name, release_files / name)
         write_checksums(release_files)
-    main, ci_run_id, codeql_id = require_publishable(env("REPOSITORY"), release)
+    main, ci_run_id, codeql_id = wait_for_publishable(env("REPOSITORY"), release)
     if main != env("PUBLISHER_SHA"):
         gh.fail("main moved during verification; start a fresh request")
     if release.stable:
