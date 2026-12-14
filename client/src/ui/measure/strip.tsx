@@ -99,9 +99,12 @@ export function StageGraph(props: StripProps): HTMLElement {
   shown(trackCursor, false);
 
   // Upload rises and download descends from the same zero so even identical rates stay distinct.
+  // Live head and cursor sit in a sibling SVG so 60 fps head motion never repaints the gradient fill.
   const plot = (<div class="plot" />) as HTMLElement;
   const plotArt = svg("svg", "art");
   plotArt.setAttribute("aria-hidden", "true");
+  const liveArt = svg("svg", "art");
+  liveArt.setAttribute("aria-hidden", "true");
   const defs = svg("defs");
   const axis = svg("line", "axis");
   const lanes = dirs.map((direction, index) => {
@@ -143,17 +146,21 @@ export function StageGraph(props: StripProps): HTMLElement {
       dot: circle("cursor-dot", 3.5),
       bins: new Lane(),
       drawn: -1,
+      lastTip: "",
+      lastY: "",
     };
   });
   const plotCursor = svg("line", "cursor");
   shown(plotCursor, false);
   plotArt.append(defs, axis);
   for (const { area } of lanes) plotArt.append(area);
-  for (const { line, origin, lead, head } of lanes) plotArt.append(line, origin, lead, head);
-  plotArt.append(plotCursor);
-  for (const { dot } of lanes) plotArt.append(dot);
+  for (const { line, origin } of lanes) plotArt.append(line, origin);
+  for (const { lead, head } of lanes) liveArt.append(lead, head);
+  liveArt.append(plotCursor);
+  for (const { dot } of lanes) liveArt.append(dot);
   plot.append(
     plotArt,
+    liveArt,
     <span class="sampling" aria-hidden="true">
       {CARDS.sampling}
     </span>,
@@ -521,7 +528,9 @@ export function StageGraph(props: StripProps): HTMLElement {
     const ceiling = props.ceiling() || 1;
     const leading = head?.running() && hasData.peek() ? head : null;
     const t = leading?.time(now) ?? Infinity;
-    const tip = leading ? fixed(scale.peek().x(t)) : "";
+    const snap = Math.min(2, window.devicePixelRatio || 1);
+    const quant = (v: number) => String(Math.round(v * snap) / snap);
+    const tip = leading ? quant(scale.peek().x(t)) : "";
     const current = leading ? latest.peek()?.continuityId : undefined;
     for (const plot of lanes) {
       const { bins, lead, head: dot } = plot;
@@ -534,13 +543,21 @@ export function StageGraph(props: StripProps): HTMLElement {
         curve(plot, n, h, ceiling);
         shown(lead, rate !== null);
         shown(dot, rate !== null);
+        plot.lastTip = "";
+        plot.lastY = "";
       }
       if (rate === null) continue;
-      const y = fixed(rateY(rate, ceiling, h, plot.index));
-      setAttr(lead, "x2", tip);
-      setAttr(lead, "y2", y);
-      setAttr(dot, "cx", tip);
-      setAttr(dot, "cy", y);
+      const y = quant(rateY(rate, ceiling, h, plot.index));
+      if (tip !== plot.lastTip) {
+        plot.lastTip = tip;
+        setAttr(lead, "x2", tip);
+        setAttr(dot, "cx", tip);
+      }
+      if (y !== plot.lastY) {
+        plot.lastY = y;
+        setAttr(lead, "y2", y);
+        setAttr(dot, "cy", y);
+      }
     }
     dirty = false;
     return !!leading && !reducedMotion.peek();
@@ -567,10 +584,14 @@ export function StageGraph(props: StripProps): HTMLElement {
   });
   effect(() => {
     const { width: w, height: h } = plotSize();
-    setAttr(plotArt, "width", String(w));
-    setAttr(plotArt, "height", String(h));
+    const ws = String(w);
+    const hs = String(h);
+    setAttr(plotArt, "width", ws);
+    setAttr(plotArt, "height", hs);
+    setAttr(liveArt, "width", ws);
+    setAttr(liveArt, "height", hs);
     const baseline = String(paired ? zero(h) : h - 0.5);
-    setAttr(axis, "x2", String(w));
+    setAttr(axis, "x2", ws);
     setAttr(axis, "y1", baseline);
     setAttr(axis, "y2", baseline);
     dirty = true;

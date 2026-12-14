@@ -375,7 +375,7 @@
     pointer-events: none;
     color: var(--tone);
     background: radial-gradient(ellipse 46% 44%, var(--tone-wash), transparent);
-    &:has(canvas:not([hidden])) {
+    &[data-active] {
       background: none;
     }
     & span {
@@ -385,18 +385,20 @@
       height: 44%;
       overflow: clip;
       background: radial-gradient(
-        ellipse 75% 50%,
+        ellipse 50% 50% at 63% 50%,
         color-mix(in srgb, currentColor 13%, transparent),
         transparent
       );
-      --fade: transparent, black 16% 58%, transparent;
-      mask-image: linear-gradient(to left, var(--fade));
       pointer-events: auto;
       &:first-child {
-        mask-image: linear-gradient(to right, var(--fade));
+        background: radial-gradient(
+          ellipse 50% 50% at 37% 50%,
+          color-mix(in srgb, currentColor 13%, transparent),
+          transparent
+        );
         inset-inline: 0 auto;
       }
-      &:has([hidden]) {
+      &[hidden] {
         display: none;
       }
     }
@@ -2490,7 +2492,7 @@
     }
   }
   @media (max-width: 520px), (max-width: 759px) and (max-height: 520px) and (pointer: coarse) {
-    #console:not(:has(.run-button.running)) .phase-toast {
+    #console:is([data-phase="idle"], [data-phase="complete"], [data-phase="aborted"]) .phase-toast {
       bottom: 0;
       padding-bottom: calc(var(--space-2) + env(safe-area-inset-bottom, 0px));
     }

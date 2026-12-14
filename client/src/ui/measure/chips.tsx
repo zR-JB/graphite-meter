@@ -199,7 +199,7 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
       : warmup
         ? lead * (reducedMotion.peek() && !stopped.peek() ? 1 : share)
         : lead + (1 - lead) * share;
-    if (!(Math.abs(next - progress) < 5e-4))
+    if (!(Math.abs(next - progress) < 4e-3))
       fill.style.transform = `translateX(${((progress = next) - 1) * 100}%)`;
     if (timed.peek() && Math.round(clock / 100) !== tenths) {
       tenths = Math.round(clock / 100);

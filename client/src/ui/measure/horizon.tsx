@@ -59,6 +59,11 @@ export function Horizon(props: {
     return { left: data, right: data, tone };
   });
   const layer = (<div class="horizon" data-tone={() => stage() ?? "latency"} />) as HTMLElement;
+  const active = computed(() => {
+    const current = view();
+    return Boolean(current?.left || current?.right);
+  });
+  effect(() => layer.toggleAttribute("data-active", active()));
   const wing = computed(() => {
     const { width, radius } = props.layout();
     return Math.max(0, width / 2 - radius * 0.28);
@@ -85,16 +90,19 @@ export function Horizon(props: {
       return `${STAGE[current].label} · ${from}–${hi.figure} ${hi.unit}\n${COLUMN_MS} ms averages, newest ${newest}`;
     });
     const canvas = document.createElement("canvas");
-    layer.append(
+    const wingSpan = (
       <span ref={explain} role="img" aria-label={() => `Recent ${tone() ?? "measurements"}`}>
         {canvas}
-      </span>,
-    );
+      </span>
+    ) as HTMLSpanElement;
+    layer.append(wingSpan);
     let ink: Stage | undefined;
+    let fade: CanvasGradient | undefined;
     const draw = () => {
       const source = data()?.path;
       const color = tone();
       if (canvas.hidden !== !source) canvas.hidden = !source;
+      if (wingSpan.hidden !== !source) wingSpan.hidden = !source;
       if (!source || !color) return;
       const width = wing();
       const { height } = props.layout();
@@ -104,10 +112,19 @@ export function Horizon(props: {
       const h = Math.round(height * dpr * 0.44);
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
+      const left = side === "left";
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
         ink = undefined;
+        fade = undefined;
+      }
+      if (!fade) {
+        fade = ctx.createLinearGradient(left ? 0 : w, 0, left ? w : 0, 0);
+        fade.addColorStop(0, "transparent");
+        fade.addColorStop(0.16, "#000");
+        fade.addColorStop(0.58, "#000");
+        fade.addColorStop(1, "transparent");
       }
       if (ink !== color) {
         canvas.dataset.tone = color;
@@ -118,7 +135,6 @@ export function Horizon(props: {
       ctx.clearRect(0, 0, w, h);
       ctx.save();
 
-      const left = side === "left";
       for (let i = -1; i < 10; i++) {
         const t = Math.max(i, 0) / 9;
         const y = 58 + 61 * t + 34 * t * t;
@@ -128,6 +144,11 @@ export function Horizon(props: {
         ctx.globalAlpha = i < 0 ? 0.08 : i ? 0.7 * (1 - t) ** 1.4 + 0.045 : 0.96;
         ctx.stroke(source);
       }
+      ctx.restore();
+      ctx.save();
+      ctx.globalCompositeOperation = "destination-in";
+      ctx.fillStyle = fade;
+      ctx.fillRect(0, 0, w, h);
       ctx.restore();
     };
     effect(draw);
