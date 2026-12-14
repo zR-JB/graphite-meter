@@ -64,8 +64,9 @@ export function createLive(app: App) {
   const finishedPeak = computed(() =>
     run.phase() === "complete" ? plotPeak(run.throughput) : null,
   );
-  const scales = computed(() =>
-    throughputScales(
+  let prevScales: ReturnType<typeof throughputScales> | undefined;
+  const scales = computed(() => {
+    const next = throughputScales(
       run.results(),
       {
         lane: finishedPeak() ?? peaks().lane,
@@ -74,10 +75,30 @@ export function createLive(app: App) {
       },
       preferences.config().visualization.throughputMaxBytesPerSec,
       units(),
-    ),
-  );
+    );
+    if (
+      prevScales &&
+      prevScales.chartBytesPerSec === next.chartBytesPerSec &&
+      prevScales.gaugeBytesPerSec === next.gaugeBytesPerSec &&
+      prevScales.tier === next.tier
+    )
+      return prevScales;
+    return (prevScales = next);
+  });
   /** Every rate on the page reads in one unit, the dial's. */
-  const rateUnits = computed<RateUnits>(() => ({ ...units(), tier: scales().tier }));
+  let prevRateUnits: RateUnits | undefined;
+  const rateUnits = computed<RateUnits>(() => {
+    const base = units();
+    const tier = scales().tier;
+    if (
+      prevRateUnits &&
+      prevRateUnits.base === base.base &&
+      prevRateUnits.kind === base.kind &&
+      prevRateUnits.tier === tier
+    )
+      return prevRateUnits;
+    return (prevRateUnits = { ...base, tier });
+  });
 
   // The rates show one stage at a time; a new stage has no rate, its first evidence snaps in and a stall fades once.
   const down = new Glide();

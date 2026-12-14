@@ -69,7 +69,6 @@ async function stop(reason: "park" | "stop"): Promise<void> {
   }
   lane = new AbortController();
   reports = counter();
-  body = new Blob();
   ending = null;
   postMessage({ type: "stopped" } satisfies LaneReport);
 }
@@ -141,10 +140,12 @@ async function upload(
     const block = new Blob([randomBlock()]);
     const initial = repeated(block, largest);
     body = initial;
-    const part = repeated(block, partBytes(largest));
-    void new Response(part)
-      .blob()
-      .then((file) => body === initial && (body = repeated(file, largest)), ignore);
+    if (typeof navigator !== "undefined" && /Firefox\//.test(navigator.userAgent)) {
+      const part = repeated(block, partBytes(largest));
+      void new Response(part)
+        .blob()
+        .then((file) => body === initial && (body = repeated(file, largest)), ignore);
+    }
   }
   const spread = laneSpread(lane, streams);
   let bytes =

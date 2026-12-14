@@ -107,11 +107,11 @@ export class ByteReports {
     if (at >= this.#last) return { total: this.#total, at };
     const kept = Math.min(this.#taken, TOTALS);
     for (let back = 1; back <= kept; back++) {
-      const slot = (this.#taken - back) % TOTALS;
+      const slot = (this.#taken - back) & (TOTALS - 1);
       if (this.#times[slot]! <= at) return { total: this.#totals[slot]!, at };
     }
     if (this.#taken <= TOTALS) return { total: 0, at };
-    const oldest = this.#taken % TOTALS;
+    const oldest = this.#taken & (TOTALS - 1);
     return { total: this.#totals[oldest]!, at: this.#times[oldest]! };
   }
 
@@ -136,8 +136,9 @@ export class ByteReports {
 
   /** A reading at most every millisecond, and at every report. */
   #keep(now: number, reported = false): void {
-    if (!reported && this.#taken && now - this.#times[(this.#taken - 1) % TOTALS]! < 1) return;
-    const slot = this.#taken++ % TOTALS;
+    if (!reported && this.#taken && now - this.#times[(this.#taken - 1) & (TOTALS - 1)]! < 1)
+      return;
+    const slot = this.#taken++ & (TOTALS - 1);
     this.#times[slot] = now;
     this.#totals[slot] = this.#total;
   }

@@ -15,41 +15,76 @@ export interface Clock {
 }
 
 let worker: Worker | null | undefined;
+let listening = false;
 let nextId = 0;
-const due = new Map<number, () => void>();
+interface PendingTimer {
+  at: number;
+  fn: () => void;
+  armedOnWorker: boolean;
+}
+const due = new Map<number, PendingTimer>();
 
 // A tab hidden for minutes wakes its timers about once a minute, splitting a run's evidence; a worker's timers keep pace.
+// Keep the worker dormant while the tab is visible so ordinary runs avoid an extra thread and per-tick IPC.
 function timerWorker(): Worker | null {
   if (worker !== undefined) return worker;
   worker = null;
   if (typeof document === "undefined") return worker;
   try {
     worker = new Worker(workerScript(WORKERS.clock), { type: "module" });
-    worker.onmessage = ({ data: id }: MessageEvent<number>) => due.get(id)?.();
+    worker.onmessage = ({ data: id }: MessageEvent<number>) => due.get(id)?.fn();
   } catch {}
   return worker;
 }
 
-function after(ms: number, fn: () => void): () => void {
+function armHiddenTimers(): void {
+  if (typeof document === "undefined" || !document.hidden || due.size === 0) return;
   const host = timerWorker();
+  if (!host) return;
+  const now = pageMs();
+  for (const [id, entry] of due) {
+    if (entry.armedOnWorker) continue;
+    entry.armedOnWorker = true;
+    host.postMessage({ id, ms: Math.max(0, entry.at - now) });
+  }
+}
+
+function ensureVisibilityHook(): void {
+  if (
+    listening ||
+    typeof document === "undefined" ||
+    typeof document.addEventListener !== "function"
+  )
+    return;
+  listening = true;
+  document.addEventListener("visibilitychange", armHiddenTimers);
+}
+
+function after(ms: number, fn: () => void): () => void {
+  ensureVisibilityHook();
   const id = ++nextId;
-  // The page timer backs the worker up: one that failed to load or hung never answers.
-  const backstop = setTimeout(() => {
-    cancel();
-    fn();
-  }, ms);
+  const at = pageMs() + ms;
+  const hidden = typeof document !== "undefined" && document.hidden;
+  const host = hidden ? timerWorker() : null;
+  let fired = false;
   const cancel = () => {
     clearTimeout(backstop);
-    if (due.delete(id)) host!.postMessage({ id, ms: null });
+    const entry = due.get(id);
+    if (!entry) return;
+    due.delete(id);
+    if (entry.armedOnWorker && worker) worker.postMessage({ id, ms: null });
   };
-  if (host) {
-    due.set(id, () => {
-      clearTimeout(backstop);
-      due.delete(id);
-      fn();
-    });
-    host.postMessage({ id, ms });
-  }
+  const fire = () => {
+    if (fired) return;
+    fired = true;
+    cancel();
+    fn();
+  };
+  // The page timer backs the worker up: one that failed to load or hung never answers.
+  const backstop = setTimeout(fire, ms);
+  const entry: PendingTimer = { at, fn: fire, armedOnWorker: Boolean(host) };
+  due.set(id, entry);
+  if (host) host.postMessage({ id, ms });
   return cancel;
 }
 

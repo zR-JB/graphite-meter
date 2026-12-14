@@ -12,8 +12,8 @@ import {
 } from "../../lib/signal";
 import { warmTips } from "../kit/tip";
 
-/** A live view redraws at most this often: past 100 frames a second a needle, a plot or a digit looks no smoother. */
-const LIVE_FRAME_MS = 10;
+/** A live view redraws at most ~60 fps so high-refresh displays do not burn extra CPU during transfers. */
+const LIVE_FRAME_MS = 15.5;
 const BEAT_GAP_MS = 250;
 
 let liveAt = Number.NEGATIVE_INFINITY;

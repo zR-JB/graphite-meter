@@ -8,7 +8,7 @@ import { feedFailure, finalize, readRecords } from "../lanes/records";
 type Dial = Extract<SessionCommand, { type: "download" | "upload" }>;
 
 /** A datagram loop settled within one microtask checkpoint would outrun the task carrying its own stop. */
-const YIELD_MS = 4;
+const YIELD_MS = 16;
 /** An upload's datagram loop reads the clock, for its report window and its yield, once per this many datagrams. */
 const CLOCK_EVERY = 16;
 /** A flood of receiver progress reaches the page at most this often. */
@@ -42,10 +42,10 @@ async function stop(): Promise<void> {
   postMessage({ type: "stopped" } satisfies SessionReport);
 }
 
-// A full task: a message, then a timer.
+// A full macrotask turn without setTimeout's 4 ms timer clamp.
 const turn = new MessageChannel();
 const turning: (() => void)[] = [];
-turn.port1.onmessage = () => setTimeout(turning.shift()!);
+turn.port1.onmessage = () => turning.shift()!();
 const taskTurn = () =>
   new Promise<void>((resolve) => {
     turning.push(resolve);

@@ -78,7 +78,7 @@ function start(started: Start): void {
 
 async function sendHttpProbe(id: number, signal: AbortSignal): Promise<void> {
   const path = `${ROUTES.probe}?p=${id}`;
-  const timing = watchTiming(new URL(path, self.location.origin).href);
+  const timing = watchTiming(`${self.location.origin}${path}`);
   const sentAt = performance.now();
   try {
     const response = await fetch(path, {
