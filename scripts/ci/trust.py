@@ -13,6 +13,11 @@ SHA_RE = re.compile(r"[0-9a-f]{40}")
 CONTROL_PLANE = (".github", ".githooks", "scripts", "mise.toml", "mise.lock")
 DONE = ("completed", "success")
 ENVIRONMENT = "ghcr-release"
+CODEQL_WORKFLOW = "dynamic/github-code-scanning/codeql"
+
+
+class ChecksPending(gh.ControlPlaneError):
+    """A required CI or CodeQL run for this exact commit is still queued or in progress."""
 
 
 def env(name: str) -> str:
@@ -190,8 +195,11 @@ def require_ci_gate(
                                       _text(item.get("updated_at"))))
     run_id = gh.int_field(run, "id", "CI run")
     if (run.get("status"), run.get("conclusion")) != DONE:
-        gh.fail(f"latest CI run {run_id} for {scope} at {sha} is "
-               f"{run.get('status')}/{run.get('conclusion')}")
+        message = (f"latest CI run {run_id} for {scope} at {sha} is "
+                   f"{run.get('status')}/{run.get('conclusion')}")
+        if run.get("status") != "completed":
+            raise ChecksPending(message)
+        gh.fail(message)
     pages = gh.api(gh.query(f"repos/{repository}/actions/runs/{run_id}/jobs", filter="latest",
                          per_page=100), paginate=True)
     jobs = _objects(pages, "jobs")
@@ -219,8 +227,28 @@ def require_check_run(
     check = max(checks, key=lambda item: (item.get("status") != "completed",
                                           _text(item.get("started_at")), _number(item.get("id"))))
     if (check.get("status"), check.get("conclusion")) != DONE:
-        gh.fail(f"{scope} at {sha} is {check.get('status')}/{check.get('conclusion')}")
+        message = f"{scope} at {sha} is {check.get('status')}/{check.get('conclusion')}"
+        if check.get("status") != "completed":
+            raise ChecksPending(message)
+        gh.fail(message)
     return gh.int_field(check, "id", name)
+
+
+def require_no_pending_codeql(repository: str, sha: str) -> None:
+    """Refuse while a default-setup CodeQL run for main at `sha` has not completed."""
+    pages = gh.api(gh.query(f"repos/{repository}/actions/runs", event="dynamic",
+                            head_sha=sha, per_page=100), paginate=True)
+    pending = [run for run in _objects(pages, "workflow_runs")
+               if run.get("path") == CODEQL_WORKFLOW and run.get("head_branch") == "main"
+               and run.get("head_sha") == sha and run.get("status") != "completed"]
+    if pending:
+        run = max(pending, key=lambda item: (_number(item.get("run_number")),
+                                             _number(item.get("run_attempt")),
+                                             _text(item.get("updated_at"))))
+        raise ChecksPending(
+            f"CodeQL run {gh.int_field(run, 'id', 'CodeQL run')} for main at {sha} is "
+            f"{run.get('status')}/{run.get('conclusion')}"
+        )
 
 
 def require_main_codeql(repository: str, sha: str) -> None:

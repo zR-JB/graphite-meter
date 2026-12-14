@@ -30,9 +30,12 @@ from release import (
     require_compatible_release_tag,
     require_publishable,
     verify_request,
+    wait_for_publishable,
     write_checksums,
 )
 from trust import (
+    CODEQL_WORKFLOW,
+    ChecksPending,
     exact_files,
     require_check_run,
     require_ci_gate,
@@ -41,6 +44,7 @@ from trust import (
     require_dispatch_run,
     require_exact_current_main,
     require_main_codeql,
+    require_no_pending_codeql,
     require_pr,
     require_protected_environment,
 )
@@ -56,6 +60,7 @@ REQUEST_JOBS = REQUEST_RUN + "/jobs?filter=latest&per_page=100"
 JOBS = P + "actions/runs/5151/jobs?filter=latest&per_page=100"
 CHECKS = P + f"commits/{HEAD}/check-runs?per_page=100&filter=all"
 CODEQL = P + "code-scanning/analyses?ref=refs%2Fheads%2Fmain&tool_name=CodeQL&per_page=100"
+CODEQL_RUNS = P + f"actions/runs?event=dynamic&head_sha={MAIN}&per_page=100"
 TAG_REFS = P + "git/matching-refs/tags/v1.2.3"
 RELEASES, RELEASE_ASSETS = P + "releases?per_page=100", P + "releases/9/assets?per_page=100"
 ENVIRONMENT = P + "environments/ghcr-release"
@@ -154,6 +159,7 @@ def trusted(stable: bool, mode: str = "publish") -> dict[str, object]:
                                           "event": "push", "pull_requests": []}
         return responses | {
             TAG_REFS: [], ci_runs("push", MAIN): pages({"workflow_runs": [run]}),
+            CODEQL_RUNS: pages({"workflow_runs": []}),
             CODEQL: pages([analysis(99, 1)]), RELEASES: pages([]),
         }
     check = {"id": 77, "name": "CodeQL", "app": APP, "status": "completed",
@@ -318,6 +324,91 @@ class GateTests(unittest.TestCase):
                   github({CHECKS: pages({"check_runs": checks})})):
                 self.assertEqual(outcome(self, None if allowed else "CodeQL", lambda: require_check_run(
                     REPO, HEAD, name="CodeQL", app_slug=APP["slug"], pr_number=101)), allowed)
+
+    def test_pending_codeql_run_on_main_blocks_until_completed(self) -> None:
+        done = {"id": 88, "run_number": 1, "run_attempt": 1, "path": CODEQL_WORKFLOW,
+                "head_branch": "main", "head_sha": MAIN, "status": "completed", "conclusion": "success"}
+        for runs, error in (
+            ([], None),
+            ([done], None),
+            ([done | {"status": "in_progress", "conclusion": None}], "CodeQL run 88"),
+            ([done | {"status": "queued", "conclusion": None}], "CodeQL run 88"),
+            ([done | {"status": "in_progress", "head_branch": "other"}], None),
+            ([done | {"status": "in_progress", "path": ".github/workflows/other.yml"}], None),
+        ):
+            with self.subTest(runs=runs), github({CODEQL_RUNS: pages({"workflow_runs": runs})}):
+                if error:
+                    with self.assertRaisesRegex(ChecksPending, error):
+                        require_no_pending_codeql(REPO, MAIN)
+                else:
+                    require_no_pending_codeql(REPO, MAIN)
+
+    def test_wait_for_publishable_waits_for_pending_checks_and_fails_closed(self) -> None:
+        stable = release_of(True)
+        pr_release = release_of(False)
+        pending_ci = ci_run(5151, "success") | {"head_sha": MAIN, "head_branch": "main", "event": "push",
+                                                "pull_requests": [], "status": "in_progress", "conclusion": None}
+        failed_ci = pending_ci | {"status": "completed", "conclusion": "failure"}
+        pending_codeql = {"id": 88, "run_number": 1, "run_attempt": 1, "path": CODEQL_WORKFLOW,
+                          "head_branch": "main", "head_sha": MAIN, "status": "in_progress", "conclusion": None}
+        pending_pr_codeql = {"id": 77, "name": "CodeQL", "app": APP, "status": "queued",
+                             "conclusion": None, "pull_requests": [{"number": 101}]}
+
+        def run_sequence(release: Release, steps: list[dict[str, object]], *,
+                         deadline: float = 100.0) -> tuple[tuple[str, int, str] | None, list[float], str | None]:
+            base = trusted(release.stable)
+            idx = 0
+            now = [0.0]
+            sleeps: list[float] = []
+
+            def fake_api(path: str, *, paginate: bool = False) -> object:
+                table = base | steps[min(idx, len(steps) - 1)]
+                return table[path]
+
+            def fake_sleep(delay: float) -> None:
+                nonlocal idx
+                sleeps.append(delay)
+                now[0] += delay
+                idx += 1
+
+            with (patch("github_api.api", fake_api), patch("release.WAIT_INTERVAL", 20),
+                  patch("release.WAIT_DEADLINE", deadline), patch("release.time.monotonic", lambda: now[0]),
+                  patch("release.time.sleep", fake_sleep), patch("sys.stderr")):
+                try:
+                    return wait_for_publishable(REPO, release), sleeps, None
+                except ControlPlaneError as exc:
+                    return None, sleeps, str(exc)
+
+        # CI in_progress -> completed/success succeeds after waiting once.
+        result, sleeps, error = run_sequence(stable, [{ci_runs("push", MAIN): pages({"workflow_runs": [pending_ci]})}, {}])
+        self.assertEqual((result, sleeps, error), ((MAIN, 5151, ""), [20], None))
+
+        # Main CodeQL dynamic run in_progress -> completed succeeds after waiting once.
+        result, sleeps, error = run_sequence(stable, [{CODEQL_RUNS: pages({"workflow_runs": [pending_codeql]})}, {}])
+        self.assertEqual((result, sleeps, error), ((MAIN, 5151, ""), [20], None))
+
+        # PR prerelease CodeQL check queued -> completed succeeds after waiting once.
+        result, sleeps, error = run_sequence(pr_release, [{CHECKS: pages({"check_runs": [pending_pr_codeql]})}, {}])
+        self.assertEqual((result, sleeps, error), ((MAIN, 5151, "77"), [20], None))
+
+        # Completed failure fails immediately without sleeping.
+        result, sleeps, error = run_sequence(stable, [{ci_runs("push", MAIN): pages({"workflow_runs": [failed_ci]})}])
+        self.assertEqual((result, sleeps), (None, []))
+        self.assertIn("completed/failure", error or "")
+
+        # Main moving while waiting fails immediately on the next poll.
+        result, sleeps, error = run_sequence(stable, [
+            {ci_runs("push", MAIN): pages({"workflow_runs": [pending_ci]})},
+            {MAIN_COMMIT: {"sha": OLD}},
+        ])
+        self.assertEqual((result, sleeps), (None, [20]))
+        self.assertIn("no longer current main", error or "")
+
+        # Deadline exhaustion fails closed with ChecksPending.
+        result, sleeps, error = run_sequence(stable, [{ci_runs("push", MAIN): pages({"workflow_runs": [pending_ci]})}],
+                                             deadline=45.0)
+        self.assertEqual((result, sleeps), (None, [20, 20, 5.0]))
+        self.assertIn("in_progress/None", error or "")
 
 
 class RequestTests(unittest.TestCase):
@@ -658,6 +749,10 @@ class CommandTests(unittest.TestCase):
                                       directory=handoff / "assets"), None),
             (False, {}, closed, "not open against main"),
             (False, {}, MOVED | {MAIN_COMMIT: {"sha": OLD}}, "main moved after verification"),
+            (True, {}, {ci_runs("push", MAIN): pages({"workflow_runs": [
+                ci_run(5151, "success") | {"head_sha": MAIN, "head_branch": "main", "event": "push",
+                                           "pull_requests": [], "status": "in_progress", "conclusion": None},
+            ]})}, "in_progress/None"),
         ):
             release = release_of(stable)
             with (tempfile.TemporaryDirectory() as directory,
