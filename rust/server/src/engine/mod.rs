@@ -87,6 +87,17 @@ pub fn reflect(message: &[u8], received: std::time::Instant) -> Option<String> {
     Some(ping.reply(handling).encode())
 }
 
+/// Zero-allocation PONG reflection into a caller-supplied stack buffer.
+pub fn reflect_into<'a>(
+    message: &[u8],
+    received: std::time::Instant,
+    buf: &'a mut [u8; graphite_meter_proto::bus::Pong::MAX_BYTES],
+) -> Option<&'a [u8]> {
+    let ping = Ping::decode(message)?;
+    let handling = u64::try_from(received.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    Some(ping.reply(handling).write(buf))
+}
+
 /// A joined data lane; dropping it leaves the aggregate, which may then complete.
 #[must_use = "dropping it leaves the aggregate"]
 pub struct UploadSink {

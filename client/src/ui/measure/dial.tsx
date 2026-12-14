@@ -227,6 +227,7 @@ export function Dial(props: {
       hint: endingHint(table),
     };
   });
+  const quietText = computed(() => quietDuration(run.live()?.quietMs, 0));
   const note = handoff(
     (): { status?: string; tone?: string; hint?: string; tip?: string } => {
       const refused = refusal();
@@ -240,7 +241,7 @@ export function Dial(props: {
       if (refused) return { status: refused.status, tone: "error", hint: refused.detail };
       if (ended) return ended;
       if (live.ready()) return {};
-      const quiet = quietDuration(run.live()?.quietMs, 0);
+      const quiet = quietText();
       if (quiet) return { hint: DIAL.noData(quiet), tip: TIP.noData };
       const silent = unanswered();
       if (silent !== null)

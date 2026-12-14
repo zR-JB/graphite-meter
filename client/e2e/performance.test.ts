@@ -116,6 +116,8 @@ for (const width of [1600, 1000, 390]) {
         },
       });
       await ready(page);
+      await openSettings(page);
+      await closeSettings(page);
       await run(page);
       await page.cdp("Emulation.setCPUThrottlingRate", { rate: 4 });
       await page.evaluate(churnSurfaces);

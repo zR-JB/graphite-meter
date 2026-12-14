@@ -5,13 +5,13 @@ mod upload;
 pub use upload::Upload;
 
 use crate::{
-    engine::{DownloadSource, reflect},
+    engine::{DownloadSource, reflect_into},
     lane::Lane,
 };
 use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use graphite_meter_http3::{RequestStream, webtransport::Session};
-use graphite_meter_proto::lane::DOWNLOAD_DATAGRAM_BYTES;
+use graphite_meter_proto::{bus::Pong, lane::DOWNLOAD_DATAGRAM_BYTES};
 use http::HeaderMap;
 use std::time::Duration;
 use tokio::time::sleep;
@@ -20,7 +20,7 @@ use tokio::time::sleep;
 const VERIFY_LINGER: Duration = Duration::from_secs(5);
 /// A datagram flood yields after this many sends, so sibling sessions run without a handoff per packet.
 const DATAGRAM_YIELD_BATCH: usize = 16;
-const LANE_WRITE_BYTES: usize = 16 << 10;
+const LANE_WRITE_BYTES: usize = 128 << 10;
 
 pub enum Plan {
     /// The latency bus, one message per datagram.
@@ -92,8 +92,9 @@ async fn ping(session: &Session, lane: &Lane) {
     drain(session, |datagram| {
         let received = std::time::Instant::now();
         lane.moved();
-        if let Some(pong) = reflect(&datagram, received) {
-            let _ = session.send_datagram(pong.as_bytes());
+        let mut buf = [0u8; Pong::MAX_BYTES];
+        if let Some(pong) = reflect_into(&datagram, received, &mut buf) {
+            let _ = session.send_datagram(pong);
         }
     })
     .await;

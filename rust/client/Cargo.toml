@@ -42,7 +42,7 @@ graphite-meter-legal = { workspace = true, features = ["build"] }
 rustix = { workspace = true, features = ["event"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "net"] }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 rustfs-mimalloc.workspace = true

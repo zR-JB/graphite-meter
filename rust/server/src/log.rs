@@ -84,6 +84,7 @@ static WRITER: LazyLock<Option<SyncSender<Entry>>> = LazyLock::new(|| {
     let (queue, entries) = mpsc::sync_channel(QUEUE);
     let writer = std::thread::Builder::new()
         .name("gm-log".into())
+        .stack_size(512 << 10)
         .spawn(move || {
             for entry in entries {
                 match entry {

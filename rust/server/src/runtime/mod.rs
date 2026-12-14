@@ -139,6 +139,11 @@ impl Server {
             });
             break (app, listeners);
         };
+        #[cfg(target_os = "linux")]
+        {
+            let preload = app.clone();
+            let _ = tokio::task::spawn_blocking(move || preload.download_sendfile()).await;
+        }
         if oidc_only {
             app.auth()
                 .discover()
@@ -326,26 +331,33 @@ const ADMISSION_LOG: Duration = Duration::from_secs(30);
 const SECURITY_LOG: Duration = Duration::from_mins(1);
 
 /// Calls `release` once per idle period, `IDLE_RELEASE` after the last connection closed.
-async fn release_when_idle(app: &App, release: impl Fn()) {
+async fn release_when_idle<F: Future<Output = ()>>(app: &App, release: impl Fn() -> F) {
     loop {
         app.quotas().idle().await;
         // Each close that empties the server again restarts the wait.
         while timeout(IDLE_RELEASE, app.quotas().idle()).await.is_ok() {}
         if app.quotas().connections() == 0 {
-            release();
+            release().await;
         }
     }
 }
 
-/// Returns freed pages to the OS from every pool thread's heap: mimalloc does so only while freeing threads allocate.
-fn release_memory(pool: &Pool) {
-    collect();
+/// Returns freed pages to the OS from every pool thread's heap and purges delayed mimalloc arenas.
+async fn release_memory(pool: &Pool) {
+    let mut joins = Vec::with_capacity(pool.runtimes().len());
     for runtime in pool.runtimes() {
-        runtime.spawn(async { collect() });
+        joins.push(runtime.spawn(async { collect_worker() }));
     }
+    collect_worker();
+    for join in joins {
+        let _ = join.await;
+    }
+    #[cfg(target_env = "musl")]
+    rustfs_mimalloc::MiMalloc::arenas_purge();
 }
 
-fn collect() {
+fn collect_worker() {
+    crate::transport::http1::release_thread_scratch();
     #[cfg(target_env = "musl")]
     rustfs_mimalloc::heap::Heap::main().collect(true);
 }
@@ -598,6 +610,7 @@ mod tests {
         };
         let releasing = release_when_idle(&app, || {
             releases.fetch_add(1, Ordering::Relaxed);
+            std::future::ready(())
         });
         let test = async {
             let millisecond = Duration::from_millis(1);

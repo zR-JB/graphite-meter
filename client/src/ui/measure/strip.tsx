@@ -146,6 +146,7 @@ export function StageGraph(props: StripProps): HTMLElement {
       dot: circle("cursor-dot", 3.5),
       bins: new Lane(),
       drawn: -1,
+      visible: false,
       lastTip: "",
       lastY: "",
     };
@@ -511,6 +512,9 @@ export function StageGraph(props: StripProps): HTMLElement {
     }
     setAttr(plot.line, "d", path);
     setAttr(plot.area, "d", wash);
+    const hasPath = path.length > 0;
+    plot.line.classList.toggle("drawn", hasPath);
+    plot.area.classList.toggle("drawn", wash.length > 0);
     const delayed = n > 0 && xs[0]! > 5 && Math.abs(ys[0]! - floor) > TOP_PAD;
     shown(origin, delayed);
     if (delayed) {
@@ -538,13 +542,17 @@ export function StageGraph(props: StripProps): HTMLElement {
       while (n && bins.t[n - 1]! >= t) n--;
       const rate =
         leading && n && bins.line[n - 1] === current ? leading.rate(plot.direction, now) : null;
+      const visible = rate !== null;
       if (dirty || plot.drawn !== n) {
         plot.drawn = n;
         curve(plot, n, h, ceiling);
-        shown(lead, rate !== null);
-        shown(dot, rate !== null);
         plot.lastTip = "";
         plot.lastY = "";
+      }
+      if (visible !== plot.visible) {
+        plot.visible = visible;
+        shown(lead, visible);
+        shown(dot, visible);
       }
       if (rate === null) continue;
       const y = quant(rateY(rate, ceiling, h, plot.index));

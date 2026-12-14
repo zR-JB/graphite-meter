@@ -120,19 +120,42 @@ impl Certificates {
     }
 
     pub async fn watch(self: Arc<Self>) {
+        let fingerprint = |files: &TlsFiles| -> Option<[(u64, Option<SystemTime>, u64); 2]> {
+            let meta = |path: &std::path::Path| -> Option<(u64, Option<SystemTime>, u64)> {
+                let m = std::fs::metadata(path).ok()?;
+                #[cfg(unix)]
+                let ino = {
+                    use std::os::unix::fs::MetadataExt;
+                    m.ino()
+                };
+                #[cfg(not(unix))]
+                let ino = 0;
+                Some((m.len(), m.modified().ok(), ino))
+            };
+            Some([meta(&files.cert)?, meta(&files.key)?])
+        };
+        let mut last = fingerprint(&self.files);
         let mut ticks = interval_at(Instant::now() + RENEWAL_CHECK, RENEWAL_CHECK);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             ticks.tick().await;
+            let current = fingerprint(&self.files);
+            if current.is_some() && current == last {
+                continue;
+            }
             let certificates = self.clone();
             let reloaded =
                 tokio::task::spawn_blocking(move || certificates.reload(SystemTime::now())).await;
-            if let Ok(Err(error)) = reloaded {
-                log!(
-                    Warn,
-                    "tls",
-                    "certificate renewal rejected: {error}; keeping the current certificate"
-                );
+            match reloaded {
+                Ok(Ok(_)) => last = current,
+                Ok(Err(error)) => {
+                    log!(
+                        Warn,
+                        "tls",
+                        "certificate renewal rejected: {error}; keeping the current certificate"
+                    );
+                }
+                Err(_) => {}
             }
         }
     }

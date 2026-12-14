@@ -19,7 +19,7 @@ use crate::{
     lane::{Lane, Work},
     limits::{Budget, Hold, Pressure, Quotas},
     lock, log,
-    peer::{ClientKeys, Peer},
+    peer::{ClientKey, ClientKeys, Peer},
     transport::{
         body::Body,
         websocket::{self, Socket},
@@ -131,6 +131,7 @@ pub(crate) struct FastUpload {
 pub(crate) struct FastDownload {
     pub(crate) lane: Lane,
     pub(crate) bytes: u64,
+    pub(crate) client_key: Option<ClientKey>,
     pub(crate) sendfile: Arc<crate::engine::download::Sendfile>,
     pub(crate) transfer: Option<Arc<crate::engine::Transfer>>,
     pub(crate) response: Response<Body>,
@@ -216,6 +217,11 @@ impl App {
     #[cfg(target_os = "linux")]
     pub(crate) fn download_sendfile(&self) -> Option<Arc<crate::engine::download::Sendfile>> {
         self.block.sendfile()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn download_sendfile_ready(&self) -> Option<Arc<crate::engine::download::Sendfile>> {
+        self.block.sendfile_ready()
     }
 
     #[cfg(target_os = "linux")]
@@ -312,13 +318,19 @@ impl App {
         if bytes < (64 << 10) {
             return Ok(None);
         }
-        let Some(sendfile) = self.block.sendfile() else {
+        let Some(sendfile) = self.block.sendfile_ready() else {
             return Ok(None);
         };
-        let (lane, access) =
-            self.fast_transfer(request, connection, Route::Download, exchange, |lane, _| {
-                Ok(lane)
-            })?;
+        let ((lane, client_key), access) = self.fast_transfer(
+            request,
+            connection,
+            Route::Download,
+            exchange,
+            |lane, peer| {
+                let key = peer.owner().and_then(|keys| keys.narrowest());
+                Ok((lane, key))
+            },
+        )?;
         let mut response = response::download(Body::empty(), Some(bytes));
         self.finalize(&mut response, access.as_ref());
         self.log_fast(connection, request, &response);
@@ -326,6 +338,7 @@ impl App {
         Ok(Some(FastDownload {
             lane,
             bytes,
+            client_key,
             sendfile,
             transfer,
             response,

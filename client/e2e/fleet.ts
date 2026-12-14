@@ -163,9 +163,7 @@ export async function closeSettings(page: Page) {
 }
 
 export async function ready(page: Page, timeout = 15_000) {
-  const settings = await openSettings(page);
-  await expect(settings.locator('[data-readiness="verified"]')).toBeVisible({ timeout });
-  await closeSettings(page);
+  await expect(page.locator('#console[data-readiness="verified"]')).toHaveCount(1, { timeout });
 }
 
 export function countWorkers(handshakes = false) {

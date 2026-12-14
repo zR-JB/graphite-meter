@@ -23,7 +23,7 @@ pub struct RequestStream {
 }
 
 /// Chunks one read takes from noq under a single lock of the connection.
-const READ_CHUNKS: usize = 16;
+const READ_CHUNKS: usize = 32;
 
 /// Charges for a request stream's two halves, so each can drop on its own.
 pub(crate) fn charges(budget: &Budget) -> Option<(Charge, Charge)> {

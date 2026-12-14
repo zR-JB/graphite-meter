@@ -30,7 +30,7 @@ pub(crate) static PEER_FAILURES: RateLimited = RateLimited::new(
 );
 
 /// Bytes a connection's socket moves before its task lets the other tasks on its pinned runtime run.
-const BURST_BYTES: usize = 256 << 10;
+const BURST_BYTES: usize = 1 << 20;
 
 /// A connection's socket bytes since its task last waited, which bound how long a bulk transfer holds its thread.
 #[derive(Default)]

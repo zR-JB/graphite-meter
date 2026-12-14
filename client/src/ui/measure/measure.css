@@ -435,6 +435,7 @@
   }
   /* A reply's ring around the head must not widen a phone's page. */
   .live {
+    contain: size layout style;
     opacity: 0;
     pointer-events: none;
     overflow: clip;
@@ -475,6 +476,7 @@
   }
   .live > svg {
     position: absolute;
+    contain: strict;
   }
   .live-head,
   .result-head {
@@ -1098,6 +1100,7 @@
   .lane-art {
     position: absolute;
     inset: 0 var(--edge);
+    contain: layout style;
     isolation: isolate;
     pointer-events: none;
     & > i,
@@ -1229,11 +1232,11 @@
           .reply-over,
           .reply-median[visibility="inherit"],
           line.line[visibility="inherit"],
-          path.line[d]:not([d=""])
+          path.line.drawn
         ) {
         animation: fade-in var(--dur-graph) var(--ease-out-head) backwards;
       }
-      & .area[d]:not([d=""]) {
+      & .area.drawn {
         animation: fade-in var(--dur-stage) var(--ease-out-head) backwards;
       }
     }

@@ -70,6 +70,10 @@ export function Horizon(props: {
   });
   effect(() => layer.style.setProperty("--wing", `${wing()}px`));
   const repaint: (() => void)[] = [];
+  const themeColors = new Map<Stage, string>();
+  let leftCanvas: HTMLCanvasElement | undefined;
+  let leftSource: Path2D | undefined;
+  let leftTone: Stage | undefined;
   for (const side of ["left", "right"] as const) {
     const data = computed(() => view()?.[side]);
     const tone = computed(() => {
@@ -90,6 +94,7 @@ export function Horizon(props: {
       return `${STAGE[current].label} · ${from}–${hi.figure} ${hi.unit}\n${COLUMN_MS} ms averages, newest ${newest}`;
     });
     const canvas = document.createElement("canvas");
+    if (side === "left") leftCanvas = canvas;
     const wingSpan = (
       <span ref={explain} role="img" aria-label={() => `Recent ${tone() ?? "measurements"}`}>
         {canvas}
@@ -110,6 +115,7 @@ export function Horizon(props: {
       const dpr = Math.min(2, window.devicePixelRatio);
       const w = Math.round(width * dpr);
       const h = Math.round(height * dpr * 0.44);
+      if (!w || !h) return;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       const left = side === "left";
@@ -119,6 +125,21 @@ export function Horizon(props: {
         ink = undefined;
         fade = undefined;
       }
+      if (
+        !left &&
+        leftCanvas &&
+        leftSource === source &&
+        leftTone === color &&
+        leftCanvas.width === w &&
+        leftCanvas.height === h
+      ) {
+        ctx.clearRect(0, 0, w, h);
+        ctx.save();
+        ctx.setTransform(-1, 0, 0, 1, w, 0);
+        ctx.drawImage(leftCanvas, 0, 0);
+        ctx.restore();
+        return;
+      }
       if (!fade) {
         fade = ctx.createLinearGradient(left ? 0 : w, 0, left ? w : 0, 0);
         fade.addColorStop(0, "transparent");
@@ -127,9 +148,14 @@ export function Horizon(props: {
         fade.addColorStop(1, "transparent");
       }
       if (ink !== color) {
-        canvas.dataset.tone = color;
+        let resolved = themeColors.get(color);
+        if (!resolved) {
+          canvas.dataset.tone = color;
+          resolved = getComputedStyle(canvas).color;
+          themeColors.set(color, resolved);
+        }
         ctx.lineCap = "round";
-        ctx.strokeStyle = getComputedStyle(canvas).color;
+        ctx.strokeStyle = resolved;
         ink = color;
       }
       ctx.clearRect(0, 0, w, h);
@@ -150,9 +176,14 @@ export function Horizon(props: {
       ctx.fillStyle = fade;
       ctx.fillRect(0, 0, w, h);
       ctx.restore();
+      if (left) {
+        leftSource = source;
+        leftTone = color;
+      }
     };
     effect(draw);
     repaint.push(() => {
+      themeColors.clear();
       ink = undefined;
       draw();
     });

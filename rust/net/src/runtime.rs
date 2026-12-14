@@ -12,6 +12,14 @@ use tokio::{
 #[cfg(target_os = "linux")]
 const PINNED_NICE: i32 = 5;
 
+/// Thread stack size for worker runtimes: 1 MiB in optimized builds (enough for post-quantum QUIC/TLS
+/// handshakes; Linux demand-pages stacks so untouched pages use zero RSS), 2 MiB in debug builds.
+pub const WORKER_STACK_BYTES: usize = if cfg!(debug_assertions) {
+    2 << 20
+} else {
+    1 << 20
+};
+
 /// Pinned current-thread runtimes for bulk transfers, niced on Linux so the caller's threads and latency runtime preempt them.
 #[derive(Default)]
 pub struct Pool {
@@ -42,6 +50,12 @@ impl Pool {
         Self::spawn(runtime, workers, true)
     }
 
+    /// Spawns `workers` niced pinned runtimes (including `1`, even beside a `current_thread`
+    /// caller runtime) plus an optional dedicated latency runtime.
+    pub fn workers(workers: usize, probing: bool) -> io::Result<Self> {
+        Self::spawn_inner(workers, probing)
+    }
+
     fn spawn(runtime: &Handle, workers: usize, probing: bool) -> io::Result<Self> {
         if runtime.runtime_flavor() == RuntimeFlavor::CurrentThread {
             return Err(io::Error::new(
@@ -49,21 +63,28 @@ impl Pool {
                 "pinned runtimes need a multi-thread runtime",
             ));
         }
+        Self::spawn_inner(if workers > 1 { workers } else { 0 }, probing)
+    }
+
+    fn spawn_inner(workers: usize, probing: bool) -> io::Result<Self> {
         let (running, ended) = watch::channel(());
         let thread = |name: String, niced: bool| -> io::Result<Handle> {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
             let (handle, mut ended) = (runtime.handle().clone(), ended.clone());
-            std::thread::Builder::new().name(name).spawn(move || {
-                if niced {
-                    lower_priority();
-                }
-                runtime.block_on(ended.changed())
-            })?;
+            std::thread::Builder::new()
+                .name(name)
+                .stack_size(WORKER_STACK_BYTES)
+                .spawn(move || {
+                    if niced {
+                        lower_priority();
+                    }
+                    runtime.block_on(ended.changed())
+                })?;
             Ok(handle)
         };
-        let runtimes = (0..if workers > 1 { workers } else { 0 })
+        let runtimes = (0..workers)
             .map(|index| thread(format!("gm-worker-{index}"), true))
             .collect::<io::Result<_>>()?;
         let latency = probing
@@ -91,7 +112,7 @@ impl Pool {
         let (handle, mut ended) = (runtime.handle().clone(), ended);
         std::thread::Builder::new()
             .name("gm-worker-0".into())
-            .stack_size(512 << 10)
+            .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
                 lower_priority();
                 runtime.block_on(ended.changed())

@@ -19,13 +19,16 @@ for language in javascript-typescript python actions rust; do
     build=(--build-mode=none)
     if [ "$language" = rust ]; then
         # Resolve OUT_DIR includes and macro expansions from a real build; also extract #[path] modules.
+        # Persist the Cargo target dir outside $out/src so repeated local scans reuse compiled deps.
+        rust_target=${XDG_CACHE_HOME:-$HOME/.cache}/graphite-meter/codeql-rust-target
+        mkdir -p "$rust_target"
         toolchain=+$(python3 -m scripts.ci.toolchains get rust.channel)
         export CODEQL_EXTRACTOR_RUST_PROC_MACRO_SERVER CODEQL_EXTRACTOR_RUST_BUILD_SCRIPT_COMMAND CODEQL_EXTRACTOR_RUST_EXTRA_INCLUDES
         CODEQL_EXTRACTOR_RUST_PROC_MACRO_SERVER=$(rustc "$toolchain" --print sysroot)/libexec/rust-analyzer-proc-macro-srv
-        CODEQL_EXTRACTOR_RUST_BUILD_SCRIPT_COMMAND=$(jq -cn --arg toolchain "$toolchain" --arg target "$out/src/target" \
+        CODEQL_EXTRACTOR_RUST_BUILD_SCRIPT_COMMAND=$(jq -cn --arg toolchain "$toolchain" --arg target "$rust_target" \
             '["cargo", $toolchain, "check", "--workspace", "--all-targets", "--locked", "--offline", "--message-format=json", "--target-dir", $target]')
         CODEQL_EXTRACTOR_RUST_EXTRA_INCLUDES=$(jq -cn --arg rust "$out/src/rust" '[$rust]')
-        build+=(--extractor-option="rust.cargo_target_dir=$out/src/target")
+        build+=(--extractor-option="rust.cargo_target_dir=$rust_target")
     fi
     quiet "$cli" database create "$out/db-$language" --language="$language" \
         --source-root="$out/src" "${build[@]}" --overwrite --threads=0
