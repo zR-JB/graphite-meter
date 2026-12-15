@@ -930,7 +930,8 @@ function ResultLayer(props: {
             `${reachMs(arc().fraction, props.from, resultSweepMs(props.from))}ms`,
           );
           effect(() => {
-            head.style.transform = pinAt(arc().fraction * ARC_SWEEP, layout().radius);
+            head.style.rotate = `${ARC_START + arc().fraction * ARC_SWEEP}rad`;
+            head.style.transform = `translateX(${layout().radius}px)`;
             const i = index();
             let first = i;
             let last = i;

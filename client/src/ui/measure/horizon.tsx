@@ -64,11 +64,12 @@ export function Horizon(props: {
     return Boolean(current?.left || current?.right);
   });
   effect(() => layer.toggleAttribute("data-active", active()));
-  const wing = computed(() => {
-    const { width, radius } = props.layout();
-    return Math.max(0, width / 2 - radius * 0.28);
+  const span = computed(() => Math.min(props.layout().width, 3 * props.layout().radius));
+  const wing = computed(() => Math.max(0, span() / 2 - props.layout().radius * 0.28));
+  effect(() => {
+    layer.style.width = `${span()}px`;
+    layer.style.setProperty("--wing", `${wing()}px`);
   });
-  effect(() => layer.style.setProperty("--wing", `${wing()}px`));
   const repaint: (() => void)[] = [];
   const themeColors = new Map<Stage, string>();
   let leftCanvas: HTMLCanvasElement | undefined;

@@ -551,6 +551,42 @@ test("closed sheets never slide over the page when the window narrows", async (p
   expect(overlaps).toEqual([]);
 });
 
+test("reversing Settings keeps the result centered and the marker on its arc", async (page) => {
+  await page.setViewportSize({ width: 1800, height: 1100 });
+  await open(page);
+  await ready(page);
+  await run(page);
+  await expect(page.locator(".result-head[data-selected=true]")).toHaveCount(1);
+  await page.evaluate(settled);
+  const drift = await page.evaluate(() => {
+    const center = (selector: string) => {
+      const box = document.querySelector(selector)!.getBoundingClientRect();
+      return box.left + box.width / 2;
+    };
+    const arc = document.querySelector<SVGPathElement>(".result-arc[data-selected=true]")!;
+    const head = document.querySelector(".result-head[data-selected=true]")!;
+    let worst = 0;
+    for (const ms of [70, 98, 56, 112]) {
+      const dial = center(".dial-art .track");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", bubbles: true }));
+      worst = Math.max(worst, Math.abs(dial - center(".dial-art .track")));
+      for (const animation of document.getAnimations())
+        if (animation.timeline === document.timeline) animation.currentTime = ms;
+      const tip = arc
+        .getPointAtLength(parseFloat(getComputedStyle(arc).strokeDasharray))
+        .matrixTransform(arc.getScreenCTM()!);
+      const pin = head.getBoundingClientRect();
+      worst = Math.max(
+        worst,
+        Math.abs(center(".record") - center(".measurement-stage")),
+        Math.hypot(tip.x - pin.x, tip.y - pin.y),
+      );
+    }
+    return worst;
+  });
+  expect(drift).toBeLessThan(1);
+});
+
 test("two docked sheets open and close beside the stage in every frame", async (page) => {
   await page.setViewportSize({ width: 1700, height: 900 });
   await open(page);
