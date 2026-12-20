@@ -9,22 +9,27 @@ for (const stage of ["download", "upload"] as const)
       await using fleet = await shapedFleet(Array(4).fill(link(20, 100)));
       const plan =
         stage === "download"
-          ? runConfig("auto", { duration: { downloadMs: 4000 } })
+          ? runConfig("auto", { duration: { downloadMs: 6_000 } })
           : runConfig("protocol:http1", {
               transports: { latencyTarget: "transport:webtransport" },
-              duration: { uploadMs: 8000 },
+              duration: { uploadMs: 9_000 },
             });
       await openApp(page, fleet, plan);
       const running = await start(page, fleet);
       await reached(page, stage);
-      await Bun.sleep(1500);
+      const log = fleet.logs[2]!;
+      const from = log.mark();
+      await expect
+        .poll(() => log.lines(from).filter((line) => line.includes(` ${stage}:`)).length)
+        .toBeGreaterThanOrEqual(2);
       fleet.children[2]!.kill("SIGKILL");
       const { record } = await running.end();
       const { failures, servers } = record!.result.multiServer;
-      if (stage === "upload") {
-        const failure = failures.find((f) => f.serverId === "s3" && f.stage === stage);
-        expect(failure?.reason).toBe("connection-lost");
-      } else {
+      const failure = failures.find(
+        (f) => f.serverId === "s3" && f.stage === stage && f.scope === "throughput",
+      );
+      expect(failure?.reason).toBe("connection-lost");
+      if (stage === "download") {
         const named = failures.map(
           ({ serverId, stage, reason }) => `${serverId} ${stage} ${reason}`,
         );

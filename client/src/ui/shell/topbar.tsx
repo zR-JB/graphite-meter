@@ -1,7 +1,8 @@
 import type { App } from "../../app/app";
 import { Show } from "../../lib/dom";
 import { computed, onCleanup } from "../../lib/signal";
-import { PHASE, STAGE, THEME } from "../../view/words";
+import { THEME } from "../../../auth/theme";
+import { PHASE, STAGE } from "../../view/words";
 import { AccountControl } from "../account/account";
 import { BrandGlyph, Icon } from "../kit/icon";
 import { MoreMenu } from "../kit/menu";

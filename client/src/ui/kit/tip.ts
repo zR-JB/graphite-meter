@@ -88,6 +88,7 @@ interface Open {
   node: HTMLElement;
   bubble: HTMLDivElement;
   pinned: boolean;
+  closing?: number;
   /** Keyboard focus opened it: it stays beside its word while the page scrolls. */
   keyboard: boolean;
   describedBy: string | null;
@@ -98,7 +99,6 @@ const fading = new WeakMap<HTMLElement, Open>();
 let open: Open | null = null;
 let coolUntil = 0;
 let rest: { node: HTMLElement; x: number; y: number; timer: number } | null = null;
-let closing = 0;
 /** A click answers the pointer: a control's tip waits until the pointer leaves it and comes back. */
 let clicked: HTMLElement | null = null;
 /** A finger or long-pressing mouse, until it lifts or drifts away. */
@@ -177,7 +177,6 @@ function show(entry: Entry, pinned = false, keyboard = false): void {
   const { node } = entry;
   const text = entry.text ?? clippedText(node);
   cancelRest();
-  clearTimeout(closing);
   if (!text || open?.node === node || !node.isConnected) return;
   const instant = warm();
   hide();
@@ -234,9 +233,9 @@ function hide(): void {
 }
 
 function dismiss(): void {
-  clearTimeout(closing);
   const current = open;
   if (!current) return;
+  clearTimeout(current.closing);
   open = null;
   warmTips();
   const { node, bubble, describedBy } = current;
@@ -280,19 +279,17 @@ function settle(event: PointerEvent): void {
   rest = { node, x, y, timer: window.setTimeout(() => show(entry), wait) };
 }
 
-function pointerover(event: PointerEvent): void {
+// A changing label can disappear without pointerout. Both events tell us where the pointer arrived.
+function hoverBoundary(event: PointerEvent): void {
   if (!hovers(event)) return;
-  if (open?.node.contains(event.target as Node)) clearTimeout(closing);
-}
-
-function pointerout(event: PointerEvent): void {
-  if (!hovers(event)) return;
-  const node = find(event.target)?.node;
-  if (!node || node.contains(event.relatedTarget as Node | null)) return;
-  if (rest?.node === node) cancelRest();
-  if (clicked === node) clicked = null;
-  // Not motion: a slip off a small word keeps its tip a moment.
-  if (open?.node === node && !open.pinned) closing = window.setTimeout(dismiss, CLOSE_MS);
+  const target = (event.type === "pointerover" ? event.target : event.relatedTarget) as Node | null;
+  if (rest && !rest.node.contains(target)) cancelRest();
+  if (clicked && !clicked.contains(target)) clicked = null;
+  if (!open || open.pinned || open.keyboard) return;
+  if (open.node.contains(target)) {
+    clearTimeout(open.closing);
+    open.closing = undefined;
+  } else open.closing ??= window.setTimeout(dismiss, CLOSE_MS);
 }
 
 function pointerdown(event: PointerEvent): void {
@@ -413,8 +410,8 @@ export function installTips(): void {
     type: K,
     listener: (event: DocumentEventMap[K]) => void,
   ) => document.addEventListener(type, listener, true);
-  on("pointerover", pointerover);
-  on("pointerout", pointerout);
+  on("pointerover", hoverBoundary);
+  on("pointerout", hoverBoundary);
   on("pointermove", pointermove);
   on("pointerdown", pointerdown);
   on("pointerup", pointerup);

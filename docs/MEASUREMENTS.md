@@ -38,6 +38,15 @@ Download divides bytes consumed by elapsed client time. Upload uses the server r
 Bytes still queued at the sender do not count. Browser buffering can release several reads together, increasing
 scatter over short windows.
 
+For HTTP/1.1 and paths with an unknown HTTP version, browser download lanes on all servers share
+a 768 MiB budget for response bodies. Each lane requests another body when it consumes its share.
+The clock and byte counters keep running between requests.
+
+Concurrent browser POSTs on all servers share a separate request body budget. With up to 2 GiB of
+reported device memory the budget is 16 MiB, with up to 4 GiB it is 24 MiB, and above that it is
+256 MiB. If the device does not report its memory, the budget is 192 MiB. Browser memory also includes
+buffers and other overhead.
+
 The headline uses the latest qualifying interval. Its window must move bytes and span at least 800 ms on the
 client and, for upload, on every receiver. Silence inside the window lowers the mean. Browser [early finish](#early-finish)
 uses a steady portion of that interval. Total bytes count each measured byte once across the stage, regardless
@@ -83,7 +92,9 @@ and need not add up to the combined result.
   even if asked later. The browser allows 250 ms for answers and replaces counts from the same clock tick.
   Opening and steady-window counts use the same time basis.
 - A client timer over 1.5 s late starts an `evidence-resumed` interval. A slow checkpoint alone does not.
-  The browser retains the preceding interval, the terminal discards it.
+  The terminal discards the preceding interval. The browser retains it and uses the first common
+  250 ms download boundary at or after resumption. Bytes the workers read during the gap still
+  count toward the stage total.
 
 **Dropouts.** A server leaves on failed preparation, a permanent transfer failure, refused authorization,
 announced shutdown or silence past its [limit](#client-differences) while another server advances.

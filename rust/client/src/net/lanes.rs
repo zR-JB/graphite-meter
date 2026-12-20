@@ -91,7 +91,7 @@ struct Tally {
     retrying: Mutex<Vec<Option<Failure>>>,
     session: watch::Sender<Option<Arc<Session>>>,
     #[cfg(target_os = "linux")]
-    send_scope: Arc<graphite_meter_net::lowat::SendPacingScope>,
+    send_scope: graphite_meter_net::lowat::SendPacingScope,
 }
 
 impl Tally {
@@ -718,7 +718,7 @@ async fn direct_download(
     request: &Request,
     lane: &mut Lane<'_>,
 ) -> Result<bool, Fault> {
-    use graphite_meter_net::lowat::{PacedSock, PacedWait};
+    use graphite_meter_net::lowat::{MIN_PACING_RTT_US, PacedSock, set_quickack, tcp_path_info};
 
     const RECORD_BATCH: u64 = 64 << 10;
 
@@ -753,50 +753,26 @@ async fn direct_download(
     let initial = (trailing.len() as u64).min(total);
     lane.received(initial);
     let mut remaining = total - initial;
-    // Linux `MSG_TRUNC` never writes to this buffer; one thread-local capacity avoids per-attempt heap churn.
-    const DL_DISCARD_CAP: usize = 2 << 20;
-    thread_local! {
-        static DL_DISCARD: std::cell::RefCell<Vec<u8>> =
-            std::cell::RefCell::new(Vec::with_capacity(DL_DISCARD_CAP));
-    }
-    graphite_meter_net::lowat::set_quickack(&socket, true);
-    let allow_raw = length.is_some()
-        && graphite_meter_net::lowat::tcp_path_info(&socket)
-            .ok()
-            .is_some_and(|info| info.min_rtt_us >= 1_500);
-    let mut paced = PacedSock::new(socket, allow_raw);
+    set_quickack(&socket, true);
+    let rtt = length
+        .and_then(|_| tcp_path_info(&socket).ok())
+        .map(|info| info.min_rtt_us)
+        .filter(|&us| us >= MIN_PACING_RTT_US);
+    let mut paced = PacedSock::new(socket, rtt);
     let mut unrecorded: u64 = 0;
     let mut since_yield: u64 = 0;
     let mut pace_sleep = std::pin::pin!(tokio::time::sleep(PacedSock::PACE));
     while remaining > 0 {
-        let step = DL_DISCARD.with_borrow_mut(|discard| {
-            loop {
-                if remaining == 0 {
-                    return Ok(true);
+        match paced.recv_trunc(remaining) {
+            Ok(0) if length.is_none() => break,
+            Ok(n) if n > 0 => {
+                let n = n as u64;
+                remaining -= n;
+                unrecorded += n;
+                if unrecorded >= RECORD_BATCH || length.is_none() {
+                    lane.received(std::mem::take(&mut unrecorded));
                 }
-                let cap = remaining.min(DL_DISCARD_CAP as u64) as usize;
-                match paced.recv_trunc(discard, cap) {
-                    Ok(0) if length.is_none() => return Ok(false),
-                    Ok(n) if n > 0 => {
-                        let n = n.min(cap) as u64;
-                        remaining -= n;
-                        unrecorded += n;
-                        if unrecorded >= RECORD_BATCH || length.is_none() {
-                            lane.received(std::mem::take(&mut unrecorded));
-                        }
-                        since_yield += n;
-                        if since_yield >= YIELD_BYTES {
-                            return Ok(true);
-                        }
-                    }
-                    Ok(_) => return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
-                    Err(err) => return Err(err),
-                }
-            }
-        });
-        match step {
-            Ok(false) => break,
-            Ok(true) => {
+                since_yield += n;
                 if since_yield >= YIELD_BYTES {
                     since_yield = 0;
                     tokio::task::yield_now().await;
@@ -805,19 +781,12 @@ async fn direct_download(
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 since_yield = 0;
                 lane.received(std::mem::take(&mut unrecorded));
-                match paced.on_would_block(remaining) {
-                    Ok(PacedWait::Sleep(wait)) => {
-                        pace_sleep
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + wait);
-                        (&mut pace_sleep).await;
-                    }
-                    Ok(PacedWait::Retry) => continue,
-                    Ok(PacedWait::Readable) => paced.readable().await.map_err(|_| Fault::Lost)?,
-                    Err(_) => return Err(Fault::Lost),
-                }
+                paced
+                    .wait(remaining, pace_sleep.as_mut())
+                    .await
+                    .map_err(|_| Fault::Lost)?;
             }
-            Err(_) => {
+            Ok(_) | Err(_) => {
                 lane.received(unrecorded);
                 return Err(Fault::Lost);
             }
@@ -825,67 +794,6 @@ async fn direct_download(
     }
     lane.received(unrecorded);
     Ok(true)
-}
-
-#[cfg(target_os = "linux")]
-fn upload_sendfile(block: &[u8]) -> Option<&'static (std::os::fd::OwnedFd, usize, usize)> {
-    use rustix::fs::{
-        Advice, FsWord, MemfdFlags, Mode, OFlags, SealFlags, fadvise, fcntl_add_seals, fdatasync,
-        memfd_create, open, statfs,
-    };
-    use std::{fs::File, io::Write, num::NonZeroU64, os::fd::OwnedFd, sync::OnceLock};
-
-    const TILES: usize = 4;
-    const TMPFS_MAGIC: FsWord = 0x0102_1994u32 as FsWord;
-    const RAMFS_MAGIC: FsWord = 0x8584_58f6u32 as FsWord;
-    static FILE: OnceLock<Option<(OwnedFd, usize, usize)>> = OnceLock::new();
-
-    FILE.get_or_init(|| {
-        if block.is_empty() {
-            return None;
-        }
-        let tile = |fd: OwnedFd| -> Option<OwnedFd> {
-            let mut file = File::from(fd);
-            for _ in 0..TILES {
-                file.write_all(block).ok()?;
-            }
-            Some(file.into())
-        };
-        let total = TILES * block.len();
-        let tmp = ["/var/tmp", "/tmp"].into_iter().find_map(|dir| {
-            let fs = statfs(dir).ok()?;
-            if fs.f_type == TMPFS_MAGIC || fs.f_type == RAMFS_MAGIC {
-                return None;
-            }
-            let fd = open(
-                dir,
-                OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )
-            .ok()?;
-            let file = tile(fd)?;
-            let _ = fdatasync(&file);
-            let len = NonZeroU64::new(total as u64);
-            let _ = fadvise(&file, 0, len, Advice::DontNeed);
-            let _ = fadvise(&file, 0, len, Advice::WillNeed);
-            Some(file)
-        });
-        let fd = tmp.or_else(|| {
-            let fd = memfd_create(
-                c"gm-upload",
-                MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-            )
-            .ok()?;
-            let fd = tile(fd)?;
-            let _ = fcntl_add_seals(
-                &fd,
-                SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL,
-            );
-            Some(fd)
-        })?;
-        Some((fd, block.len(), total))
-    })
-    .as_ref()
 }
 
 #[cfg(target_os = "linux")]
@@ -907,42 +815,24 @@ async fn direct_upload(
     block: &Bytes,
     lane: &mut Lane<'_>,
 ) -> Result<(), Fault> {
-    use graphite_meter_net::lowat::{PacedSendSock, SendOutcome, tcp_path_info};
+    use graphite_meter_net::lowat::{PacedSendSock, SendBlock, SendOutcome};
     use tokio::io::Interest;
 
     const LATE: Fault = Fault::TimedOut("upload answer");
-    const BOUNDED_MIN_RTT_US: u32 = 1_500;
-    const WAN_MIN_RTT_US: u32 = 4_000;
-    const WAN_MULTI_LOWAT: u32 = 256 << 10;
-    const WAN_SINGLE_LOWAT: u32 = 512 << 10;
-    const BOUNDED_LOWAT: u32 = 256 << 10;
+    static PAYLOAD: tokio::sync::OnceCell<Option<SendBlock>> = tokio::sync::OnceCell::const_new();
+    let payload = PAYLOAD
+        .get_or_init(|| async {
+            let block = block.clone();
+            tokio::task::spawn_blocking(move || SendBlock::new(&block))
+                .await
+                .ok()
+                .flatten()
+        })
+        .await;
 
-    // Initialize the sendfile backing off the async worker before sending headers or starting timers.
-    let block_for_init = block.clone();
-    let sendfile_backing = tokio::task::spawn_blocking(move || upload_sendfile(&block_for_init))
-        .await
-        .ok()
-        .flatten();
-
-    let scope = &*lane.tally.send_scope;
+    let scope = &lane.tally.send_scope;
     scope.enter();
     let _active = ActiveUpload(scope);
-    let path = tcp_path_info(&socket).ok();
-    let bounded = path.is_some_and(|info| info.min_rtt_us >= BOUNDED_MIN_RTT_US);
-    let wan = path.is_some_and(|info| info.min_rtt_us >= WAN_MIN_RTT_US);
-    let target_lowat = if wan {
-        Some(if scope.count() >= 3 {
-            WAN_MULTI_LOWAT
-        } else {
-            WAN_SINGLE_LOWAT
-        })
-    } else if bounded {
-        Some(BOUNDED_LOWAT)
-    } else {
-        None
-    };
-    let notsent_cap =
-        target_lowat.filter(|&cap| graphite_meter_net::lowat::set_notsent_lowat(&socket, cap));
 
     let head = client.head(request)?;
     let wire = format_h1_request(&head, Some(TRANSFER_BYTES));
@@ -983,28 +873,21 @@ async fn direct_upload(
     if !early_readable && matches!(head_result, Ok(Ok(()))) {
         let mut unrecorded: u64 = 0;
         let mut since_yield: u64 = 0;
-        if let Some((fd, tile_len, total_len)) = sendfile_backing {
-            let tile_len = *tile_len as u64;
-            let total_len = *total_len as u64;
-            let mut offset: u64 = 0;
-            let mut paced = PacedSendSock::new_client(socket, wan, bounded, notsent_cap);
+        if let Some(block) = payload {
+            let mut paced = PacedSendSock::upload(socket, block);
             let mut pace_sleep = std::pin::pin!(tokio::time::sleep(PacedSendSock::MIN_PACE));
             while remaining > 0 {
-                let len = (total_len - offset).min(remaining) as usize;
-                let Ok(outcome) = paced.sendfile(fd, offset, len, remaining, scope) else {
+                let Ok(outcome) = paced.sendfile(remaining, scope) else {
                     break;
                 };
                 let bytes = match outcome {
                     SendOutcome::Closed | SendOutcome::Readable => break,
-                    SendOutcome::Wrote(n)
-                    | SendOutcome::WroteAndWait(n)
-                    | SendOutcome::WroteAndSleep { bytes: n, .. } => n,
+                    SendOutcome::Wrote(n) | SendOutcome::WroteAndSleep { bytes: n, .. } => n,
                     SendOutcome::Writable | SendOutcome::Sleep(_) => 0,
                 };
                 if bytes > 0 {
                     let n = bytes as u64;
                     remaining -= n;
-                    offset = (offset + n) % tile_len;
                     unrecorded += n;
                     since_yield += n;
                     if matches!(outcome, SendOutcome::Wrote(_)) && since_yield < YIELD_BYTES {
@@ -1027,7 +910,7 @@ async fn direct_upload(
                             .reset(tokio::time::Instant::now() + wait);
                         (&mut pace_sleep).await;
                     }
-                    SendOutcome::Writable | SendOutcome::WroteAndWait(_) => {
+                    SendOutcome::Writable => {
                         let Ok(ready) = paced.ready_write_or_read().await else {
                             break;
                         };

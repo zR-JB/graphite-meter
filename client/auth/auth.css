@@ -1,43 +1,34 @@
 /* The auth pages' own rules; build.ts puts the faces, tokens and shared rules they use ahead of them. */
-*,
-::before,
-::after {
-  box-sizing: border-box;
-}
-/* Every card starts a little above the middle, so a notice grows it downward and the brand stays put. */
 body {
   display: grid;
-  place-items: start center;
+  grid-template-areas: "topbar" "login";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: var(--topbar-h) 1fr;
   min-height: 100dvh;
-  margin: 0;
-  padding: max(var(--space-4), 50dvh - 19rem) var(--space-4) var(--space-4);
-  background: var(--canvas);
+  background: var(--workspace);
   color: var(--text);
   font: var(--role-row);
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
+.topbar {
+  justify-content: space-between;
+}
 .card {
-  container-type: inline-size;
-  width: min(100%, 400px);
-  padding: var(--space-5) var(--panel-pad) var(--panel-pad);
+  place-self: center;
+  width: min(424px, 100% - 2 * var(--space-4));
+  margin-block: var(--space-4);
+  padding: clamp(var(--space-4), 5vw, var(--space-6));
   border: var(--hairline) solid var(--border);
   border-radius: var(--r-surface);
   background: var(--sheet);
   box-shadow: var(--elev-float);
 }
-.card > * {
-  margin: var(--space-3) 0 0;
+.card > * + * {
+  margin-top: var(--space-3);
 }
-/* One text edge: plates sit on the sheet's padding, free lines a row inset in. */
-.card > :is(h1, p) {
-  margin-inline: var(--row-inset);
-}
-.brand {
-  margin-top: 0;
-}
-.card > .brand + * {
+.card > form {
   margin-top: var(--space-5);
 }
 h1 {
@@ -58,7 +49,7 @@ p {
   justify-items: center;
 }
 .face svg {
-  width: 136px;
+  width: 116px;
   height: auto;
   overflow: visible;
 }
@@ -72,12 +63,29 @@ p {
   stroke-width: 1;
 }
 .face .track {
-  stroke: color-mix(in oklab, var(--phase-latency) 18%, var(--border-strong));
-  stroke-width: 6;
+  fill: none;
+  stroke-linecap: butt;
+  stroke-width: 5;
+  stroke-dasharray: 96 304;
+}
+.face .idle {
+  stroke: var(--phase-latency);
+}
+.face .down {
+  stroke: var(--phase-download);
+  stroke-dashoffset: -100;
+}
+.face .up {
+  stroke: var(--phase-upload);
+  stroke-dashoffset: -200;
+}
+.face .both {
+  stroke: var(--phase-bidirectional);
+  stroke-dashoffset: -300;
 }
 .face .lock {
-  stroke: var(--text-soft);
-  stroke-width: 1.75;
+  stroke: var(--text);
+  stroke-width: 2;
   stroke-linejoin: round;
 }
 /* Out of sight at rest: an empty dash would still leave its round cap on the ring. */
@@ -100,11 +108,11 @@ p {
   text-align: center;
 }
 .card > .face + h1 {
-  margin-top: var(--space-2);
+  margin-top: var(--space-3);
 }
 .host {
   color: var(--text-soft);
-  font: var(--w-normal) var(--type-sm) / 1.4 var(--font-mono);
+  font: var(--role-figure-sm);
   overflow-wrap: anywhere;
 }
 .card > .host {
@@ -213,38 +221,22 @@ a {
 }
 form {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-4);
 }
 .field {
   display: grid;
-  gap: 6px;
+  gap: var(--space-2);
 }
-/* The label starts where the typed text does. */
 .field label {
-  padding-inline: 11px;
   color: var(--text-muted);
-  font: var(--role-label);
+  font: var(--role-control);
 }
 .entry {
   position: relative;
-  display: grid;
+  --target-h: var(--hit);
 }
 .field input {
-  width: 100%;
-  min-width: 0;
-  height: 40px;
-  padding: 0 calc(var(--control-h) + var(--space-2)) 0 10px;
-  border: var(--field-border);
-  border-radius: var(--r-chrome);
-  background: var(--surface-1);
-  color: var(--text);
-  font: var(--role-row);
-  transition: var(--transition-control);
-}
-.field input:focus-visible {
-  outline: none;
-  border-color: var(--brand-line);
-  box-shadow: var(--ring-halo);
+  padding-inline-end: var(--hit);
 }
 /* A saved password keeps the field's fill and ink: autofill's tint would be a hue on a control. */
 .field input:autofill {
@@ -284,17 +276,17 @@ form {
 }
 /* The show key sits inside the entry's end, quiet until hovered or pressed. */
 .reveal {
+  --ring-offset: -2px;
   position: absolute;
-  inset: var(--space-1) var(--space-1) var(--space-1) auto;
+  inset: 0 0 0 auto;
   display: grid;
   place-items: center;
-  width: var(--control-h);
+  width: var(--hit);
   padding: 0;
   border: 0;
-  border-radius: var(--r-well);
+  border-radius: var(--r-chrome);
   background: transparent;
   color: var(--text-soft);
-  cursor: pointer;
   transition: var(--transition-control);
 }
 .reveal svg {
@@ -318,76 +310,30 @@ form {
     color: var(--text);
   }
 }
-.reveal:focus-visible {
-  outline-offset: -2px;
-}
-/* A finger gets 44 px targets and 16 px text, which also keeps a phone from zooming into the field. */
 @media (pointer: coarse) {
   .field input {
-    height: var(--hit);
-    padding-right: var(--hit);
     font-size: 16px;
   }
-  .reveal {
-    inset: 0 0 0 auto;
-    width: var(--hit);
-  }
-  .card button[type="submit"],
-  .completion a {
-    min-height: var(--hit);
-  }
 }
-
-button[type="submit"] {
-  --label: var(--text);
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  min-height: 40px;
-  padding: var(--space-2) 20px;
-  border: var(--hairline) solid var(--brand-line);
-  border-radius: var(--r-chrome);
-  background: var(--control-light) var(--control-surface);
-  box-shadow: var(--elev-key);
-  color: var(--label);
-  font: var(--w-strong) var(--type-md) / 1.2 var(--font-sans);
-  cursor: pointer;
-  transition: var(--transition-control);
-}
-@media (hover: hover) {
-  button[type="submit"]:hover:enabled {
-    background-image: linear-gradient(var(--hover-wash) 0 0);
-  }
-}
-/* Outlined: fallbacks, unavailable actions, and the password beside a working provider. */
-.completion a,
-button[type="submit"]:disabled,
-form:has(button:enabled) ~ .separator ~ form button[type="submit"] {
+form .btn {
+  --hit-pad: 0px;
   --label: var(--text-muted);
-  border: var(--hairline) solid var(--border);
-  background: var(--surface-2);
-  box-shadow: none;
+  width: 100%;
+  min-height: var(--hit);
+  padding-block: var(--space-2);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-@media (hover: hover) {
-  .completion a:hover,
-  form:has(button:enabled) ~ .separator ~ form button[type="submit"]:hover:enabled {
-    --label: var(--text);
-    border-color: var(--border-strong);
-  }
-}
-button[type="submit"]:active:enabled {
-  background-image: linear-gradient(var(--selected-wash) 0 0);
-  box-shadow: var(--elev-recess);
-}
-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+form .btn-primary {
+  --label: var(--text-inverse);
 }
 @media (forced-colors: active) {
-  button {
-    border: 1px solid;
+  .field input:focus-visible {
+    outline: var(--focus-ring);
+  }
+  .face .track,
+  .face .lock {
+    stroke: CanvasText;
   }
 }
 /* Password verification is deliberately slow: the busy key holds its size and trades its label for a spinner. */
@@ -429,10 +375,6 @@ form[aria-busy] button[type="submit"]::after {
     border-top-color: transparent;
     border-right-color: transparent;
   }
-}
-:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: 2px;
 }
 .separator {
   display: flex;

@@ -1,18 +1,15 @@
 // One HTTP fetch lane (api/upload.md): a counted download loop or an upload loop of sized POSTs.
 import { readBody, release } from "../../protocol/documents";
 import type { LaneCommand, LaneReport } from "../../protocol/messages";
-import { ByteReports, countBytes, largestPost, partBytes, randomBlock } from "../lanes/bytes";
+import { ByteReports, countBytes, partBytes, randomBlock } from "../lanes/bytes";
 import { downloadRefused, lost, refused } from "../lanes/endings";
 
-/** A POST sends for at least this long: each answer idles its lane for a turnaround the other lanes cannot fully cover. */
+/** Each POST answer idles its lane for a turnaround the other lanes cannot fully cover. */
 const TARGET_POST_MS = 2_000;
-/** Longest POST target on high-RTT links: bounds ramp & stop latency while keeping 160 ms turnaround overhead ~2%. */
 const MAX_POST_MS = 8_000;
-/** Round trips a POST sends for, as each answer idles its lane for about one: keeps high-RTT lanes ≥ 97% busy. */
+/** Target send time in round trips, subject to the time and byte caps. */
 const TURNAROUNDS = 45;
-/** The first and smallest POST, below which per-request overhead dominates. */
 const MIN_POST_BYTES = 128 * 1024;
-/** Initial POST size on high-RTT paths (>= 80 ms) so ramp completes inside warmup without oversized tail POSTs. */
 const HIGH_RTT_POST_BYTES = 1024 * 1024;
 const HIGH_RTT_MS = 80;
 /** Bodies last at least this long: while the stage's end is unknown, so the last ends in its warmup, and past its end, so a stop waits for one. */
@@ -128,19 +125,18 @@ const laneSpread = (lane: number | undefined, streams: number) =>
   streams > 1 && lane !== undefined ? 0.94 + (0.16 * (lane % streams)) / (streams - 1) : 1;
 
 async function upload(
-  { url, request, streams, sharing, rttMs, lane }: Extract<LaneCommand, { type: "upload" }>,
+  {
+    url,
+    request,
+    streams,
+    maxPostBytes: largest,
+    rttMs,
+    lane,
+  }: Extract<LaneCommand, { type: "upload" }>,
   signal: AbortSignal,
 ): Promise<LaneReport> {
-  const chromium =
-    typeof navigator !== "undefined" && /Chrom(?:e|ium)\//i.test(navigator.userAgent);
-  const largest = largestPost(
-    streams,
-    sharing,
-    (navigator as { deviceMemory?: number }).deviceMemory,
-    chromium,
-  );
   if (body.size !== largest) {
-    const block = new Blob([randomBlock()]);
+    const block = new Blob([randomBlock(largest)]);
     const initial = repeated(block, largest);
     body = initial;
     const part = repeated(block, partBytes(largest));
@@ -149,10 +145,10 @@ async function upload(
       .then((file) => body === initial && (body = repeated(file, largest)), ignore);
   }
   const spread = laneSpread(lane, streams);
-  let bytes =
-    rttMs !== null && rttMs >= HIGH_RTT_MS
-      ? Math.min(largest, HIGH_RTT_POST_BYTES)
-      : MIN_POST_BYTES;
+  let bytes = Math.min(
+    largest,
+    rttMs !== null && rttMs >= HIGH_RTT_MS ? HIGH_RTT_POST_BYTES : MIN_POST_BYTES,
+  );
   let rate = 0;
   // Subtract turnaround only when a measured RTT exists; otherwise an unknown RTT would treat POST #1's transfer time as RTT.
   let turnaround = rttMs;

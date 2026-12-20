@@ -69,8 +69,8 @@ export type LaneCommand =
       url: string;
       request: RequestRecipe;
       streams: number;
-      /** Upload lanes posting at once across the run's servers. */
-      sharing: number;
+      /** This lane's share of the stage's POST budget. */
+      maxPostBytes: number;
       /** The server's idle round trip, which sizes POSTs around their turnaround, or null when unknown. */
       rttMs: number | null;
       /** Zero-based lane index used to deterministically stagger steady POST sizes across parallel lanes. */

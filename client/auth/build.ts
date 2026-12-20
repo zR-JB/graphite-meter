@@ -9,9 +9,27 @@ const output = join(here, "../../rust/server/src/auth/assets");
 const FACES = ["/fonts/ibm-plex-sans-var-latin1.woff2", "/fonts/ibm-plex-mono-600-latin1.woff2"];
 const STYLES = join(here, "../src/styles");
 // The app's rules the pages use, by selector, in cascade order: unlayered there, the tones beat .notice.
+const input = 'input:where([type="number"], [type="text"], [type="search"], [type="password"])';
+const enabled = ':not(:disabled, [aria-disabled="true"])';
 const SHARED = [
+  "*, ::before, ::after",
   "*, ::before, ::after, ::backdrop",
+  "button, input, select, textarea",
+  "button, summary, label:has(input:not(:disabled))",
   '[hidden]:not([hidden="until-found"])',
+  ":disabled",
+  ':focus-visible, label:has(> :is([type="radio"], [type="checkbox"]):focus-visible)',
+  "select, " + input + ", .field-unit",
+  "select:focus-visible, " + input + ":focus-visible, .field-unit:has(input:focus-visible)",
+  ".topbar",
+  ".btn",
+  ".btn::before",
+  ".btn:active" + enabled,
+  ".btn:focus-visible",
+  ".btn:hover" + enabled,
+  '.btn:is(:disabled, [aria-disabled="true"])',
+  ".btn-primary",
+  ".btn-primary:hover" + enabled,
   ".brand",
   ".brand-glyph",
   ".notice",
@@ -112,10 +130,12 @@ async function stylesheet(): Promise<{ css: string; tokens: Map<string, string> 
     walk(parse(await Bun.file(join(STYLES, name)).text()), null, name === "tokens.css");
   if (faces.length !== FACES.length)
     throw new Error(`tokens.css must declare one face for each of ${FACES.join(", ")}`);
-  const missing = SHARED.filter(
-    (selector) => shared.filter((rule) => rule.selector === selector).length !== 1,
-  );
-  if (missing.length) throw new Error(`src/styles must declare each of ${missing.join(", ")} once`);
+  const missing = SHARED.filter((selector) => {
+    const matches = shared.filter((rule) => rule.selector === selector);
+    return !matches.length || new Set(matches.map((rule) => rule.media)).size !== matches.length;
+  });
+  if (missing.length)
+    throw new Error(`src/styles must declare each of ${missing.join(", ")} once per media query`);
 
   const block = (head: string, lines: string[]) => `${head}{${lines.join("")}}`;
   const print = ({ media, selector, declarations }: Rule) => {
@@ -181,7 +201,9 @@ async function generated(): Promise<Map<string, string>> {
   const assets: Record<string, string> = {
     "auth.css": css,
     "theme.js": await themeScript(),
-    "pending.js": await classicScript(`import { install } from "./pending"; install(window);`),
+    "pending.js": await classicScript(
+      `import { authTheme } from "./theme"; import { install } from "./pending"; authTheme(); install(window);`,
+    ),
     README:
       "client/auth/build.ts makes these files and client/public/favicon.svg: edit its sources and run `bun run build:auth` in client.\n",
     "icon.html": `<link rel="icon" href="data:image/svg+xml;base64,${btoa(svg)}">`,

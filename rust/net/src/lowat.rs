@@ -1,4 +1,4 @@
-//! Adaptive `SO_RCVLOWAT` batching shared by plain HTTP/1.1 bulk receive paths on Linux.
+//! Linux receive batching and sendfile pacing for direct HTTP/1.1 transfers.
 
 use nix::{
     getsockopt_impl, libc, setsockopt_impl, sockopt_impl,
@@ -8,7 +8,14 @@ use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     net::{RecvFlags, recv},
 };
-use std::{future::Future, io, os::fd::AsFd, pin::Pin, task::Context, time::Duration};
+use std::{
+    future::Future,
+    io,
+    os::fd::{AsFd, OwnedFd},
+    pin::Pin,
+    task::Context,
+    time::Duration,
+};
 use tokio::{
     io::Interest,
     net::TcpStream,
@@ -17,7 +24,7 @@ use tokio::{
 
 sockopt_impl!(
     ReadLowWater,
-    SetOnly,
+    Both,
     libc::SOL_SOCKET,
     libc::SO_RCVLOWAT,
     libc::c_int
@@ -28,7 +35,7 @@ sockopt_impl!(
     SetOnly,
     libc::SOL_SOCKET,
     libc::SO_MAX_PACING_RATE,
-    libc::c_uint
+    libc::c_ulong
 );
 
 sockopt_impl!(
@@ -47,20 +54,22 @@ sockopt_impl!(
     libc::tcp_info
 );
 
-/// Kernel TCP path metrics used to gate pacing on shaped links without throttling
-/// sub-millisecond local/proxy links or lossy paths.
 #[derive(Debug, Clone, Copy)]
 pub struct TcpPathInfo {
     delivery_bytes_per_sec: u64,
+    max_pacing_rate: u64,
     bytes_acked: u64,
-    busy_us: u64,
-    pub state: u8,
-    pub rtt_us: u32,
+    cwnd_bytes: u64,
+    state: u8,
     pub min_rtt_us: u32,
-    pub snd_cwnd: u32,
-    pub total_retrans: u32,
-    pub segs_out: u32,
-    pub notsent_bytes: u32,
+    total_retrans: u32,
+    notsent_bytes: u32,
+}
+
+impl TcpPathInfo {
+    fn bdp_bytes(&self, bytes_per_sec: u64) -> u64 {
+        bytes_per_sec.saturating_mul(u64::from(self.min_rtt_us)) / 1_000_000
+    }
 }
 
 /// Reads `SO_MEMINFO` while guarding against short `optlen` panics in `nix::GetStruct`
@@ -96,11 +105,7 @@ fn socket_memory_fd(
 /// `nix`'s `GetStruct` asserts `optlen == size_of::<libc::tcp_info>()`, which panics under
 /// emulators (`qemu-user`) or older kernels returning a shorter `tcp_info`. Catch that once and
 /// disable further `TCP_INFO` queries cleanly without crashing the connection.
-pub fn tcp_path_info(socket: &TcpStream) -> io::Result<TcpPathInfo> {
-    tcp_path_info_fd(socket)
-}
-
-pub fn tcp_path_info_fd(socket: &impl AsFd) -> io::Result<TcpPathInfo> {
+pub fn tcp_path_info(socket: &impl AsFd) -> io::Result<TcpPathInfo> {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     static TCP_INFO_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
@@ -130,23 +135,24 @@ pub fn tcp_path_info_fd(socket: &impl AsFd) -> io::Result<TcpPathInfo> {
     };
     Ok(TcpPathInfo {
         delivery_bytes_per_sec: info.tcpi_delivery_rate,
+        max_pacing_rate: info.tcpi_max_pacing_rate,
         bytes_acked: info.tcpi_bytes_acked,
-        busy_us: info.tcpi_busy_time,
+        cwnd_bytes: u64::from(info.tcpi_snd_cwnd) * u64::from(info.tcpi_snd_mss),
         state: info.tcpi_state,
-        rtt_us,
         min_rtt_us,
-        snd_cwnd: info.tcpi_snd_cwnd,
         total_retrans: info.tcpi_total_retrans,
-        segs_out: info.tcpi_segs_out,
         notsent_bytes: info.tcpi_notsent_bytes,
     })
 }
 
+pub const MIN_PACING_RTT_US: u32 = 1_500;
 pub const READ_LOWAT_MIN: u64 = 4 << 10;
 pub const READ_LOWAT_MAX: u64 = 48 << 10;
-/// Only senders delivering small bursts (such as Chromium's 16 KiB HTTP/1.1 body buffer) benefit from `SO_RCVLOWAT`;
-/// larger bursts already amortize wakeups and lose throughput if delayed behind a higher water mark.
 const SMALL_BURST_MAX: u64 = 18 << 10;
+
+fn receive_buffer(socket: &TcpStream) -> u64 {
+    getsockopt(socket, RcvBuf).map_or(128 << 10, |sz| sz as u64)
+}
 
 /// Adaptive Linux `SO_RCVLOWAT` state machine: stays at 1 B unless steady sub-target wakeups justify batching.
 #[derive(Default)]
@@ -229,10 +235,10 @@ impl BulkRead {
                     let target = ((*bytes as u128 * Self::TARGET_WAIT_US) / elapsed_us)
                         .min(READ_LOWAT_MAX as u128) as u64;
                     let avg_burst = *bytes / u64::from(*waits);
-                    // On Linux `SO_RCVBUF` reports 2x the usable receive buffer; clamp to <= 1/8 so flow control never stalls.
-                    let buf_cap = getsockopt(socket, RcvBuf)
-                        .map_or(16 << 10, |sz| (sz as u64 / 8).max(READ_LOWAT_MIN));
-                    let cap = remaining.saturating_sub(1).min(READ_LOWAT_MAX).min(buf_cap);
+                    let cap = remaining
+                        .saturating_sub(1)
+                        .min(READ_LOWAT_MAX)
+                        .min((receive_buffer(socket) / 8).max(READ_LOWAT_MIN));
                     let lowat = target.min(cap);
                     if lowat >= READ_LOWAT_MIN
                         && avg_burst <= SMALL_BURST_MAX
@@ -300,13 +306,33 @@ impl BulkRead {
     }
 }
 
-/// How a [`PacedSock`] caller should wait after `recv_trunc` returns `WouldBlock`.
-pub enum PacedWait {
-    /// Sleep for this pacing interval while the socket stays deregistered from `epoll`.
+thread_local! {
+    static DISCARD: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn release_thread_scratch() {
+    DISCARD.with_borrow_mut(|buf| *buf = Vec::new());
+}
+
+fn discard(socket: &impl AsFd, remaining: u64) -> io::Result<usize> {
+    const CAP: usize = PacedSock::MAX_BATCH as usize;
+    DISCARD.with_borrow_mut(|buf| {
+        if buf.is_empty() {
+            *buf = vec![0; CAP];
+        }
+        let limit = remaining.min(CAP as u64) as usize;
+        let (_, read) = recv(socket, &mut buf[..limit], RecvFlags::TRUNC)?;
+        Ok(read.min(limit))
+    })
+}
+
+pub fn recv_trunc(socket: &TcpStream, remaining: u64) -> io::Result<usize> {
+    socket.try_io(Interest::READABLE, || discard(socket, remaining))
+}
+
+enum PacedWait {
     Sleep(Duration),
-    /// Socket was just re-registered with `epoll`; retry one non-blocking read before awaiting readiness.
     Retry,
-    /// Socket is registered with `epoll`; await [`PacedSock::readable`].
     Readable,
 }
 
@@ -315,207 +341,236 @@ enum SockState {
     Raw(std::net::TcpStream),
 }
 
-/// Plain HTTP/1.1 bulk-discard socket that temporarily deregisters from `epoll` while pacing steady
-/// small-burst arrivals (`tso/gso/gro off`), avoiding both per-segment `epoll` wakeups and
-/// `SO_RCVLOWAT` receive-window stalls.
-pub struct PacedSock {
-    sock: Option<SockState>,
-    allow_raw: bool,
-    sample_started: Option<Instant>,
-    sample_waits: u8,
-    sample_bytes: u64,
-    low_paces: u8,
-    burst: u64,
+enum Reader {
+    Ordinary(TcpStream),
+    Sampling {
+        socket: TcpStream,
+        started: Instant,
+        waits: u8,
+        bytes: u64,
+    },
+    Paced {
+        socket: std::net::TcpStream,
+        low_paces: u8,
+        ceiling: u64,
+        previous_lowat: Option<i32>,
+    },
 }
 
-impl PacedSock {
-    pub const PACE: Duration = Duration::from_micros(2_000);
-    const SAMPLE_WAITS: u8 = 6;
-    /// Count repeated small arrivals even when a lane only delivers a few packets per wake.
-    const SAMPLE_BYTES: u64 = 16 << 10;
-    const SAMPLE_TIME: Duration = Duration::from_millis(20);
-    const SMALL_BURST: u64 = 24 << 10;
-    /// Reattach on a stall or three consecutive wakes with about one segment each.
-    const MIN_PACE_BYTES: u64 = 2 << 10;
-    const MAX_LOW_PACES: u8 = 3;
-    const PACE_CAP: u64 = 192 << 10;
-
-    pub fn new(socket: TcpStream, allow_raw: bool) -> Self {
-        Self {
-            sock: Some(SockState::Tokio(socket)),
-            allow_raw,
-            sample_started: None,
-            sample_waits: 0,
-            sample_bytes: 0,
-            low_paces: 0,
-            burst: 0,
+impl Reader {
+    fn sample(socket: TcpStream) -> Self {
+        Self::Sampling {
+            socket,
+            started: Instant::now(),
+            waits: 0,
+            bytes: 0,
         }
     }
 
-    pub fn recv_trunc(&mut self, discard: &mut Vec<u8>, cap: usize) -> io::Result<usize> {
-        let res = match self.sock.as_ref() {
-            Some(SockState::Raw(raw)) => recv(
-                raw,
-                &mut discard.spare_capacity_mut()[..cap],
-                RecvFlags::TRUNC,
-            )
-            .map(|(_, len)| len)
-            .map_err(io::Error::from),
-            Some(SockState::Tokio(tok)) => tok.try_io(Interest::READABLE, || {
-                let (_, len) = recv(
-                    tok,
-                    &mut discard.spare_capacity_mut()[..cap],
-                    RecvFlags::TRUNC,
-                )?;
-                Ok(len)
-            }),
-            None => return Err(io::Error::new(io::ErrorKind::BrokenPipe, "socket taken")),
-        };
-        if let Ok(n) = res {
-            self.burst += n.min(cap) as u64;
-        }
-        res
-    }
-
-    /// Decides whether to pace in `Raw` mode, re-register for `epoll`, or await `readable()`.
-    pub fn on_would_block(&mut self, remaining: u64) -> io::Result<PacedWait> {
-        let moved = std::mem::take(&mut self.burst);
-        if self.allow_raw && matches!(self.sock, Some(SockState::Tokio(_))) && moved > 0 {
-            let now = Instant::now();
-            let started = *self.sample_started.get_or_insert(now);
-            self.sample_bytes += moved;
-            self.sample_waits = self.sample_waits.saturating_add(1);
-            if self.sample_waits >= Self::SAMPLE_WAITS && self.sample_bytes >= Self::SAMPLE_BYTES {
-                let elapsed = now.saturating_duration_since(started);
-                let avg = self.sample_bytes / u64::from(self.sample_waits);
-                if elapsed <= Self::SAMPLE_TIME
-                    && avg <= Self::SMALL_BURST
-                    && remaining > Self::PACE_CAP
-                {
-                    if let Some(SockState::Tokio(tok)) = self.sock.take() {
-                        self.sock = Some(SockState::Raw(tok.into_std()?));
-                        self.low_paces = 0;
-                    }
-                } else {
-                    self.sample_started = None;
-                    self.sample_bytes = 0;
-                    self.sample_waits = 0;
-                }
-            } else if now.saturating_duration_since(started) > Self::SAMPLE_TIME {
-                self.sample_started = None;
-                self.sample_bytes = 0;
-                self.sample_waits = 0;
-            }
-        }
-        match self.sock {
-            Some(SockState::Raw(_))
-                if (1..Self::PACE_CAP).contains(&moved) && remaining > Self::PACE_CAP =>
-            {
-                if moved < Self::MIN_PACE_BYTES {
-                    self.low_paces = self.low_paces.saturating_add(1);
-                    if self.low_paces >= Self::MAX_LOW_PACES {
-                        if let Some(SockState::Raw(raw)) = self.sock.take() {
-                            self.sock = Some(SockState::Tokio(TcpStream::from_std(raw)?));
-                            self.sample_started = None;
-                            self.sample_bytes = 0;
-                            self.sample_waits = 0;
-                            self.low_paces = 0;
-                            return Ok(PacedWait::Retry);
-                        }
-                        return Err(io::Error::new(io::ErrorKind::BrokenPipe, "socket taken"));
-                    }
-                } else {
-                    self.low_paces = 0;
-                }
-                Ok(PacedWait::Sleep(Self::PACE))
-            }
-            Some(SockState::Raw(_)) => {
-                if let Some(SockState::Raw(raw)) = self.sock.take() {
-                    self.sock = Some(SockState::Tokio(TcpStream::from_std(raw)?));
-                    self.sample_started = None;
-                    self.sample_bytes = 0;
-                    self.sample_waits = 0;
-                    self.low_paces = 0;
-                    Ok(PacedWait::Retry)
-                } else {
-                    Err(io::Error::new(io::ErrorKind::BrokenPipe, "socket taken"))
-                }
-            }
-            Some(SockState::Tokio(_)) => Ok(PacedWait::Readable),
-            None => Err(io::Error::new(io::ErrorKind::BrokenPipe, "socket taken")),
-        }
-    }
-
-    pub async fn readable(&self) -> io::Result<()> {
-        match self.sock.as_ref() {
-            Some(SockState::Tokio(tok)) => tok.readable().await,
-            _ => Err(io::Error::new(
+    fn tokio(&self) -> io::Result<&TcpStream> {
+        match self {
+            Self::Ordinary(tok) | Self::Sampling { socket: tok, .. } => Ok(tok),
+            Self::Paced { .. } => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "readable awaited while deregistered",
             )),
         }
     }
 
-    /// Re-attaches the socket to Tokio if currently deregistered so keep-alive connections can continue.
-    pub fn into_tokio(mut self) -> io::Result<TcpStream> {
-        match self.sock.take() {
-            Some(SockState::Tokio(tok)) => Ok(tok),
-            Some(SockState::Raw(raw)) => TcpStream::from_std(raw),
-            None => Err(io::Error::new(io::ErrorKind::BrokenPipe, "socket taken")),
+    fn into_tokio(self) -> io::Result<TcpStream> {
+        match self {
+            Self::Ordinary(tok) | Self::Sampling { socket: tok, .. } => Ok(tok),
+            Self::Paced {
+                socket,
+                previous_lowat,
+                ..
+            } => {
+                if let Some(value) = previous_lowat {
+                    setsockopt(&socket, ReadLowWater, &value)?;
+                }
+                TcpStream::from_std(socket)
+            }
         }
     }
 }
 
-/// Enables or resets Linux TCP internal pacing (`SK_PACING_NEEDED`) without throttling line rate.
-/// Any `SO_MAX_PACING_RATE != u32::MAX` switches the socket onto the kernel's pacing hrtimer so
-/// `sendfile` queues into `sk_write_queue` instead of blasting unpaced bursts synchronously.
-pub fn set_internal_pacing(socket: &TcpStream, enabled: bool) -> io::Result<()> {
-    set_internal_pacing_fd(socket, enabled)
+/// Briefly detach a busy bulk reader so that every packet need not wake the reactor.
+pub struct PacedSock {
+    near: bool,
+    large_burst: bool,
+    reader: Option<Reader>,
+    pace: Duration,
+    burst: u64,
 }
 
-fn set_internal_pacing_fd(socket: &impl AsFd, enabled: bool) -> io::Result<()> {
-    let rate: libc::c_uint = if enabled { u32::MAX - 1 } else { u32::MAX };
-    setsockopt(socket, MaxPacingRate, &rate).map_err(io::Error::from)
-}
+impl PacedSock {
+    pub const PACE: Duration = Duration::from_millis(1);
+    const SAMPLE_WAITS: u8 = 6;
+    /// Count repeated small arrivals even when a lane only delivers a few packets per wake.
+    const SAMPLE_BYTES: u64 = 8 << 10;
+    const SAMPLE_TIME: Duration = Duration::from_millis(40);
+    const SMALL_BURST: u64 = 48 << 10;
+    const MIN_PACE_BYTES: u64 = 2 << 10;
+    const MAX_LOW_PACES: u8 = 3;
+    const PACE_CAP: u64 = 192 << 10;
+    const MAX_BATCH: u64 = 2 << 20;
 
-fn thread_cpu_ns() -> u64 {
-    let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
-    let sec = u64::try_from(t.tv_sec).unwrap_or(0);
-    let nsec = u64::try_from(t.tv_nsec).unwrap_or(0);
-    sec.saturating_mul(1_000_000_000).saturating_add(nsec)
-}
-
-/// Per-client (or per-stage on the CLI) coordination state for concurrent plain-TCP `sendfile`
-/// lanes: tracks how many lanes belong to the same client and whether one of those lanes recently
-/// observed high software-segmentation CPU during startup, without leaking state across clients.
-#[derive(Debug)]
-pub struct SendPacingScope {
-    epoch: std::time::Instant,
-    active: std::sync::atomic::AtomicUsize,
-    hot_until_ms: std::sync::atomic::AtomicU64,
-}
-
-impl Default for SendPacingScope {
-    fn default() -> Self {
-        Self::new()
+    pub fn new(socket: TcpStream, min_rtt_us: Option<u32>) -> Self {
+        let reader = if min_rtt_us.is_some() {
+            Reader::sample(socket)
+        } else {
+            Reader::Ordinary(socket)
+        };
+        Self {
+            large_burst: false,
+            near: min_rtt_us.is_some_and(|us| us < MIN_PACING_RTT_US),
+            reader: Some(reader),
+            pace: Duration::from_micros(u64::from(min_rtt_us.unwrap_or_default()) / 4)
+                .clamp(Self::PACE, Duration::from_millis(8)),
+            burst: 0,
+        }
     }
+
+    fn taken() -> io::Error {
+        io::Error::new(io::ErrorKind::BrokenPipe, "socket taken")
+    }
+
+    pub fn recv_trunc(&mut self, remaining: u64) -> io::Result<usize> {
+        let n = match self.reader.as_ref().ok_or_else(Self::taken)? {
+            Reader::Paced { socket, .. } => discard(socket, remaining)?,
+            reader => recv_trunc(reader.tokio()?, remaining)?,
+        };
+        self.burst += n as u64;
+        Ok(n)
+    }
+
+    fn on_would_block(&mut self, remaining: u64) -> io::Result<PacedWait> {
+        let moved = std::mem::take(&mut self.burst);
+        self.large_burst |= moved >= 4 * Self::PACE_CAP;
+        let mut reader = self.reader.take().ok_or_else(Self::taken)?;
+        let mut wait = PacedWait::Readable;
+        self.reader = Some(match reader {
+            Reader::Paced {
+                ref mut low_paces,
+                ceiling,
+                ..
+            } => {
+                *low_paces = if moved < Self::MIN_PACE_BYTES {
+                    *low_paces + 1
+                } else {
+                    0
+                };
+                if moved < ceiling && remaining > Self::PACE_CAP && *low_paces < Self::MAX_LOW_PACES
+                {
+                    wait = PacedWait::Sleep(if moved >= Self::PACE_CAP {
+                        Self::PACE
+                    } else {
+                        self.pace
+                    });
+                    reader
+                } else {
+                    wait = PacedWait::Retry;
+                    Reader::sample(reader.into_tokio()?)
+                }
+            }
+            Reader::Sampling {
+                socket,
+                started,
+                waits,
+                bytes,
+            } if moved != 0 => {
+                let waits = waits.saturating_add(1);
+                let bytes = bytes + moved;
+                let (limit, max_batch) = if self.near {
+                    (Self::SMALL_BURST, Self::MAX_BATCH / 2)
+                } else {
+                    (2 * Self::SMALL_BURST, Self::MAX_BATCH)
+                };
+                if started.elapsed() > Self::SAMPLE_TIME {
+                    Reader::sample(socket)
+                } else if waits < Self::SAMPLE_WAITS || bytes < Self::SAMPLE_BYTES {
+                    Reader::Sampling {
+                        socket,
+                        started,
+                        waits,
+                        bytes,
+                    }
+                } else if bytes / u64::from(waits) <= limit && remaining > Self::PACE_CAP {
+                    let ceiling = (receive_buffer(&socket) / 4).min(max_batch);
+                    let socket = socket.into_std()?;
+                    wait = PacedWait::Sleep(self.pace);
+                    Reader::Paced {
+                        ceiling,
+                        previous_lowat: None,
+                        socket,
+                        low_paces: u8::from(moved < Self::MIN_PACE_BYTES),
+                    }
+                } else {
+                    Reader::sample(socket)
+                }
+            }
+            _ => reader,
+        });
+        // Let Linux acknowledge arrivals while this socket is off epoll.
+        if !self.near
+            && (self.pace > Self::PACE || self.large_burst)
+            && let Some(Reader::Paced {
+                socket,
+                ceiling,
+                previous_lowat,
+                ..
+            }) = &mut self.reader
+            && previous_lowat.is_none()
+        {
+            let hint = *ceiling as i32;
+            *previous_lowat = getsockopt(socket, ReadLowWater)
+                .ok()
+                .filter(|&prev| prev < hint && setsockopt(socket, ReadLowWater, &hint).is_ok());
+        }
+        Ok(wait)
+    }
+
+    pub async fn wait(&mut self, remaining: u64, mut timer: Pin<&mut Sleep>) -> io::Result<()> {
+        match self.on_would_block(remaining)? {
+            PacedWait::Sleep(wait) => {
+                timer.as_mut().reset(Instant::now() + wait);
+                timer.await;
+                Ok(())
+            }
+            PacedWait::Retry => Ok(()),
+            PacedWait::Readable => {
+                self.reader
+                    .as_ref()
+                    .ok_or_else(Self::taken)?
+                    .tokio()?
+                    .readable()
+                    .await
+            }
+        }
+    }
+
+    pub fn into_tokio(self) -> io::Result<TcpStream> {
+        self.reader.ok_or_else(Self::taken)?.into_tokio()
+    }
+}
+
+// A finite native-width rate arms TCP pacing without a 32-bit ceiling on fast links.
+const PACING_RATE: libc::c_ulong = libc::c_ulong::MAX - 1;
+
+fn enable_pacing(socket: &TcpStream, info: &TcpPathInfo) -> bool {
+    info.max_pacing_rate == u64::MAX && setsockopt(socket, MaxPacingRate, &PACING_RATE).is_ok()
+}
+
+#[derive(Debug, Default)]
+pub struct SendPacingScope {
+    start: std::sync::OnceLock<Instant>,
+    active: std::sync::atomic::AtomicUsize,
 }
 
 impl SendPacingScope {
-    const HOT_TTL_MS: u64 = 10_000;
-
-    pub fn new() -> Self {
-        Self {
-            epoch: std::time::Instant::now(),
-            active: std::sync::atomic::AtomicUsize::new(0),
-            hot_until_ms: std::sync::atomic::AtomicU64::new(0),
-        }
-    }
-
-    pub fn enter(&self) -> usize {
+    pub fn enter(&self) {
         self.active
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            + 1
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn leave(&self) -> usize {
@@ -528,28 +583,32 @@ impl SendPacingScope {
         self.active.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn now_ms(&self) -> u64 {
-        u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-
-    pub fn is_hot(&self) -> bool {
-        let until = self.hot_until_ms.load(std::sync::atomic::Ordering::Relaxed);
-        until != 0 && self.now_ms() <= until
-    }
-
-    pub fn mark_hot(&self) {
-        self.hot_until_ms.store(
-            self.now_ms().saturating_add(Self::HOT_TTL_MS),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+    fn align(&self, wait: Duration) -> Duration {
+        let step = PacedSendSock::MIN_PACE;
+        let elapsed = self.start.get_or_init(Instant::now).elapsed();
+        let rounded = wait + step / 2;
+        let spill = (elapsed + rounded).as_micros() % step.as_micros();
+        rounded - Duration::from_micros(spill as u64)
     }
 }
 
-fn set_notsent_lowat_fd(socket: &impl AsFd, bytes: u32) {
-    let _ = socket2::SockRef::from(socket).set_tcp_notsent_lowat(bytes);
+enum SendPath {
+    Local { since_check: u64 },
+    Short { peak_lanes: usize },
+    Wan,
 }
 
-pub fn set_notsent_lowat(socket: &TcpStream, bytes: u32) -> bool {
+impl SendPath {
+    fn lowat(&self) -> u32 {
+        match self {
+            Self::Local { .. } => u32::MAX,
+            Self::Short { .. } => 768 << 10,
+            Self::Wan => 512 << 10,
+        }
+    }
+}
+
+pub fn set_notsent_lowat(socket: &impl AsFd, bytes: u32) -> bool {
     socket2::SockRef::from(socket)
         .set_tcp_notsent_lowat(bytes)
         .is_ok()
@@ -563,43 +622,99 @@ pub fn set_quickack(socket: &TcpStream, enabled: bool) {
 pub enum SendOutcome {
     /// Wrote `bytes` in `Tokio` mode (or wrapping around the sendfile tile in `Raw` mode); caller may keep looping.
     Wrote(usize),
-    /// Wrote `bytes` in `Tokio` mode and reached `notsent_cap`; record `bytes` and await [`PacedSendSock::writable`].
-    WroteAndWait(usize),
-    /// Wrote `bytes` in `Raw` mode (or just entered `Raw` mode) and topped up `notsent`; sleep `wait`.
+    /// Pause after writing `bytes` to a full queue.
     WroteAndSleep { bytes: usize, wait: Duration },
-    /// Queue already topped up or hit `WouldBlock` in `Raw` mode; sleep `wait`.
+    /// Pause without advancing the transfer.
     Sleep(Duration),
     /// Hit `WouldBlock` in `Tokio` mode (or just re-registered from `Raw`); await [`PacedSendSock::writable`].
     Writable,
-    /// Peer data or EOF arrived while sending (only returned when `check_readable` is enabled).
+    /// Peer data or EOF arrived while sending (uploads only).
     Readable,
     /// Socket closed cleanly (`sendfile` returned 0).
     Closed,
 }
 
-/// Plain HTTP/1.1 bulk-`sendfile` socket that bounds unsent kernel queue memory via
-/// `TCP_NOTSENT_LOWAT` without touching `SO_SNDBUF`, and deregisters from `epoll` with Linux TCP
-/// internal pacing (`SK_PACING_NEEDED`) on low-loss shaped WAN links so steady transfers wake
-/// only on coarse refill timers instead of per-segment `epoll` callbacks.
-pub struct PacedSendSock {
+#[derive(Debug)]
+pub struct SendBlock {
+    pub fd: OwnedFd,
+    tile_bytes: u64,
+}
+
+impl SendBlock {
+    const TILES: u64 = 4;
+
+    pub fn new(block: &[u8]) -> Option<Self> {
+        use rustix::fs::{
+            FsWord, MemfdFlags, Mode, OFlags, SealFlags, fcntl_add_seals, memfd_create, open,
+            statfs,
+        };
+        use std::{fs::File, io::Write};
+
+        if block.is_empty() {
+            return None;
+        }
+        let tile = |fd: OwnedFd| -> Option<OwnedFd> {
+            let mut file = File::from(fd);
+            for _ in 0..Self::TILES {
+                file.write_all(block).ok()?;
+            }
+            Some(file.into())
+        };
+        let tmp = ["/var/tmp", "/tmp"].into_iter().find_map(|dir| {
+            const RAMFS_MAGIC: FsWord = 0x8584_58f6u32 as FsWord;
+            let fs = statfs(dir).ok()?;
+            if fs.f_type == libc::TMPFS_MAGIC as FsWord || fs.f_type == RAMFS_MAGIC {
+                return None;
+            }
+            let fd = open(
+                dir,
+                OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .ok()?;
+            tile(fd)
+        });
+        let fd = tmp.or_else(|| {
+            let fd = memfd_create(
+                c"gm-payload",
+                MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+            )
+            .ok()?;
+            let fd = tile(fd)?;
+            let _ = fcntl_add_seals(
+                &fd,
+                SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL,
+            );
+            Some(fd)
+        })?;
+        Some(Self {
+            fd,
+            tile_bytes: block.len() as u64,
+        })
+    }
+
+    fn send(&self, socket: &impl AsFd, offset: &mut u64, len: usize) -> rustix::io::Result<usize> {
+        let n = rustix::fs::sendfile(socket, &self.fd, Some(offset), len)?;
+        *offset %= self.tile_bytes;
+        Ok(n)
+    }
+}
+
+/// A bulk sender can leave epoll while the kernel has enough queued data for timed refills.
+pub struct PacedSendSock<'a> {
+    block: &'a SendBlock,
+    offset: u64,
     sock: Option<SockState>,
-    wan: bool,
-    bounded: bool,
-    cap_local_wmem: bool,
-    check_readable: bool,
-    notsent_cap: Option<u32>,
+    path: SendPath,
+    upload: bool,
     pacing_enabled: bool,
-    hot_send: bool,
-    startup_pulse: bool,
+    previous_lowat: Option<u32>,
     cubic_short_rtt: bool,
     last_wb: Option<Instant>,
     burst: u64,
-    since_wmem_check: u64,
     last_acked: Option<(Instant, u64)>,
     last_raw_acked: u64,
-    last_raw_retrans: u32,
-    raw_loss_wakes: u8,
-    rate_bps: u64,
+    ack_bytes_per_sec: u64,
     raw_burst: u64,
     raw_refill_floor: u64,
     queued_at_wake: u64,
@@ -609,12 +724,13 @@ pub struct PacedSendSock {
     stalls: u8,
 }
 
-impl PacedSendSock {
+impl<'a> PacedSendSock<'a> {
     pub const MIN_PACE: Duration = Duration::from_millis(8);
-    pub const MAX_PACE: Duration = Duration::from_millis(80);
+    const MAX_PACE: Duration = Duration::from_millis(80);
+    const REFILL_US: u128 = Self::MAX_PACE.as_micros() * 3 / 4;
     const MAX_PACE_MULTI: Duration = Duration::from_millis(100);
-    const TOKIO_WMEM_STEP: u64 = 256 << 10;
-    const TOKIO_WMEM_CAP_BOUNDED: u64 = 1536 << 10;
+    const SHORT_WMEM_BUDGET: usize = 12 << 20;
+    const SHORT_MIN_WRITE: usize = 512 << 10;
     const LOCAL_WMEM_STEP: u64 = 512 << 10;
     const LOCAL_WMEM_CAP: u64 = 512 << 10;
     const LOCAL_WMEM_PAUSE: Duration = Duration::from_micros(200);
@@ -623,61 +739,61 @@ impl PacedSendSock {
     const MIN_ENTER_BURST_SINGLE: u64 = 256 << 10;
     const MAX_RESERVE_MULTI: u64 = 1152 << 10;
     const MAX_RESERVE_SINGLE: u64 = 1280 << 10;
-    const RAW_NOTSENT_MAX_MULTI: u64 = 1408 << 10;
-    const RAW_NOTSENT_MAX_SINGLE: u64 = 1792 << 10;
+    const MAX_UNSENT: u64 = 1792 << 10;
     const RAW_MIN_REFILL: u64 = 64 << 10;
     const RAW_MAX_REFILL: u64 = 1 << 20;
     const RAW_MEMORY_TARGET_SINGLE: u64 = 2304 << 10;
     const TAIL_BYTES: u64 = 512 << 10;
     const MIN_ENTER_DT: Duration = Duration::from_millis(5);
-    const MAX_ENTER_DT: Duration = Duration::from_millis(120);
-    const DEREG_MIN_CWND_MULTI: u32 = 64;
-    const DEREG_MIN_CWND_SINGLE: u32 = 100;
-    const HOT_SEND_NS: u64 = 150_000;
-    const STARTUP_PULSE_RTTS: u64 = 16;
+    const MAX_ENTER_DT: Duration = Duration::from_millis(320);
     const MAX_STALLS: u8 = 2;
     const MAX_WMEM_STALLS: u8 = 4;
 
-    pub fn new(socket: TcpStream, wan: bool, bounded: bool, notsent_cap: Option<u32>) -> Self {
-        Self::with_options(socket, wan, bounded, notsent_cap, true, false)
+    pub fn download(socket: TcpStream, block: &'a SendBlock) -> Self {
+        let info = tcp_path_info(&socket).ok();
+        Self::new(socket, block, info, false)
     }
 
-    pub fn new_client(
-        socket: TcpStream,
-        wan: bool,
-        bounded: bool,
-        notsent_cap: Option<u32>,
-    ) -> Self {
-        Self::with_options(socket, wan, bounded, notsent_cap, false, true)
+    pub fn upload(socket: TcpStream, block: &'a SendBlock) -> Self {
+        let info = tcp_path_info(&socket).ok();
+        Self::new(socket, block, info, true)
     }
 
-    fn with_options(
+    fn new(
         socket: TcpStream,
-        wan: bool,
-        bounded: bool,
-        notsent_cap: Option<u32>,
-        cap_local_wmem: bool,
-        check_readable: bool,
+        block: &'a SendBlock,
+        info: Option<TcpPathInfo>,
+        upload: bool,
     ) -> Self {
+        let path = match info.map_or(0, |info| info.min_rtt_us) {
+            4_000.. => SendPath::Wan,
+            MIN_PACING_RTT_US.. => SendPath::Short { peak_lanes: 1 },
+            _ => SendPath::Local { since_check: 0 },
+        };
+        let bounded = !matches!(path, SendPath::Local { .. });
+        let previous_lowat = bounded
+            .then(|| socket2::SockRef::from(&socket).tcp_notsent_lowat().ok())
+            .flatten()
+            .filter(|&prev| prev == path.lowat() || set_notsent_lowat(&socket, path.lowat()));
+        let pacing_rounds = if upload { 2 } else { 1 };
+        let pacing_enabled = bounded
+            && info.is_some_and(|info| {
+                Self::fits_refill_window(&info, pacing_rounds) && enable_pacing(&socket, &info)
+            });
         Self {
+            block,
+            offset: 0,
             sock: Some(SockState::Tokio(socket)),
-            wan,
-            bounded,
-            cap_local_wmem,
-            check_readable,
-            notsent_cap,
-            pacing_enabled: false,
-            hot_send: false,
-            startup_pulse: false,
+            path,
+            upload,
+            previous_lowat,
+            pacing_enabled,
             cubic_short_rtt: false,
             last_wb: None,
             burst: 0,
-            since_wmem_check: 0,
             last_acked: None,
             last_raw_acked: 0,
-            last_raw_retrans: 0,
-            raw_loss_wakes: 0,
-            rate_bps: 0,
+            ack_bytes_per_sec: 0,
             raw_burst: 0,
             raw_refill_floor: 0,
             queued_at_wake: 0,
@@ -688,24 +804,15 @@ impl PacedSendSock {
         }
     }
 
-    fn low_loss_for_dereg(info: &TcpPathInfo, min_cwnd: u32) -> bool {
-        info.snd_cwnd >= min_cwnd
-            && u64::from(info.total_retrans) * 500 <= u64::from(info.segs_out)
-            && (info.total_retrans <= 8
-                || u64::from(info.total_retrans) * 2000 <= u64::from(info.segs_out))
+    fn fits_refill_window(info: &TcpPathInfo, round_trips: u128) -> bool {
+        round_trips * u128::from(info.min_rtt_us) <= Self::REFILL_US
     }
 
-    fn should_exit_raw_for_loss(info: &TcpPathInfo, raw_loss_wakes: u8) -> bool {
-        info.total_retrans > 0
-            && (raw_loss_wakes >= 2 || info.total_retrans >= 12)
-            && u64::from(info.total_retrans) * 2000 > u64::from(info.segs_out)
-    }
-
-    pub fn is_raw(&self) -> bool {
+    fn is_raw(&self) -> bool {
         matches!(self.sock, Some(SockState::Raw(_)))
     }
 
-    fn sample_rate_bps(&mut self, info: &TcpPathInfo) -> u64 {
+    fn sample_ack_rate(&mut self, info: &TcpPathInfo) -> u64 {
         let now = Instant::now();
         let Some((prev_at, prev_acked)) = self.last_acked else {
             self.last_acked = Some((now, info.bytes_acked));
@@ -716,143 +823,110 @@ impl PacedSendSock {
             let acked = info.bytes_acked.saturating_sub(prev_acked);
             let dt_us = dt.as_micros().max(1);
             let sample = (u128::from(acked) * 1_000_000 / dt_us).min(u128::from(u64::MAX)) as u64;
-            self.rate_bps = if self.rate_bps == 0 {
+            self.ack_bytes_per_sec = if self.ack_bytes_per_sec == 0 {
                 sample
-            } else if sample > self.rate_bps {
-                ((u128::from(self.rate_bps) + u128::from(sample) * 3) / 4) as u64
+            } else if sample > self.ack_bytes_per_sec {
+                ((u128::from(self.ack_bytes_per_sec) + u128::from(sample) * 3) / 4) as u64
             } else {
-                ((u128::from(self.rate_bps) * 3 + u128::from(sample)) / 4) as u64
+                ((u128::from(self.ack_bytes_per_sec) * 3 + u128::from(sample)) / 4) as u64
             };
             self.last_acked = Some((now, info.bytes_acked));
         }
-        self.rate_bps
-    }
-
-    fn raw_reserve(&self, info: &TcpPathInfo, active_lanes: usize) -> u64 {
-        if active_lanes < 3 {
-            return match info.delivery_bytes_per_sec {
-                0 => Self::MAX_RESERVE_SINGLE,
-                rate => (u128::from(rate) * 2 * Self::MAX_PACE.as_millis() / 1000)
-                    .clamp(384 << 10, u128::from(Self::MAX_RESERVE_SINGLE))
-                    as u64,
-            };
-        }
-        let share = info.delivery_bytes_per_sec / (active_lanes as u64);
-        let rate = self.rate_bps.max(share);
-        match rate {
-            0 => 384 << 10,
-            rate => (u128::from(rate) * 80 / 1000)
-                .clamp(256 << 10, u128::from(Self::MAX_RESERVE_MULTI)) as u64,
-        }
+        self.ack_bytes_per_sec
     }
 
     fn raw_target_notsent(&self, info: &TcpPathInfo, active_lanes: usize) -> u64 {
-        let reserve = self.raw_reserve(info, active_lanes);
-        let max_notsent = if active_lanes >= 3 {
-            Self::RAW_NOTSENT_MAX_MULTI
-        } else {
-            Self::RAW_NOTSENT_MAX_SINGLE
+        let reserve_for = |rate: u64, min, max: u64| {
+            (u128::from(rate) * 2 * Self::MAX_PACE.as_millis() / 1000).clamp(min, u128::from(max))
+                as u64
         };
-        (u64::from(info.snd_cwnd) * 1448).clamp(reserve, max_notsent)
+        let reserve = if active_lanes < 3 {
+            match info.delivery_bytes_per_sec {
+                0 => Self::MAX_RESERVE_SINGLE,
+                rate => reserve_for(rate, 384 << 10, Self::MAX_RESERVE_SINGLE),
+            }
+        } else {
+            let share = info.delivery_bytes_per_sec / active_lanes as u64;
+            match self.ack_bytes_per_sec.max(share) {
+                0 => 384 << 10,
+                rate => reserve_for(rate, 256 << 10, Self::MAX_RESERVE_MULTI),
+            }
+        };
+        info.cwnd_bytes.clamp(reserve, Self::MAX_UNSENT)
     }
 
-    fn multi_wmem_target(&mut self, info: &TcpPathInfo, active_lanes: usize) -> u64 {
-        let sustained = self.sample_rate_bps(info);
-        let share = info.delivery_bytes_per_sec / (active_lanes.max(1) as u64);
+    fn multi_wmem_target(&mut self, info: &TcpPathInfo, active_lanes: usize, early: bool) -> u64 {
+        let sustained = self.sample_ack_rate(info);
+        let share = info.delivery_bytes_per_sec / active_lanes as u64;
         let rate = sustained.max(share);
-        if self.cubic_short_rtt && rate > 0 {
+        if rate > 0 {
             let floor = (u128::from(rate) * 75 / 1000).min(u128::from(Self::RAW_MAX_REFILL)) as u64;
             self.raw_refill_floor = self.raw_refill_floor.max(floor);
         }
-        if rate == 0 {
-            return 1536 << 10;
-        }
-        let bdp = rate.saturating_mul(u64::from(info.min_rtt_us)) / 1_000_000;
-        let sustained_bdp = sustained.saturating_mul(u64::from(info.min_rtt_us)) / 1_000_000;
-        let max_target = if sustained_bdp > (1280 << 10) {
-            sustained_bdp.saturating_mul(2)
+        let bdp = info.bdp_bytes(sustained);
+        let flight = if early {
+            let capacity = info.bdp_bytes(info.delivery_bytes_per_sec);
+            capacity.min(info.cwnd_bytes).min(2 * Self::MAX_UNSENT)
         } else {
-            1920 << 10
+            0
         };
-        (bdp.saturating_mul(7) / 4)
-            .saturating_add(1152 << 10)
-            .clamp(1536 << 10, max_target)
-    }
-
-    fn tokio_wmem_pause(info: &TcpPathInfo) -> Duration {
-        Duration::from_micros((u64::from(info.min_rtt_us) / 4).clamp(1_000, 5_000))
+        ((bdp * 2).max(flight) + (512 << 10)).max(1664 << 10)
     }
 
     fn enter_raw_from_tokio(
         &mut self,
         info: &TcpPathInfo,
         moved: u64,
-        elapsed_us: Option<u128>,
-        initial_pace: Duration,
+        elapsed: Duration,
     ) -> io::Result<bool> {
         let Some(SockState::Tokio(tok)) = self.sock.take() else {
             return Ok(false);
         };
-        if !self.pacing_enabled && set_internal_pacing_fd(&tok, true).is_ok() {
-            self.pacing_enabled = true;
+        if self.previous_lowat.is_some() {
+            set_notsent_lowat(&tok, u32::MAX);
         }
-        if self.notsent_cap.is_some() {
-            set_notsent_lowat_fd(&tok, u32::MAX);
-        }
-        let refill_horizon_us = Self::MAX_PACE.as_micros() * 3 / 4;
-        // Fit two ACK rounds in the refill interval before widening it.
-        self.cubic_short_rtt = 2 * u128::from(info.min_rtt_us) <= refill_horizon_us
+        self.cubic_short_rtt = Self::fits_refill_window(info, 2)
             && socket2::SockRef::from(&tok)
                 .tcp_congestion()
                 .is_ok_and(|name| {
                     name.split(|byte| *byte == 0).next() == Some(b"cubic".as_slice())
                 })
             && socket_memory_fd(&tok).is_ok();
-        self.raw_refill_floor = if self.cubic_short_rtt
-            && let Some(elapsed_us) = elapsed_us
-            && elapsed_us > 0
-        {
-            (u128::from(moved) * refill_horizon_us / elapsed_us)
-                .min(u128::from(Self::RAW_MAX_REFILL)) as u64
+        let elapsed_us = elapsed.as_micros();
+        self.raw_refill_floor = if self.cubic_short_rtt && elapsed_us > 0 {
+            (u128::from(moved) * Self::REFILL_US / elapsed_us).min(u128::from(Self::RAW_MAX_REFILL))
+                as u64
         } else {
             0
         };
         self.sock = Some(SockState::Raw(tok.into_std()?));
-        self.pace = initial_pace;
+        self.pace = Self::MIN_PACE;
         self.raw_burst = 0;
         self.last_raw_acked = info.bytes_acked;
-        self.last_raw_retrans = info.total_retrans;
-        self.raw_loss_wakes = 0;
         self.queued_after_refill = u64::from(info.notsent_bytes);
         self.stalls = 0;
         Ok(true)
     }
 
-    /// Performs one `sendfile` attempt and decides whether to continue, wait on `epoll`, or sleep in `Raw` mode.
-    pub fn sendfile(
-        &mut self,
-        fd: impl AsFd,
-        offset: u64,
-        len: usize,
-        remaining: u64,
-        scope: &SendPacingScope,
-    ) -> io::Result<SendOutcome> {
+    fn peer_readable(socket: &impl AsFd) -> io::Result<bool> {
+        let mut fds = [PollFd::new(socket, PollFlags::IN)];
+        Ok(poll(&mut fds, Some(&Timespec::default()))? > 0)
+    }
+
+    pub fn sendfile(&mut self, remaining: u64, scope: &SendPacingScope) -> io::Result<SendOutcome> {
         let active_lanes = scope.count().max(1);
-        let mut pos = offset;
+        let len = (SendBlock::TILES * self.block.tile_bytes - self.offset).min(remaining) as usize;
         match self.sock.as_ref() {
             Some(SockState::Raw(raw)) => {
                 if remaining <= Self::TAIL_BYTES {
                     self.reattach()?;
                     return Ok(SendOutcome::Writable);
                 }
-                if self.check_readable && self.raw_burst == 0 {
-                    let mut fds = [PollFd::new(raw, PollFlags::IN)];
-                    if matches!(poll(&mut fds, Some(&Timespec::default())), Ok(n) if n > 0) {
-                        self.reattach()?;
-                        return Ok(SendOutcome::Readable);
-                    }
+                if self.upload && self.raw_burst == 0 && Self::peer_readable(raw)? {
+                    self.reattach()?;
+                    return Ok(SendOutcome::Readable);
                 }
-                let Ok(info) = tcp_path_info_fd(raw) else {
+                let Ok(info) = tcp_path_info(raw) else {
                     self.reattach()?;
                     return Ok(SendOutcome::Writable);
                 };
@@ -863,41 +937,17 @@ impl PacedSendSock {
                     self.reattach()?;
                     return Ok(SendOutcome::Writable);
                 }
-                if info.total_retrans > self.last_raw_retrans {
-                    self.last_raw_retrans = info.total_retrans;
-                    self.raw_loss_wakes = self.raw_loss_wakes.saturating_add(1);
-                }
-                if Self::should_exit_raw_for_loss(&info, self.raw_loss_wakes) {
+                if info.cwnd_bytes < Self::RAW_MIN_REFILL / 2 {
                     self.reattach()?;
                     return Ok(SendOutcome::Writable);
                 }
-                let rtt = u64::from(info.min_rtt_us);
-                let startup = active_lanes >= 2
-                    && self.pacing_enabled
-                    && self.cubic_short_rtt
-                    && info.total_retrans == 0
-                    && rtt > 0
-                    && info.busy_us < Self::STARTUP_PULSE_RTTS * rtt;
                 let target_notsent = self.raw_target_notsent(&info, active_lanes);
+                let half_drain = Duration::from_micros(
+                    target_notsent * 500_000 / info.delivery_bytes_per_sec.max(1),
+                );
+                let early = info.cwnd_bytes > target_notsent && half_drain < Self::MIN_PACE;
                 let cur = u64::from(info.notsent_bytes);
                 if self.raw_burst == 0 {
-                    if startup && !self.hot_send && scope.is_hot() {
-                        self.hot_send = true;
-                    }
-                    let delivered = info.delivery_bytes_per_sec;
-                    let apply = startup && self.hot_send && delivered > 0;
-                    if apply || self.startup_pulse {
-                        let rate = if apply {
-                            let floor =
-                                (Self::MIN_ENTER_BURST_SINGLE * 1_000_000 / rtt).max(4 << 20);
-                            delivered.max(floor).min(u64::from(u32::MAX - 1)) as u32
-                        } else {
-                            u32::MAX - 1
-                        };
-                        if setsockopt(raw, MaxPacingRate, &rate).is_ok() {
-                            self.startup_pulse = apply;
-                        }
-                    }
                     self.queued_at_wake = cur;
                 }
                 let mut want = target_notsent.saturating_sub(cur);
@@ -905,7 +955,7 @@ impl PacedSendSock {
                 if active_lanes >= 3 {
                     if let Ok(memory) = socket_memory_fd(raw) {
                         let queued = u64::from(memory[libc::SK_MEMINFO_WMEM_QUEUED as usize]);
-                        let target = self.multi_wmem_target(&info, active_lanes);
+                        let target = self.multi_wmem_target(&info, active_lanes, early);
                         let headroom = target.saturating_sub(queued);
                         // Keep >=128 KiB unsent on short-RTT CUBIC so Linux's pacing hrtimer stays
                         // armed while the server sleeps, without overriding high-RTT memory caps.
@@ -924,10 +974,7 @@ impl PacedSendSock {
                     match socket_memory_fd(raw) {
                         Ok(memory) => {
                             let queued = u64::from(memory[libc::SK_MEMINFO_WMEM_QUEUED as usize]);
-                            let flight = info
-                                .delivery_bytes_per_sec
-                                .saturating_mul(u64::from(info.min_rtt_us))
-                                / 1_000_000;
+                            let flight = info.bdp_bytes(info.delivery_bytes_per_sec);
                             let target =
                                 Self::RAW_MEMORY_TARGET_SINGLE.max(flight + Self::RAW_MAX_REFILL);
                             let headroom = target.saturating_sub(queued);
@@ -943,15 +990,7 @@ impl PacedSendSock {
                     0
                 } else {
                     let write_len = len.min(want as usize);
-                    let start_cpu =
-                        (startup && !self.hot_send && cur < target_notsent / 4).then(thread_cpu_ns);
-                    let sent = rustix::fs::sendfile(raw, fd, Some(&mut pos), write_len);
-                    if let Some(t0) = start_cpu
-                        && thread_cpu_ns().saturating_sub(t0) > Self::HOT_SEND_NS
-                    {
-                        self.hot_send = true;
-                        scope.mark_hot();
-                    }
+                    let sent = self.block.send(raw, &mut self.offset, write_len);
                     match sent {
                         Ok(0) => return Ok(SendOutcome::Closed),
                         Ok(n) => {
@@ -1002,15 +1041,19 @@ impl PacedSendSock {
                     }
                 } else {
                     self.stalls = 0;
-                    self.pace = self.next_pace(
-                        target_notsent,
-                        drained.max(moved),
-                        info.total_retrans,
-                        active_lanes,
-                    );
+                    self.pace = if early && self.queued_at_wake < target_notsent / 4 {
+                        half_drain.max(Self::MIN_PACE / 4)
+                    } else {
+                        self.next_pace(
+                            target_notsent,
+                            drained.max(moved),
+                            info.total_retrans,
+                            active_lanes,
+                        )
+                    };
                 }
-                if self.startup_pulse {
-                    self.pace = self.pace.min(Self::MIN_PACE);
+                if self.cubic_short_rtt && active_lanes >= 3 && self.pace >= 3 * Self::MIN_PACE {
+                    self.pace = scope.align(self.pace).min(Self::MAX_PACE_MULTI);
                 }
                 Ok(if n == 0 {
                     SendOutcome::Sleep(self.pace)
@@ -1022,110 +1065,64 @@ impl PacedSendSock {
                 })
             }
             Some(SockState::Tokio(tok)) => {
-                let write_len = match self.notsent_cap {
-                    Some(cap) => len.min(cap as usize),
-                    None => len,
+                let write_len = if let SendPath::Short { peak_lanes } = &mut self.path
+                    && remaining > Self::TAIL_BYTES
+                    && let Ok(memory) = socket_memory_fd(tok)
+                {
+                    let queued = memory[libc::SK_MEMINFO_WMEM_QUEUED as usize] as usize;
+                    // A finished response can still have bytes queued while its lane renews.
+                    *peak_lanes = (*peak_lanes).max(active_lanes);
+                    let share = Self::SHORT_WMEM_BUDGET / *peak_lanes;
+                    let cap = (share - share / 16).max(2 * Self::SHORT_MIN_WRITE);
+                    let room = cap.saturating_sub(queued);
+                    if room <= Self::SHORT_MIN_WRITE {
+                        if self.upload && Self::peer_readable(tok)? {
+                            return Ok(SendOutcome::Readable);
+                        }
+                        self.stalls = self.stalls.saturating_add(1);
+                        let backoff = self.stalls.saturating_sub(Self::MAX_WMEM_STALLS).min(5);
+                        return Ok(SendOutcome::Sleep(Duration::from_millis(1 << backoff)));
+                    }
+                    self.stalls = 0;
+                    len.min(room)
+                } else {
+                    len.min(self.path.lowat() as usize)
                 };
-                // Snapshot readiness before sendfile so a concurrent drain cannot lose its wakeup.
-                let mut wrote = 0;
-                let ready = tok.try_io(Interest::WRITABLE, || {
-                    wrote = rustix::fs::sendfile(tok, fd, Some(&mut pos), write_len)?;
-                    if self.notsent_cap.is_some() && wrote > 0 {
-                        let mut fds = [PollFd::new(tok, PollFlags::OUT)];
-                        if matches!(poll(&mut fds, Some(&Timespec::default())), Ok(0)) {
-                            return Err(io::ErrorKind::WouldBlock.into());
-                        }
-                    }
-                    Ok(())
-                });
-                self.burst = self.burst.saturating_add(wrote as u64);
-                self.since_wmem_check = self.since_wmem_check.saturating_add(wrote as u64);
-                let remaining_after = remaining.saturating_sub(wrote as u64);
-                match ready {
-                    Ok(()) if wrote == 0 => Ok(SendOutcome::Closed),
-                    Ok(()) => {
-                        if let Some(outcome) =
-                            self.check_tokio_wmem(wrote, remaining_after, active_lanes)?
-                        {
-                            return Ok(outcome);
-                        }
-                        Ok(SendOutcome::Wrote(wrote))
-                    }
+                let wrote = match tok.try_io(Interest::WRITABLE, || {
+                    self.block
+                        .send(tok, &mut self.offset, write_len)
+                        .map_err(io::Error::from)
+                }) {
+                    Ok(0) => return Ok(SendOutcome::Closed),
+                    Ok(n) => n,
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                        self.on_tokio_pause(wrote, remaining_after, active_lanes)
+                        return self.on_tokio_pause(remaining, active_lanes);
                     }
-                    Err(err) => Err(err),
+                    Err(err) => return Err(err),
+                };
+                self.burst += wrote as u64;
+                if let SendPath::Local { since_check } = &mut self.path
+                    && !self.upload
+                    && remaining.saturating_sub(wrote as u64) > Self::TAIL_BYTES
+                {
+                    *since_check += wrote as u64;
+                    if *since_check >= Self::LOCAL_WMEM_STEP {
+                        *since_check = 0;
+                        if socket_memory_fd(tok).is_ok_and(|memory| {
+                            u64::from(memory[libc::SK_MEMINFO_WMEM_QUEUED as usize])
+                                >= Self::LOCAL_WMEM_CAP
+                        }) {
+                            return Ok(SendOutcome::WroteAndSleep {
+                                bytes: wrote,
+                                wait: Self::LOCAL_WMEM_PAUSE,
+                            });
+                        }
+                    }
                 }
+                Ok(SendOutcome::Wrote(wrote))
             }
             None => Err(io::Error::new(io::ErrorKind::BrokenPipe, "socket taken")),
         }
-    }
-
-    fn check_tokio_wmem(
-        &mut self,
-        wrote: usize,
-        remaining_after: u64,
-        active_lanes: usize,
-    ) -> io::Result<Option<SendOutcome>> {
-        // WAN links rely on TCP_NOTSENT_LOWAT in Tokio mode and multi_wmem_target in Raw mode;
-        // pausing on wmem here would prevent Tokio from transitioning into paced Raw mode.
-        if self.wan || remaining_after <= Self::TAIL_BYTES {
-            return Ok(None);
-        }
-        let step = if self.bounded {
-            if active_lanes < 3 {
-                return Ok(None);
-            }
-            Self::TOKIO_WMEM_STEP
-        } else if self.cap_local_wmem {
-            Self::LOCAL_WMEM_STEP
-        } else {
-            return Ok(None);
-        };
-        if self.since_wmem_check < step {
-            return Ok(None);
-        }
-        self.since_wmem_check = 0;
-        let (memory, info) = {
-            let Some(SockState::Tokio(tok)) = self.sock.as_ref() else {
-                return Ok(None);
-            };
-            let Ok(memory) = socket_memory_fd(tok) else {
-                return Ok(None);
-            };
-            let info = if self.bounded {
-                tcp_path_info(tok).ok()
-            } else {
-                None
-            };
-            (memory, info)
-        };
-        let queued = u64::from(memory[libc::SK_MEMINFO_WMEM_QUEUED as usize]);
-        if !self.bounded {
-            if queued >= Self::LOCAL_WMEM_CAP {
-                return Ok(Some(if wrote > 0 {
-                    SendOutcome::WroteAndSleep {
-                        bytes: wrote,
-                        wait: Self::LOCAL_WMEM_PAUSE,
-                    }
-                } else {
-                    SendOutcome::Sleep(Self::LOCAL_WMEM_PAUSE)
-                }));
-            }
-            return Ok(None);
-        }
-        let Some(info) = info else {
-            return Ok(None);
-        };
-        if queued < Self::TOKIO_WMEM_CAP_BOUNDED {
-            return Ok(None);
-        }
-        let wait = Self::tokio_wmem_pause(&info);
-        Ok(Some(if wrote > 0 {
-            SendOutcome::WroteAndSleep { bytes: wrote, wait }
-        } else {
-            SendOutcome::Sleep(wait)
-        }))
     }
 
     fn next_pace(
@@ -1153,91 +1150,51 @@ impl PacedSendSock {
         Duration::from_micros(smoothed_us as u64).max(Self::MIN_PACE)
     }
 
-    fn on_tokio_pause(
-        &mut self,
-        wrote: usize,
-        remaining_after: u64,
-        active_lanes: usize,
-    ) -> io::Result<SendOutcome> {
+    fn on_tokio_pause(&mut self, remaining: u64, active_lanes: usize) -> io::Result<SendOutcome> {
         let moved = std::mem::take(&mut self.burst);
-        if let Some(outcome) = self.check_tokio_wmem(wrote, remaining_after, active_lanes)? {
-            return Ok(outcome);
-        }
-        if !self.wan || remaining_after <= Self::TAIL_BYTES {
-            return Ok(if wrote > 0 {
-                SendOutcome::WroteAndWait(wrote)
-            } else {
-                SendOutcome::Writable
-            });
+        if !matches!(self.path, SendPath::Wan) || remaining <= Self::TAIL_BYTES {
+            return Ok(SendOutcome::Writable);
         }
         let now = Instant::now();
-        if let Some(prev) = self.last_wb.replace(now) {
-            let dt = now.saturating_duration_since(prev);
-            let min_burst = if active_lanes >= 3 {
-                Self::MIN_ENTER_BURST_MULTI
-            } else {
-                Self::MIN_ENTER_BURST_SINGLE
-            };
-            let needed_refills = if active_lanes >= 3 { 1 } else { 2 };
-            let min_cwnd = if active_lanes >= 3 {
-                Self::DEREG_MIN_CWND_MULTI
-            } else {
-                Self::DEREG_MIN_CWND_SINGLE
-            };
-            if moved >= min_burst && (Self::MIN_ENTER_DT..=Self::MAX_ENTER_DT).contains(&dt) {
-                self.steady_refills = self.steady_refills.saturating_add(1);
-                if self.steady_refills >= needed_refills {
-                    if let Some(SockState::Tokio(tok)) = self.sock.as_ref()
-                        && let Ok(info) = tcp_path_info(tok)
-                        && Self::low_loss_for_dereg(&info, min_cwnd)
-                        && info.notsent_bytes >= (min_burst as u32)
-                        && self.enter_raw_from_tokio(
-                            &info,
-                            moved,
-                            Some(dt.as_micros()),
-                            Self::MIN_PACE,
-                        )?
-                    {
-                        return Ok(if wrote > 0 {
-                            SendOutcome::WroteAndSleep {
-                                bytes: wrote,
-                                wait: self.pace,
-                            }
-                        } else {
-                            SendOutcome::Sleep(self.pace)
-                        });
-                    }
-                    self.steady_refills = 0;
-                }
-            } else {
-                self.steady_refills = 0;
-            }
-        }
-        Ok(if wrote > 0 {
-            SendOutcome::WroteAndWait(wrote)
+        let Some(prev) = self.last_wb.replace(now) else {
+            return Ok(SendOutcome::Writable);
+        };
+        let dt = now.saturating_duration_since(prev);
+        let (min_burst, refills) = if active_lanes >= 3 {
+            (Self::MIN_ENTER_BURST_MULTI, 1)
         } else {
-            SendOutcome::Writable
-        })
+            (Self::MIN_ENTER_BURST_SINGLE, 2)
+        };
+        if moved < min_burst || !(Self::MIN_ENTER_DT..=Self::MAX_ENTER_DT).contains(&dt) {
+            self.steady_refills = 0;
+            return Ok(SendOutcome::Writable);
+        }
+        self.steady_refills += 1;
+        if self.steady_refills < refills {
+            return Ok(SendOutcome::Writable);
+        }
+        self.steady_refills = 0;
+        if let Some(SockState::Tokio(tok)) = self.sock.as_ref()
+            && let Ok(info) = tcp_path_info(tok)
+            && info.cwnd_bytes >= Self::RAW_MIN_REFILL
+            && u64::from(info.notsent_bytes) >= min_burst
+            && self.enter_raw_from_tokio(&info, moved, dt)?
+        {
+            return Ok(SendOutcome::Sleep(self.pace));
+        }
+        Ok(SendOutcome::Writable)
     }
 
     fn reattach(&mut self) -> io::Result<()> {
         if let Some(SockState::Raw(raw)) = self.sock.take() {
-            if self.pacing_enabled || self.startup_pulse {
-                let _ = set_internal_pacing_fd(&raw, false);
-                self.pacing_enabled = false;
-                self.startup_pulse = false;
-                self.hot_send = false;
-            }
-            if let Some(cap) = self.notsent_cap {
-                set_notsent_lowat_fd(&raw, cap);
+            if self.previous_lowat.is_some() {
+                socket2::SockRef::from(&raw).set_tcp_notsent_lowat(self.path.lowat())?;
             }
             self.sock = Some(SockState::Tokio(TcpStream::from_std(raw)?));
             self.last_wb = None;
             self.burst = 0;
-            self.since_wmem_check = 0;
             self.steady_refills = 0;
             self.cubic_short_rtt = false;
-            self.raw_loss_wakes = 0;
             self.stalls = 0;
         }
         Ok(())
@@ -1264,22 +1221,23 @@ impl PacedSendSock {
     }
 
     pub fn into_tokio(mut self) -> io::Result<TcpStream> {
-        let was_raw = matches!(self.sock, Some(SockState::Raw(_)));
-        let tok = match self.sock.take() {
-            Some(SockState::Tokio(tok)) => tok,
-            Some(SockState::Raw(raw)) => TcpStream::from_std(raw)?,
-            None => return Err(io::Error::new(io::ErrorKind::BrokenPipe, "socket taken")),
-        };
-        if self.pacing_enabled || self.startup_pulse {
-            let _ = set_internal_pacing_fd(&tok, false);
-            self.pacing_enabled = false;
-            self.startup_pulse = false;
-            self.hot_send = false;
+        if self.is_raw() {
+            self.reattach()?;
         }
-        if was_raw && let Some(cap) = self.notsent_cap {
-            set_notsent_lowat_fd(&tok, cap);
+        match self.sock {
+            Some(SockState::Tokio(tok)) => {
+                if self.pacing_enabled {
+                    setsockopt(&tok, MaxPacingRate, &libc::c_ulong::MAX)?;
+                }
+                if let Some(previous) = self.previous_lowat
+                    && previous != self.path.lowat()
+                {
+                    socket2::SockRef::from(&tok).set_tcp_notsent_lowat(previous)?;
+                }
+                Ok(tok)
+            }
+            _ => Err(io::Error::new(io::ErrorKind::BrokenPipe, "socket taken")),
         }
-        Ok(tok)
     }
 }
 
@@ -1299,157 +1257,136 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tcp_path_info_and_internal_pacing_work_on_tcp_socket() {
-        let (client, _server) = loopback_pair().await;
-        let info = tcp_path_info(&client).unwrap();
-        assert!(
-            info.rtt_us < 10_000,
-            "loopback RTT should be tiny: {info:?}"
-        );
-        assert!(
-            info.min_rtt_us < 4_000,
-            "loopback min_rtt should stay below WAN pacing threshold: {info:?}"
-        );
-        assert!(info.snd_cwnd > 0);
-        set_internal_pacing(&client, true).unwrap();
-        set_internal_pacing(&client, false).unwrap();
+    async fn bulk_sends_preserve_the_socket_rate_limit_and_keepalive_threshold() {
+        let file = SendBlock::new(b"rate").unwrap();
+        let unlimited = libc::c_ulong::MAX;
+        for (rtt, limit, upload, paced) in [
+            (2_000, unlimited, false, true),
+            (20_000, unlimited, false, true),
+            (20_000, unlimited, true, true),
+            (40_000, unlimited, false, true),
+            (40_000, unlimited, true, false),
+            (160_000, unlimited, false, false),
+            (2_000, 2 << 20, false, false),
+            (20_000, 2 << 20, true, false),
+            (40_000, 2 << 20, false, false),
+        ] {
+            let (client, _server) = loopback_pair().await;
+            setsockopt(&client, MaxPacingRate, &limit).unwrap();
+            let probe = client.into_std().unwrap();
+            let opts = socket2::SockRef::from(&probe);
+            opts.set_tcp_notsent_lowat(32 << 10).unwrap();
+            let client = TcpStream::from_std(probe.try_clone().unwrap()).unwrap();
+            let mut info = tcp_path_info(&client).unwrap();
+            info.min_rtt_us = rtt;
+            let mut transfer = PacedSendSock::new(client, &file, Some(info), upload);
+            let active = tcp_path_info(&probe).unwrap().max_pacing_rate;
+            if rtt >= 20_000 {
+                assert!(
+                    transfer
+                        .enter_raw_from_tokio(&info, 0, Duration::ZERO)
+                        .unwrap()
+                );
+            }
+            assert!(opts.tcp_notsent_lowat().unwrap() > 32 << 10);
+            assert_eq!(tcp_path_info(&probe).unwrap().max_pacing_rate, active);
+            if paced {
+                assert!(active >= u64::from(u32::MAX - 1) && active < u64::MAX);
+                #[cfg(target_pointer_width = "64")]
+                assert!(active > u64::from(u32::MAX));
+            } else {
+                assert_eq!(active, info.max_pacing_rate);
+            }
+            let restored = transfer.into_tokio().unwrap();
+            assert_eq!(
+                tcp_path_info(&restored).unwrap().max_pacing_rate,
+                info.max_pacing_rate
+            );
+            assert_eq!(opts.tcp_notsent_lowat().unwrap(), 32 << 10);
+        }
     }
 
-    #[tokio::test]
-    async fn paced_sock_enters_pacing_on_small_bursts_and_recovers_on_stall_tail_and_keepalive() {
-        let (mut writer, reader) = loopback_pair().await;
-        let mut paced = PacedSock::new(reader, true);
-        let mut discard = Vec::with_capacity(64 << 10);
-        let chunk = vec![0xABu8; 3 << 10];
-        let small = vec![0xCDu8; 1 << 10];
-        let mut remaining = 2u64 << 20;
-
-        // A modest stream of small bursts should still batch.
-        let mut entered = false;
-        for _ in 0..8 {
-            writer.write_all(&chunk).await.unwrap();
-            let mut got = 0usize;
-            while got < chunk.len() {
-                match paced.recv_trunc(&mut discard, chunk.len() - got) {
-                    Ok(n) => {
-                        got += n;
-                        remaining -= n as u64;
+    #[tokio::test(start_paused = true)]
+    async fn paced_reads_release_a_full_window_stalls_and_the_last_byte() {
+        for rtt in [2_000, 40_000] {
+            let (mut writer, reader) = loopback_pair().await;
+            socket2::SockRef::from(&reader)
+                .set_recv_buffer_size(64 << 10)
+                .unwrap();
+            writer.set_nodelay(true).unwrap();
+            setsockopt(&reader, ReadLowWater, &2).unwrap();
+            let probe = socket2::SockRef::from(&reader).try_clone().unwrap();
+            let mut paced = PacedSock::new(reader, Some(rtt));
+            let payload = vec![0xAB; 2 << 20];
+            let mut burst = async |size: usize, left: u64| {
+                for chunk in payload[..size].chunks(48 << 10) {
+                    writer.write_all(chunk).await.unwrap();
+                    let mut unread = chunk.len();
+                    while unread > 0 {
+                        match paced.recv_trunc(unread as u64) {
+                            Ok(0) => panic!("unexpected EOF"),
+                            Ok(n) => unread -= n,
+                            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                                tokio::task::yield_now().await;
+                            }
+                            Err(err) => panic!("unexpected recv error: {err}"),
+                        }
                     }
-                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                        paced.readable().await.unwrap();
-                    }
-                    Err(err) => panic!("unexpected recv error: {err}"),
                 }
-            }
-            match paced.on_would_block(remaining).unwrap() {
-                PacedWait::Sleep(wait) => {
-                    assert_eq!(wait, PacedSock::PACE);
-                    entered = true;
+                paced.on_would_block(left).unwrap()
+            };
+            let bulk = 2 << 20;
+            if rtt == 2_000 {
+                for _ in 0..8 {
+                    burst(3 << 10, bulk).await;
                 }
-                PacedWait::Readable => {}
-                PacedWait::Retry => panic!("unexpected retry during initial sampling"),
+                assert_eq!(getsockopt(&probe, ReadLowWater).unwrap(), 2);
+                assert!(matches!(burst(payload.len(), bulk).await, PacedWait::Retry));
+                assert_eq!(getsockopt(&probe, ReadLowWater).unwrap(), 2);
             }
-        }
-        assert!(entered, "steady small bursts should enter Raw pacing");
-
-        // Brief dips should not churn epoll registrations.
-        for i in 0..PacedSock::MAX_LOW_PACES {
-            writer.write_all(&small).await.unwrap();
-            let mut got = 0usize;
-            while got < small.len() {
-                match paced.recv_trunc(&mut discard, small.len() - got) {
-                    Ok(n) => {
-                        got += n;
-                        remaining -= n as u64;
+            for (size, left) in [(48 << 10, bulk), (0, bulk), (1024, bulk), (3 << 10, 1)] {
+                let mut wait = PacedWait::Readable;
+                for _ in 0..8 {
+                    wait = burst(3 << 10, bulk).await;
+                }
+                assert!(matches!(wait, PacedWait::Sleep(_)));
+                assert!(getsockopt(&probe, ReadLowWater).unwrap() > 2);
+                if (size as u64) < PacedSock::MIN_PACE_BYTES {
+                    for _ in 1..PacedSock::MAX_LOW_PACES {
+                        assert!(matches!(burst(size, bulk).await, PacedWait::Sleep(_)));
                     }
+                }
+                assert!(matches!(burst(size, left).await, PacedWait::Retry));
+                assert_eq!(getsockopt(&probe, ReadLowWater).unwrap(), 2);
+                assert!(matches!(burst(0, left).await, PacedWait::Readable));
+            }
+            for _ in 0..8 {
+                burst(3 << 10, bulk).await;
+            }
+            assert!(getsockopt(&probe, ReadLowWater).unwrap() > 2);
+            writer.write_all(b"xNEXT").await.unwrap();
+            loop {
+                match paced.recv_trunc(1) {
+                    Ok(1) => break,
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
                         tokio::task::yield_now().await;
                     }
-                    Err(err) => panic!("unexpected recv error: {err}"),
+                    other => panic!("pipelined receive: {other:?}"),
                 }
             }
-            let wait = paced.on_would_block(remaining).unwrap();
-            if i + 1 < PacedSock::MAX_LOW_PACES {
-                assert!(matches!(wait, PacedWait::Sleep(PacedSock::PACE)));
-            } else {
-                assert!(matches!(wait, PacedWait::Retry));
-            }
+            let mut restored = paced.into_tokio().unwrap();
+            assert_eq!(getsockopt(&restored, ReadLowWater).unwrap(), 2);
+            let mut tail = [0; 4];
+            restored.read_exact(&mut tail).await.unwrap();
+            assert_eq!(&tail, b"NEXT");
         }
-        assert!(matches!(
-            paced.on_would_block(remaining).unwrap(),
-            PacedWait::Readable
-        ));
-
-        // Re-enter Raw mode, verify zero-byte stall drops back immediately, then test tail + keep-alive.
-        let chunk = vec![0xABu8; 16 << 10];
-        for _ in 0..8 {
-            writer.write_all(&chunk).await.unwrap();
-            let mut got = 0usize;
-            while got < chunk.len() {
-                match paced.recv_trunc(&mut discard, chunk.len() - got) {
-                    Ok(n) => got += n,
-                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                        paced.readable().await.unwrap();
-                    }
-                    Err(err) => panic!("unexpected recv error: {err}"),
-                }
-            }
-            let _ = paced.on_would_block(remaining).unwrap();
-        }
-        assert!(matches!(
-            paced.on_would_block(remaining).unwrap(),
-            PacedWait::Retry
-        ));
-
-        for _ in 0..8 {
-            writer.write_all(&chunk).await.unwrap();
-            let mut got = 0usize;
-            while got < chunk.len() {
-                match paced.recv_trunc(&mut discard, chunk.len() - got) {
-                    Ok(n) => got += n,
-                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                        paced.readable().await.unwrap();
-                    }
-                    Err(err) => panic!("unexpected recv error: {err}"),
-                }
-            }
-            let _ = paced.on_would_block(remaining).unwrap();
-        }
-        // Tail drain (remaining <= PACE_CAP) must re-register immediately.
-        writer.write_all(&chunk).await.unwrap();
-        loop {
-            match paced.recv_trunc(&mut discard, chunk.len()) {
-                Ok(n) if n > 0 => break,
-                Ok(_) => panic!("unexpected EOF"),
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    tokio::task::yield_now().await;
-                }
-                Err(err) => panic!("unexpected recv error: {err}"),
-            }
-        }
-        assert!(matches!(
-            paced.on_would_block(PacedSock::PACE_CAP).unwrap(),
-            PacedWait::Retry
-        ));
-
-        // Keep-alive handoff preserves unread bytes written afterwards.
-        let mut restored = paced.into_tokio().unwrap();
-        writer.write_all(b"NEXT").await.unwrap();
-        let mut tail = [0u8; 4];
-        restored.read_exact(&mut tail).await.unwrap();
-        assert_eq!(&tail, b"NEXT");
     }
 
     #[tokio::test(start_paused = true)]
     async fn paced_send_sock_transfers_via_sendfile_and_restores_keepalive() {
-        use rustix::fs::{MemfdFlags, memfd_create};
-        use std::io::Write;
-
-        let fd = memfd_create(c"gm-test-send", MemfdFlags::CLOEXEC).unwrap();
-        let mut file = std::fs::File::from(fd);
         let mut tile = vec![0; 64 << 10];
         getrandom::fill(&mut tile).unwrap();
-        file.write_all(&tile).unwrap();
+        let file = SendBlock::new(&tile).unwrap();
 
         for (wan, cap) in [(false, None), (false, Some(32 << 10)), (true, None)] {
             let (writer, mut reader) = loopback_pair().await;
@@ -1458,15 +1395,25 @@ mod tests {
             if let Some(bytes) = cap {
                 socket.set_tcp_notsent_lowat(bytes).unwrap();
             }
-            let mut paced = PacedSendSock::new(writer, wan, wan, cap);
+            let mut info = tcp_path_info(&writer).unwrap();
+            info.min_rtt_us = if wan {
+                20_000
+            } else if cap.is_some() {
+                2_000
+            } else {
+                0
+            };
+            let mut paced = PacedSendSock::new(writer, &file, Some(info), false);
             if wan {
                 // Loopback cannot naturally sustain WAN refill intervals.
-                let Some(SockState::Tokio(tok)) = paced.sock.take() else {
-                    unreachable!()
-                };
-                paced.sock = Some(SockState::Raw(tok.into_std().unwrap()));
+                assert!(
+                    paced
+                        .enter_raw_from_tokio(&info, 0, Duration::ZERO)
+                        .unwrap()
+                );
             }
-            let payload = tile.repeat(24);
+            let mut payload = tile.repeat(24);
+            payload.extend_from_slice(&tile[..93]);
             let mut remaining = payload.len();
             let reader_task = tokio::spawn(async move {
                 let mut got = vec![0; remaining];
@@ -1476,21 +1423,16 @@ mod tests {
                 (got, tail)
             });
 
-            let mut offset = 0;
             let mut slept = false;
-            let scope = SendPacingScope::new();
-            scope.enter();
+            let scope = SendPacingScope::default();
+            let lanes = if cap.is_some() { 3 } else { 1 };
+            for _ in 0..lanes {
+                scope.enter();
+            }
             while remaining > 0 {
-                let len = (tile.len() - offset).min(remaining);
-                let outcome = paced
-                    .sendfile(&file, offset as u64, len, remaining as u64, &scope)
-                    .unwrap();
+                let outcome = paced.sendfile(remaining as u64, &scope).unwrap();
                 let n = match outcome {
                     SendOutcome::Wrote(n) => n,
-                    SendOutcome::WroteAndWait(n) => {
-                        paced.writable().await.unwrap();
-                        n
-                    }
                     SendOutcome::Writable => {
                         paced.writable().await.unwrap();
                         0
@@ -1508,10 +1450,11 @@ mod tests {
                     SendOutcome::Readable => panic!("unexpected readable"),
                     SendOutcome::Closed => panic!("unexpected close"),
                 };
-                offset = (offset + n) % tile.len();
                 remaining -= n;
             }
-            scope.leave();
+            for _ in 0..lanes {
+                scope.leave();
+            }
             assert_eq!(slept, wan);
             assert!(!paced.is_raw());
             let mut restored = paced.into_tokio().unwrap();
@@ -1522,50 +1465,36 @@ mod tests {
         }
     }
 
-    #[test]
-    fn send_pacing_scope_is_isolated_per_client() {
-        let a = SendPacingScope::new();
-        let b = SendPacingScope::new();
-        assert_eq!(a.enter(), 1);
-        assert_eq!(a.enter(), 2);
-        assert_eq!(b.count(), 0);
-        assert!(!a.is_hot());
-        assert!(!b.is_hot());
-        a.mark_hot();
-        assert!(a.is_hot());
-        assert!(!b.is_hot());
-        assert_eq!(a.leave(), 1);
-        assert_eq!(a.leave(), 0);
-    }
-
     #[tokio::test]
     async fn paced_send_sock_reattaches_promptly_on_peer_close_in_raw_mode() {
-        use rustix::fs::{MemfdFlags, memfd_create};
-        use std::io::Write;
-
-        let fd = memfd_create(c"gm-test-close", MemfdFlags::CLOEXEC).unwrap();
-        let mut file = std::fs::File::from(fd);
-        file.write_all(&vec![0x5a; 64 << 10]).unwrap();
-
+        let file = SendBlock::new(&vec![0x5a; 64 << 10]).unwrap();
         let (writer, reader) = loopback_pair().await;
-        let mut paced = PacedSendSock::new(writer, true, true, Some(256 << 10));
-        let Some(SockState::Tokio(tok)) = paced.sock.take() else {
-            unreachable!()
-        };
-        paced.sock = Some(SockState::Raw(tok.into_std().unwrap()));
+        let mut info = tcp_path_info(&writer).unwrap();
+        info.min_rtt_us = 20_000;
+        let socket = writer.into_std().unwrap();
+        let writer = TcpStream::from_std(socket.try_clone().unwrap()).unwrap();
+        let signal = TcpStream::from_std(socket).unwrap();
+        let mut paced = PacedSendSock::new(writer, &file, Some(info), false);
+        assert!(
+            paced
+                .enter_raw_from_tokio(&info, 0, Duration::ZERO)
+                .unwrap()
+        );
         // Force a TCP RST from the peer (matches closing a socket with unread download bytes).
         socket2::SockRef::from(&reader)
             .set_linger(Some(Duration::ZERO))
             .unwrap();
         drop(reader);
 
-        let scope = SendPacingScope::new();
+        let scope = SendPacingScope::default();
         scope.enter();
         scope.enter();
         scope.enter();
-        // Give loopback a brief moment for FIN/RST delivery, then ensure Raw mode reattaches.
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        let outcome = paced.sendfile(&file, 0, 64 << 10, 8 << 20, &scope).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), signal.readable())
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = paced.sendfile(8 << 20, &scope).unwrap();
         assert!(matches!(
             outcome,
             SendOutcome::Writable | SendOutcome::Closed
@@ -1573,40 +1502,35 @@ mod tests {
         assert!(!paced.is_raw());
     }
 
-    #[test]
-    fn loss_guards_tolerate_isolated_slow_start_drops_but_exit_on_sustained_loss() {
-        let info = |retrans, segs, cwnd| TcpPathInfo {
-            delivery_bytes_per_sec: 0,
-            bytes_acked: 0,
-            busy_us: 0,
-            state: 1,
-            rtt_us: 20_000,
-            min_rtt_us: 20_000,
-            snd_cwnd: cwnd,
-            total_retrans: retrans,
-            segs_out: segs,
-            notsent_bytes: 256 << 10,
-        };
-        // Clean fq_codel slow-start overshoot (4–8 drops over 5k–10k segs): stays eligible and does not exit on 1 wake.
-        assert!(PacedSendSock::low_loss_for_dereg(&info(6, 5_000, 120), 64));
-        assert!(!PacedSendSock::should_exit_raw_for_loss(
-            &info(6, 5_000, 120),
-            1
+    #[tokio::test]
+    async fn a_small_congestion_window_returns_to_write_readiness() {
+        let file = SendBlock::new(&vec![0; 64 << 10]).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let writer = tokio::net::TcpSocket::new_v4().unwrap();
+        socket2::SockRef::from(&writer).set_tcp_mss(1024).unwrap();
+        let writer = writer
+            .connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut reader, _) = listener.accept().await.unwrap();
+        let mut info = tcp_path_info(&writer).unwrap();
+        info.min_rtt_us = 20_000;
+        let mut paced = PacedSendSock::new(writer, &file, Some(info), false);
+        assert!(
+            paced
+                .enter_raw_from_tokio(&info, 0, Duration::ZERO)
+                .unwrap()
+        );
+        let scope = SendPacingScope::default();
+        assert!(matches!(
+            paced.sendfile(1 << 20, &scope).unwrap(),
+            SendOutcome::Writable
         ));
-        // Sustained 0.1% loss: repeated loss wakes or >= 12 drops above 0.05% exit Raw mode and block re-entry.
-        assert!(PacedSendSock::should_exit_raw_for_loss(
-            &info(6, 5_000, 120),
-            2
-        ));
-        assert!(PacedSendSock::should_exit_raw_for_loss(
-            &info(12, 12_000, 120),
-            1
-        ));
-        assert!(!PacedSendSock::low_loss_for_dereg(
-            &info(12, 12_000, 120),
-            64
-        ));
-        // Low cwnd always blocks deregistration.
-        assert!(!PacedSendSock::low_loss_for_dereg(&info(0, 5_000, 40), 64));
+        paced.writable().await.unwrap();
+        let mut writer = paced.into_tokio().unwrap();
+        writer.write_all(b"NEXT").await.unwrap();
+        let mut got = [0; 4];
+        reader.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"NEXT");
     }
 }

@@ -1,5 +1,5 @@
 import type { App } from "../../app/app";
-import type { Theme } from "../../app/preferences";
+import { THEME } from "../../../auth/theme";
 import { reducedMotion } from "../../lib/motion";
 import { batch, computed, effect, onCleanup, signal, untrack, type Signal } from "../../lib/signal";
 import { runAction } from "../../view/words";
@@ -87,7 +87,6 @@ export function focusMove(facts: {
 
 export type Controller = ReturnType<typeof createShell>;
 
-const NEXT_THEME: Record<Theme, Theme> = { light: "dark", dark: "auto", auto: "light" };
 /** How long a start may prepare before the run key says Cancel rather than Stop. */
 const CANCEL_AFTER_MS = 250;
 
@@ -302,7 +301,7 @@ export function createShell(app: App, layout: Layout) {
 
   /** Light, dark, auto: each press steps from the theme applied when it runs, fading in on the compositor; a skipped fade is no error. */
   function toggleTheme(): void {
-    const update = () => app.preferences.set({ theme: NEXT_THEME[app.preferences.theme.peek()] });
+    const update = () => app.preferences.set({ theme: THEME[app.preferences.theme.peek()].next });
     if (reducedMotion.peek() || !document.startViewTransition) return update();
     try {
       document.startViewTransition({ update, types: ["theme"] }).ready.catch(() => {});

@@ -143,7 +143,7 @@ const UPLOAD = {
   url: "https://peer.example/upload",
   request: RECIPE,
   streams: 1,
-  sharing: 1,
+  maxPostBytes: 128 << 20,
   rttMs: null,
 } as const;
 const REVOKED = { closeCode: 3, reason: "authentication required" };
@@ -257,7 +257,7 @@ test("a download's bodies end on the server's clock at the lane's latest end; a 
 });
 
 test("a stopped lane aborts its request, falls silent, acknowledges, and carries its next lane from a fresh count", async () => {
-  const bodies = [source(), source()];
+  const bodies = [source(), source(), source()];
   let fetches = 0;
   const lane = await boot<LaneCommand>("./lane.ts", {
     fetch: async (_: string, init: RequestInit) => {
@@ -266,7 +266,11 @@ test("a stopped lane aborts its request, falls silent, acknowledges, and carries
       return new Response(body.stream);
     },
   });
-  const download = { ...DOWNLOAD, timed: false };
+  const download = {
+    ...DOWNLOAD,
+    timed: false,
+    url: "https://peer.example/download?bytes=1048576",
+  };
   lane.send(download);
   await elapse(0);
   bodies[0]!.push("first");
@@ -275,13 +279,17 @@ test("a stopped lane aborts its request, falls silent, acknowledges, and carries
   expect(lane.types()).toEqual(["stopped"]);
   lane.send(download);
   await elapse(0);
-  bodies[1]!.push("next");
+  bodies[1]!.controller().enqueue(new Uint8Array(1 << 20));
+  bodies[1]!.controller().close();
+  await elapse(0);
+  bodies[2]!.push("next");
   await elapse(0);
   const at = performance.timeOrigin + performance.now();
   lane.send({ type: "flush", at });
   expect(lane.posted.slice(1)).toEqual([
+    { type: "bytes", bytes: 1 << 20, measured: false, edges: null },
     { type: "bytes", bytes: 4, measured: false, edges: null },
-    { type: "flushed", total: 4, at },
+    { type: "flushed", total: (1 << 20) + 4, at },
   ]);
 });
 
@@ -306,11 +314,11 @@ test("a reopened upload lane respects its share of the POST budget", async () =>
       return new Response(null, { status: sent.length < 6 ? 200 : 500 });
     },
   });
-  for (const sharing of [7, 6, 6, 1]) {
+  for (const maxPostBytes of [128 << 20, 32 << 10, 32 << 10, 21 << 20]) {
     sent.length = 0;
-    lane.send({ ...UPLOAD, sharing });
+    lane.send({ ...UPLOAD, maxPostBytes, rttMs: 120 });
     await elapse(30);
-    expect(sent.at(-1)).toBe(Math.floor((128 * 1024 ** 2) / sharing));
+    expect(Math.max(...sent)).toBe(maxPostBytes);
   }
 });
 

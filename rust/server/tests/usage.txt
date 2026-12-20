@@ -12,6 +12,7 @@ Options:
   --h1-tls-addr <address>                        HTTPS HTTP/1.1 listen address; empty disables it (env: GM_H1_TLS_ADDR)
   --h2-addr <address>                            HTTP/2 TLS listen address; empty disables it (env: GM_H2_ADDR)
   --h3-addr <address>                            HTTP/3 UDP and bootstrap TCP listen address; empty disables it (env: GM_H3_ADDR)
+  --tcp-congestion <name>                        Linux TCP congestion control for server connections (empty uses host policy) (env: GM_TCP_CONGESTION)
   --tls-cert <path>                              TLS certificate PEM path (env: GM_TLS_CERT)
   --tls-key <path>                               TLS private key PEM path (env: GM_TLS_KEY)
   --h1-public-origin <origin>                    Public origin of the native clear HTTP/1.1 listener (env: GM_H1_PUBLIC_ORIGIN)

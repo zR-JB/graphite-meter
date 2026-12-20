@@ -26,6 +26,7 @@ Invalid settings stop startup with status 1.
 | `GM_H1_TLS_ADDR`                        | `--h1-tls-addr`                        | empty            | HTTPS HTTP/1.1 address; empty disables.                                                |
 | `GM_H2_ADDR`                            | `--h2-addr`                            | empty            | HTTP/2 TLS address; empty disables.                                                    |
 | `GM_H3_ADDR`                            | `--h3-addr`                            | empty            | HTTP/3 UDP and bootstrap TCP address; empty disables.                                  |
+| `GM_TCP_CONGESTION`                     | `--tcp-congestion`                     | empty            | [Linux TCP congestion control](DEPLOYMENT.md#tcp-on-lossy-links) for server listeners. Empty keeps the host policy. |
 | `GM_TLS_CERT` / `GM_TLS_KEY`            | `--tls-cert` / `--tls-key`             | empty            | PEM paths; required when any TLS listener is enabled. The certificate must be current and name the host of each TLS listener's `GM_H*_PUBLIC_ORIGIN` that is set. |
 | `GM_H1_PUBLIC_ORIGIN`                   | `--h1-public-origin`                   | empty            | Public `http://` origin of the clear listener.                                         |
 | `GM_H1_TLS_PUBLIC_ORIGIN`               | `--h1-tls-public-origin`               | empty            | Public `https://` origin of the HTTPS HTTP/1.1 listener.                               |

@@ -6,7 +6,7 @@ use crate::limits::{Budget, Lease};
 use crate::{lock, peer::ClientKey};
 use bytes::Bytes;
 #[cfg(target_os = "linux")]
-use graphite_meter_net::lowat::SendPacingScope;
+use graphite_meter_net::lowat::{SendBlock, SendPacingScope};
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use std::{
@@ -19,18 +19,13 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// The block is this large, as is the largest chunk a source hands out.
 pub const BLOCK_BYTES: usize = 256 << 10;
-/// Tile the block so a typical bulk refill fits in one `sendfile` without a larger page cache.
-#[cfg(target_os = "linux")]
-const TILES: usize = 4;
-#[cfg(target_os = "linux")]
-pub(crate) const SENDFILE_BYTES: usize = TILES * BLOCK_BYTES;
 
 /// Read-only backing copy of the download block for zero-copy `sendfile` on plain TCP sockets.
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 pub(crate) struct Sendfile {
     backing: Bytes,
-    pub file: OwnedFd,
+    pub payload: SendBlock,
     clients: Mutex<HashMap<ClientKey, Arc<SendPacingScope>>>,
 }
 
@@ -51,16 +46,13 @@ impl ActiveDownload<'_> {
 #[cfg(target_os = "linux")]
 impl Drop for ActiveDownload<'_> {
     fn drop(&mut self) {
-        if self.scope.leave() == 0
-            && let Some(key) = &self.key
-        {
+        if let Some(key) = &self.key {
             let mut clients = lock(&self.owner.clients);
-            if clients
-                .get(key)
-                .is_some_and(|entry| Arc::ptr_eq(entry, &self.scope))
-            {
+            if self.scope.leave() == 0 {
                 clients.remove(key);
             }
+        } else {
+            self.scope.leave();
         }
     }
 }
@@ -73,15 +65,12 @@ impl Sendfile {
         let scope = match &key {
             Some(client) => {
                 let mut clients = lock(&self.clients);
-                let scope = clients
-                    .entry(client.clone())
-                    .or_insert_with(|| Arc::new(SendPacingScope::new()))
-                    .clone();
+                let scope = clients.entry(client.clone()).or_default().clone();
                 scope.enter();
                 scope
             }
             None => {
-                let scope = Arc::new(SendPacingScope::new());
+                let scope = Arc::new(SendPacingScope::default());
                 scope.enter();
                 scope
             }
@@ -100,74 +89,8 @@ impl Sendfile {
         }
         let offset = (slice.as_ptr() as usize).checked_sub(self.backing.as_ptr() as usize)?;
         (offset.checked_add(slice.len())? <= self.backing.len())
-            .then_some((&self.file, offset as u64))
+            .then_some((&self.payload.fd, offset as u64))
     }
-}
-
-#[cfg(target_os = "linux")]
-fn tile(fd: OwnedFd, bytes: &[u8]) -> Option<OwnedFd> {
-    use std::{fs::File, io::Write};
-
-    let mut file = File::from(fd);
-    for _ in 0..TILES {
-        file.write_all(bytes).ok()?;
-    }
-    Some(file.into())
-}
-
-/// Prefer an unlinked `O_TMPFILE` on a real filesystem (ext4/xfs/btrfs/overlayfs) so the kernel
-/// backs `sendfile` with large page-cache folios even when `transparent_hugepage/shmem_enabled`
-/// is `never`. Fall back to a sealed `memfd` on read-only containers or tmpfs-only systems.
-#[cfg(target_os = "linux")]
-fn create_tmpfile(bytes: &[u8]) -> Option<OwnedFd> {
-    use rustix::fs::{Advice, FsWord, Mode, OFlags, fadvise, open, statfs};
-    use std::num::NonZeroU64;
-
-    // Linux `<linux/magic.h>`: `RAMFS_MAGIC` is not re-exported by `libc`.
-    const RAMFS_MAGIC: FsWord = 0x8584_58f6u32 as FsWord;
-    let tmpfs_magic = nix::libc::TMPFS_MAGIC as FsWord;
-
-    for dir in ["/var/tmp", "/tmp"] {
-        let Ok(fs) = statfs(dir) else {
-            continue;
-        };
-        if fs.f_type == tmpfs_magic || fs.f_type == RAMFS_MAGIC {
-            continue;
-        }
-        let Ok(fd) = open(
-            dir,
-            OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        ) else {
-            continue;
-        };
-        if let Some(file) = tile(fd, bytes) {
-            // Flush and fault back through page-cache readahead so Linux allocates large folios.
-            let _ = rustix::fs::fdatasync(&file);
-            let len = NonZeroU64::new(SENDFILE_BYTES as u64);
-            let _ = fadvise(&file, 0, len, Advice::DontNeed);
-            let _ = fadvise(&file, 0, len, Advice::WillNeed);
-            return Some(file);
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn create_memfd(bytes: &[u8]) -> Option<OwnedFd> {
-    use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
-
-    let fd = memfd_create(
-        c"gm-download",
-        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-    )
-    .ok()?;
-    let fd = tile(fd, bytes)?;
-    let _ = fcntl_add_seals(
-        &fd,
-        SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL,
-    );
-    Some(fd)
 }
 
 /// The shared payload block is charged to the budget once for the server's lifetime.
@@ -202,10 +125,9 @@ impl Block {
     pub(crate) fn sendfile(&self) -> Option<Arc<Sendfile>> {
         self.sendfile
             .get_or_init(|| {
-                let file = create_tmpfile(&self.bytes).or_else(|| create_memfd(&self.bytes))?;
                 Some(Arc::new(Sendfile {
                     backing: self.bytes.clone(),
-                    file,
+                    payload: SendBlock::new(&self.bytes)?,
                     clients: Mutex::new(HashMap::new()),
                 }))
             })
@@ -337,18 +259,39 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn overlapping_downloads_keep_their_clients_pacing_until_the_last_lane_leaves() {
+        let block = Block::new(&Budget::new(BLOCK_BYTES), Meter::default()).unwrap();
+        let file = block.sendfile().unwrap();
+        let open = |id| file.enter(Some(ClientKey::Lease(id)));
+        let first = open(1);
+        let second = open(1);
+        let other = open(2);
+        assert_eq!(first.scope().count(), 2);
+        drop(first);
+        let replacement = open(1);
+        assert_eq!(replacement.scope().count(), 2);
+        assert_eq!(second.scope().count(), 2);
+        assert_eq!(other.scope().count(), 1);
+        drop((second, replacement));
+        assert_eq!(lock(&file.clients).len(), 1);
+        drop(other);
+        assert!(lock(&file.clients).is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn sendfile_backing_tiles_block_identically() {
         use std::os::unix::fs::FileExt;
 
         let budget = Budget::new(BLOCK_BYTES);
         let block = Block::new(&budget, Meter::default()).unwrap();
         let sendfile = block.sendfile().expect("sendfile backing");
-        let file = std::fs::File::from(sendfile.file.try_clone().unwrap());
-        assert_eq!(file.metadata().unwrap().len(), SENDFILE_BYTES as u64);
+        let file = std::fs::File::from(sendfile.payload.fd.try_clone().unwrap());
+        let size = file.metadata().unwrap().len();
+        assert!(size >= BLOCK_BYTES as u64 && size.is_multiple_of(BLOCK_BYTES as u64));
         let mut buf = vec![0u8; BLOCK_BYTES];
-        for tile in 0..TILES {
-            file.read_exact_at(&mut buf, (tile * BLOCK_BYTES) as u64)
-                .unwrap();
+        for offset in (0..size).step_by(BLOCK_BYTES) {
+            file.read_exact_at(&mut buf, offset).unwrap();
             assert_eq!(buf.as_slice(), block.bytes.as_ref());
         }
     }

@@ -70,13 +70,18 @@ impl Http2 {
         peer: SocketAddr,
     ) -> impl Future<Output = ()> + Send + use<> {
         let floor = self.app.budget().floor(FLOOR_BYTES, peer.ip());
-        let _ = socket.set_nodelay(true);
-        super::bound_unsent(&socket, NOTSENT_LOWAT);
         let (listener, socket) = (self.clone(), socket.into_std());
         async move {
             let (Some(_floor), Ok(socket)) = (floor, socket.and_then(TcpStream::from_std)) else {
                 return;
             };
+            if !super::configure_tcp(
+                &socket,
+                &listener.app.config().tcp_congestion,
+                NOTSENT_LOWAT,
+            ) {
+                return;
+            }
             let stream = tokio::select! {
                 biased;
                 () = listener.app.shutdown().cancelled() => return,

@@ -144,10 +144,10 @@ export class ByteReports {
   }
 }
 
-/** 4 MiB of CSPRNG bytes, so a compressing hop cannot flatter an upload; kept only by whoever is sending them. */
-export function randomBlock(): Uint8Array<ArrayBuffer> {
-  const block = new Uint8Array(BLOCK_BYTES);
-  for (let at = 0; at < BLOCK_BYTES; at += RANDOM_QUOTA)
+/** Up to 4 MiB of CSPRNG bytes, so a compressing hop cannot flatter an upload; kept only by whoever is sending them. */
+export function randomBlock(limit = BLOCK_BYTES): Uint8Array<ArrayBuffer> {
+  const block = new Uint8Array(Math.min(limit, BLOCK_BYTES));
+  for (let at = 0; at < block.length; at += RANDOM_QUOTA)
     crypto.getRandomValues(block.subarray(at, at + RANDOM_QUOTA));
   return block;
 }
@@ -156,20 +156,12 @@ const MAX_PARTS = 8;
 
 /** Keeps POSTs up to `largest` within MAX_PARTS parts: Firefox sends that many file-backed parts, such as one read back from a Response, by reference, but copies a body of more, or a page-made Blob, across processes. */
 export const partBytes = (largest: number) =>
-  Math.max(1, Math.ceil(largest / (MAX_PARTS * BLOCK_BYTES))) * BLOCK_BYTES;
+  Math.min(largest, Math.ceil(largest / (MAX_PARTS * BLOCK_BYTES)) * BLOCK_BYTES);
 
-/** A lane's share of a posting budget by device memory; plain HTTP hides deviceMemory in Chromium while Firefox stalls larger POSTs. */
-export function largestPost(
-  streams: number,
-  sharing: number,
-  deviceMemory: number | undefined,
-  chromium = false,
-): number {
-  const [poolMiB, lanes] =
-    deviceMemory === undefined
-      ? chromium
-        ? [256, streams]
-        : [128, sharing]
-      : [deviceMemory <= 2 ? 16 : deviceMemory <= 4 ? 24 : 256, streams];
-  return Math.max(2 * MIB, Math.floor((poolMiB * MIB) / Math.max(1, lanes)));
+/** All concurrent POSTs share one device budget, including lanes on different servers. */
+export function largestPost(lanes: number, deviceMemory: number | undefined): number {
+  if (!lanes) return 0;
+  let poolMiB = 192;
+  if (deviceMemory !== undefined) poolMiB = deviceMemory <= 2 ? 16 : deviceMemory <= 4 ? 24 : 256;
+  return Math.floor((poolMiB * MIB) / lanes);
 }

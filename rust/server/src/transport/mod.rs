@@ -62,13 +62,26 @@ const FEED_NOTSENT_LOWAT: u32 = 1 << 10;
 /// Unsent bytes past this sit in kernel memory without making an HTTP/1.1 transfer faster.
 const NOTSENT_LOWAT: u32 = 512 << 10;
 
+pub(crate) fn configure_tcp(socket: &TcpStream, congestion: &str, unsent: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    if !congestion.is_empty()
+        && let Err(error) = socket2::SockRef::from(socket).set_tcp_congestion(congestion.as_bytes())
+    {
+        PEER_FAILURES.write(format_args!("could not set GM_TCP_CONGESTION: {error}"));
+        return false;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = congestion;
+    let _ = socket.set_nodelay(true);
+    bound_unsent(socket, unsent);
+    true
+}
+
 /// Caps the bytes a socket keeps unsent, which pile up only once its window is full.
 pub(crate) fn bound_unsent(socket: &TcpStream, bytes: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
-        socket2::SockRef::from(socket)
-            .set_tcp_notsent_lowat(bytes)
-            .is_ok()
+        graphite_meter_net::lowat::set_notsent_lowat(socket, bytes)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -86,8 +99,8 @@ pub(crate) fn quickack(socket: &TcpStream) {
 #[cfg(target_os = "linux")]
 pub(crate) mod lowat {
     pub(crate) use graphite_meter_net::lowat::{
-        BulkRead, PacedSendSock, PacedSock, PacedWait, READ_LOWAT_MIN as UPLOAD_READ_MIN,
-        SendOutcome, tcp_path_info,
+        BulkRead, MIN_PACING_RTT_US, PacedSendSock, PacedSock, READ_LOWAT_MIN as UPLOAD_READ_MIN,
+        SendOutcome, recv_trunc, tcp_path_info,
     };
 }
 

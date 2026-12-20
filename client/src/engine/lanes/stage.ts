@@ -1,6 +1,6 @@
 // One server's resources for one stage; a failure or ended sign-in reaches the run once.
 import { ROUTES } from "../../protocol/routes";
-import { BROWSER_POOL, feedSocket, isGecko, needsPings } from "../net/streams";
+import { BROWSER_POOL, feedSocket, isGecko, isMultiplexed, needsPings } from "../net/streams";
 import {
   CADENCE_MS,
   SignInRequired,
@@ -28,8 +28,7 @@ import { abortable, delay } from "../run/clock";
 const READY_MS = 10_000;
 /** A progress feed's HTTP recovery probe shares the loaded upload link. */
 const UPLOAD_RECOVERY_MS = 6_000;
-/** Large enough that only the server's clock or a stop ends a download. */
-const DOWNLOAD_BYTES = 64 * 1024 ** 3;
+const STREAM_BYTES = 64 * 1024 ** 3;
 /** Download bodies end this long after the stage's planned end, so its last window still sees bytes flow. */
 const END_MARGIN_MS = 250;
 /** Bounds the probes in flight. A loaded stage shares the link with its transfer, so its window stays small. */
@@ -127,8 +126,7 @@ class Stage implements StageResources {
   }
 
   get #timed(): boolean {
-    const { protocol } = this.#setup.server.throughput.fetch;
-    return protocol === "http2" || protocol === "http3";
+    return isMultiplexed(this.#setup.server.throughput.fetch.protocol);
   }
 
   async checkpoint(signal: AbortSignal, final = false): Promise<Checkpoint | null> {
@@ -306,7 +304,7 @@ class Stage implements StageResources {
 
   #carrier(receiver?: Receiver): Carrier | null {
     if (this.#throughputEnded) return null;
-    const { server, streams, uploadLanes } = this.#setup;
+    const { server, streams, maxBodyBytes } = this.#setup;
     const {
       auth,
       throughput: { target },
@@ -322,7 +320,10 @@ class Stage implements StageResources {
       : session
         ? ROUTES.wtDownload
         : ROUTES.download;
-    const query = receiver ? `id=${encodeURIComponent(receiver.id)}` : `bytes=${DOWNLOAD_BYTES}`;
+    // A browser can buffer a whole HTTP/1.1 response ahead of the worker.
+    const query = receiver
+      ? `id=${encodeURIComponent(receiver.id)}`
+      : `bytes=${session || this.#timed ? STREAM_BYTES : maxBodyBytes.down}`;
     const mode = datagrams ? "&datagrams=1" : session && !receiver ? `&streams=${count}` : "";
     const url = `${target.origin}${route}?${query}${mode}`;
     const yieldable = !session && !this.#timed && count >= BROWSER_POOL;
@@ -360,7 +361,7 @@ class Stage implements StageResources {
               url,
               request,
               streams: count,
-              sharing: uploadLanes,
+              maxPostBytes: maxBodyBytes.up,
               rttMs: server.latency?.rttMs ?? null,
               lane,
             };

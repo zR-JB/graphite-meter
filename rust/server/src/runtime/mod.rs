@@ -416,6 +416,12 @@ async fn bind_all(
                 _ => failed,
             }
         })?;
+        #[cfg(target_os = "linux")]
+        if !config.tcp_congestion.is_empty() {
+            socket2::SockRef::from(&socket)
+                .set_tcp_congestion(config.tcp_congestion.as_bytes())
+                .map_err(|error| could_not("set GM_TCP_CONGESTION on TCP listener", &error))?;
+        }
         if let Ok(local) = socket.local_addr() {
             address.port = local.port();
         }
@@ -586,6 +592,45 @@ mod tests {
             Ok(Loaded::Config(config)) => *config,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn tcp_listener_applies_congestion_control_or_refuses_to_start() {
+        use tokio::io::AsyncWriteExt;
+
+        let configured =
+            |name| config(&[("GM_H1_ADDR", "127.0.0.1:0"), ("GM_TCP_CONGESTION", name)]);
+        let mut config = configured("reno");
+        let mut listeners = bind_all(&mut config, None).await.unwrap();
+        let Socket::Http1(listener, _) = listeners.remove(0).socket else {
+            unreachable!()
+        };
+        let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (peer, address) = listener.accept().await.unwrap();
+        let probe = socket2::SockRef::from(&peer).try_clone().unwrap();
+        let server = Http1 {
+            app: Arc::new(App::new(config, CancellationToken::new()).unwrap()),
+            endpoint: Endpoint::H1,
+            tls: None,
+            buses: Handle::current(),
+        };
+        client
+            .write_all(b"GET /probe HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        client.shutdown().await.unwrap();
+        timeout(Duration::from_secs(2), server.connection(peer, address))
+            .await
+            .unwrap();
+        let name = probe.tcp_congestion().unwrap();
+        assert_eq!(name.split(|b| *b == 0).next(), Some(b"reno".as_slice()));
+        assert!(
+            matches!(bind_all(&mut configured("no-such-tcp"), None).await,
+            Err(error) if error.contains("GM_TCP_CONGESTION"))
+        );
     }
 
     /// Lets the release loop run up to its next wait.

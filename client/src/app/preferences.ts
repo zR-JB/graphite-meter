@@ -1,5 +1,5 @@
 // Browser settings in localStorage, a key and shape shared with the pre-paint script and the sign-in pages.
-import { STORAGE_KEY } from "../../auth/theme";
+import { STORAGE_KEY, storedPreferences, themeChoice, type Theme } from "../../auth/theme";
 import { WARMUP_CEILING_MS } from "../engine/run/schedule";
 import { normalizeStreamCount } from "../engine/net/streams";
 import { CADENCE_MS, type PingCadence, type TestConfig } from "../engine/types";
@@ -63,7 +63,6 @@ export const HISTORY_SPLIT = 0.42;
 
 export const HISTORY_COLUMNS = ["download", "upload", "bidirectional", "idle", "loaded"] as const;
 export type HistoryColumn = (typeof HISTORY_COLUMNS)[number];
-export type Theme = "dark" | "light" | "auto";
 type HistoryPreference = "default" | "enabled" | "disabled";
 
 export interface Preferences {
@@ -159,7 +158,7 @@ export function readPreferences(stored: unknown): Preferences {
     },
     unitBase: choice(saved.unitBase, ["base10", "base2"], "base10"),
     unitKind: choice(saved.unitKind, ["bits", "bytes"], "bits"),
-    theme: choice(saved.theme, ["dark", "light", "auto"], "auto"),
+    theme: themeChoice(saved.theme),
     showBidirectional: bidirectional || flag(saved.showBidirectional, false),
     showWireEstimates: flag(saved.showWireEstimates, true),
     keyShortcuts: flag(saved.keyShortcuts, true),
@@ -188,22 +187,12 @@ export interface PreferenceStore extends PreferenceSignals {
   dispose(): void;
 }
 
-/** Storage that is absent, blocked, full or corrupt never raises: a preference then lasts for this page only. */
-function read(storage: Storage | null): unknown {
-  try {
-    const text = storage?.getItem(STORAGE_KEY);
-    return text ? JSON.parse(text) : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Loads, saves and follows other tabs' History choices; a save rewrites only this tab's changed fields over a fresh read. */
 export function createPreferences(
   storage: Storage | null,
   target: Pick<Window, "addEventListener" | "removeEventListener">,
 ): PreferenceStore {
-  const loaded = readPreferences(read(storage));
+  const loaded = readPreferences(storedPreferences(storage));
   const keys = Object.keys(loaded) as (keyof Preferences)[];
   const signals = Object.fromEntries(keys.map((key) => [key, signal(loaded[key])])) as {
     [K in keyof Preferences]: Signal<Preferences[K]>;
@@ -215,7 +204,7 @@ export function createPreferences(
     clearTimeout(timer);
     timer = undefined;
     if (!dirty.size) return;
-    const merged = readPreferences(read(storage));
+    const merged = readPreferences(storedPreferences(storage));
     for (const key of dirty) Reflect.set(merged, key, signals[key].peek());
     // A refused write keeps its fields dirty, so the next save carries them.
     try {
@@ -226,7 +215,7 @@ export function createPreferences(
   // Only History choices follow other tabs; an event that changes nothing writes nothing back.
   const follow = (event: StorageEvent) => {
     if (event.key !== STORAGE_KEY) return;
-    const next = readPreferences(read(storage));
+    const next = readPreferences(storedPreferences(storage));
     batch(() => {
       // A choice this tab has not saved yet is the newer one.
       if (!dirty.has("resultHistoryPreference"))

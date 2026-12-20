@@ -63,6 +63,8 @@ interface OriginBudget {
 export const normalizeStreamCount = (count: number) =>
   Number.isFinite(count) ? Math.min(MAX_STREAMS, Math.max(1, Math.round(count))) : 1;
 
+export const isMultiplexed = (protocol: HttpProtocol) => MULTIPLEXED[protocol] !== undefined;
+
 /** The latency stage, or a transfer stage with loaded latency, runs a probe channel. */
 export const needsPings = (activity: Activity) =>
   activity.stage === "latency" || (activity.transfer.length > 0 && activity.loadedLatency);

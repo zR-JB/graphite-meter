@@ -133,7 +133,7 @@
     text-underline-offset: 3px;
   }
   select,
-  input:where([type="number"], [type="text"], [type="search"]),
+  input:where([type="number"], [type="text"], [type="search"], [type="password"]),
   .field-unit {
     width: 100%;
     min-width: 0;
@@ -228,7 +228,7 @@
     }
   }
   select:focus-visible,
-  input:where([type="number"], [type="text"], [type="search"]):focus-visible,
+  input:where([type="number"], [type="text"], [type="search"], [type="password"]):focus-visible,
   .field-unit:has(input:focus-visible) {
     outline: none;
     border-color: var(--brand);

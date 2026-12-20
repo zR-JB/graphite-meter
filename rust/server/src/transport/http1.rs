@@ -5,11 +5,11 @@ mod plain;
 
 pub(crate) fn release_thread_scratch() {
     #[cfg(target_os = "linux")]
-    plain::release_thread_scratch();
+    graphite_meter_net::lowat::release_thread_scratch();
 }
 
 #[cfg(target_os = "linux")]
-use super::lowat::{BulkRead, UPLOAD_READ_MIN, tcp_path_info};
+use super::lowat::{BulkRead, MIN_PACING_RTT_US, UPLOAD_READ_MIN, tcp_path_info};
 use super::{
     Burst, Feed, Rehome,
     body::{Aborted, Body, ReplyBound},
@@ -84,8 +84,13 @@ impl Http1 {
             let Ok(socket) = socket.and_then(TcpStream::from_std) else {
                 return;
             };
-            let _ = socket.set_nodelay(true);
-            super::bound_unsent(&socket, super::NOTSENT_LOWAT);
+            if !super::configure_tcp(
+                &socket,
+                &listener.app.config().tcp_congestion,
+                super::NOTSENT_LOWAT,
+            ) {
+                return;
+            }
             let connection = Connection::new(listener.endpoint, peer.ip());
             let Some(acceptor) = &listener.tls else {
                 #[cfg(target_os = "linux")]
@@ -482,7 +487,7 @@ impl<S> Io<S> {
                     && remaining > UPLOAD_READ_MIN
                     && tcp_path_info(self.inner.socket())
                         .ok()
-                        .is_some_and(|info| info.min_rtt_us >= 1_500);
+                        .is_some_and(|info| info.min_rtt_us >= MIN_PACING_RTT_US);
                 #[cfg(not(target_os = "linux"))]
                 let batch = false;
                 self.state = if batch {

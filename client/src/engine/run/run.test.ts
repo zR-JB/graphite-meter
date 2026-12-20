@@ -32,6 +32,7 @@ function setup(
     stage: Stage;
     server: string;
     endsIn: number;
+    maxBodyBytes: StageSetup["maxBodyBytes"];
     uploadId: StageSetup["uploadId"];
   }[] = [];
   const events: RunEvent[] = [];
@@ -66,6 +67,7 @@ function setup(
         stage: activity.stage,
         server: server.server.id,
         endsIn: endsIn(),
+        maxBodyBytes: setup.maxBodyBytes,
         uploadId,
       });
       return resources(peers.find(({ id }) => id === server.server.id)!, setup, calls, clock);
@@ -1496,6 +1498,24 @@ test("turning adaptive off mid-stage runs the stage to its planned end", async (
   expect((await h.result()).durationMs).toBeGreaterThanOrEqual(6_000);
 });
 
+test("a resumed download keeps queued worker bytes in the total and out of the new rate", async () => {
+  for (const duration of [{ downloadMs: 8_000 }, { bidirectionalMs: 8_000 }]) {
+    const h = setup(two(), duration);
+    await h.elapse(2_000);
+    h.clock.t += 1_760;
+    h.run.reconfigure(h.plan);
+    const result = await h.result();
+    expect(result.multiServer.intervals.at(-1)?.reason).toBe("evidence-resumed");
+    const down = result.bidirectional?.down ?? result.download;
+    near(down?.totalBytes, 32_000);
+    near(down?.reportedBytesPerSec, 4_000);
+    near(down?.peakBytesPerSec, 4_000);
+    const second = result.multiServer.servers[1]!;
+    near((second.bidirectional?.down ?? second.download)?.reportedBytesPerSec, 3_000);
+    if ("bidirectionalMs" in duration) near(result.bidirectional?.up?.reportedBytesPerSec, 4_000);
+  }
+});
+
 test("download deadlines follow preparation, live changes and page gaps, which break early finish", async () => {
   const remaining: number[] = [];
   const h = setup(
@@ -1725,6 +1745,17 @@ test("lanes a later stage cannot be dealt end the run with what earlier stages m
   expect(result.multiServer.failures).toMatchObject([
     { stage: "upload", detail: "No lanes for this stage" },
   ]);
+});
+
+test("two servers share the same HTTP request and response budgets as a single server", async () => {
+  const single = setup({}, { bidirectionalMs: 1_000 });
+  const shared = setup(two(), { bidirectionalMs: 1_000 });
+  await Promise.all([single.result(), shared.result()]);
+  for (const direction of ["down", "up"] as const) {
+    const budget = single.setups[0]!.maxBodyBytes[direction];
+    expect(budget).toBeGreaterThan(0);
+    expect(shared.setups.map((s) => s.maxBodyBytes[direction])).toEqual([budget / 2, budget / 2]);
+  }
 });
 
 test("upload ids are minted at the start, one per upload stage and server, and each stage takes its own with its planned end", async () => {
