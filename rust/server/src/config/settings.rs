@@ -220,6 +220,8 @@ settings! {
     h2_addr: String = String::new(), "GM_H2_ADDR", "h2-addr", "address", "HTTP/2 TLS listen address; empty disables it";
     h3_addr: String = String::new(), "GM_H3_ADDR", "h3-addr", "address",
         "HTTP/3 UDP and bootstrap TCP listen address; empty disables it";
+    tcp_congestion: String = String::new(), "GM_TCP_CONGESTION", "tcp-congestion", "name",
+        "Linux TCP congestion control for server connections (empty uses host policy)";
     tls_cert: String = String::new(), "GM_TLS_CERT", "tls-cert", "path", "TLS certificate PEM path";
     tls_key: String = String::new(), "GM_TLS_KEY", "tls-key", "path", "TLS private key PEM path";
     h1_public_origin: String = String::new(), "GM_H1_PUBLIC_ORIGIN", "h1-public-origin", "origin",

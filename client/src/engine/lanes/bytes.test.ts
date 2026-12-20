@@ -79,31 +79,25 @@ test("a lane takes its total at each 250 ms edge from the window's opening and r
   expect(reported.at(-1)).toEqual([0, [3_200, 3_200]]);
 });
 
-test("upload lanes size POSTs by device memory, keeping Chromium fast on plain HTTP and Firefox below its stall cliff", () => {
-  for (const [lanes, sharing, deviceMemory, chromium, expected] of [
-    [1, 3, 8, false, 256 * MiB],
-    [4, 4, 8, false, 64 * MiB],
-    [4, 4, 2, true, 4 * MiB],
-    [4, 4, 4, true, 6 * MiB],
-    [16, 16, 2, false, 2 * MiB],
-    [0, 0, 8, false, 256 * MiB],
-    [1, 1, undefined, false, 128 * MiB],
-    [6, 6, undefined, false, Math.floor((128 * MiB) / 6)],
-    [1, 3, undefined, false, Math.floor((128 * MiB) / 3)],
-    [6, 6, undefined, true, Math.floor((256 * MiB) / 6)],
-    [6, 12, undefined, true, Math.floor((256 * MiB) / 6)],
-    [128, 128, undefined, false, 2 * MiB],
-  ] as const)
-    expect(
-      largestPost(lanes, sharing, deviceMemory, chromium),
-      `${lanes} of ${sharing} lanes, ${deviceMemory} GB, chromium=${chromium}`,
-    ).toBe(expected);
+test("the total POST budget stays bounded as more servers and lanes join", () => {
+  for (const [memory, budget] of [
+    [2, 16],
+    [4, 24],
+    [8, 256],
+    [undefined, 192],
+  ] as const) {
+    for (const lanes of [1, 6, 12, 24, 128, 512]) {
+      const bytes = largestPost(lanes, memory);
+      expect(bytes * lanes).toBeLessThanOrEqual(budget * MiB);
+      expect(bytes * lanes).toBeGreaterThan(budget * MiB - lanes);
+    }
+  }
 });
 
 test("no POST spans more than eight parts, which Firefox would copy through a pipe", () => {
   for (const largest of [2 * MiB, 32 * MiB, 33 * MiB, 64 * MiB, 128 * MiB, 256 * MiB]) {
     const part = partBytes(largest);
     expect(Math.ceil(largest / part), `${largest / MiB} MiB POSTs`).toBeLessThanOrEqual(8);
-    expect(part % (4 * MiB)).toBe(0);
+    expect(part).toBeLessThanOrEqual(largest);
   }
 });

@@ -176,6 +176,7 @@ export function resources(
     return total;
   };
   let edge = 1;
+  let previousMs = 0;
   const stop = () => {
     measuring = false;
     stopLanes();
@@ -196,10 +197,12 @@ export function resources(
       if (activity.transfer.length)
         stopLanes = clock.every(20, () => {
           const ms = clock.t - started;
+          const elapsedMs = ms - previousMs;
+          previousMs = ms;
           const moves = (dir: "down" | "up") =>
             activity.transfer.includes(dir) && !peer.silent?.(activity, ms, dir);
           if (moves("down")) {
-            events.download(rate * 20);
+            events.download(rate * elapsedMs);
             // The lanes report the edges passed since their last report with their bytes; a peer of its own reports its own.
             for (; rate && started + edge * EDGE_MS <= clock.t; edge++)
               events.edge(edge, started + edge * EDGE_MS, counted(started + edge * EDGE_MS));

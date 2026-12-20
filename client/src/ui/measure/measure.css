@@ -12,13 +12,13 @@
     height: 100%;
   }
   .instrument {
-    --key-height: 48px;
+    --key-height: 56px;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "dial" "station" "record" "latency";
     align-content: center;
     gap: var(--space-5);
-    width: min(100%, 1536px);
+    width: 100%;
     margin-inline: auto;
   }
   .station {
@@ -95,18 +95,19 @@
       }
     }
     & .instrument.ready {
-      max-width: 1080px;
-      grid-template-columns: minmax(272px, 42%) minmax(0, 1fr);
+      max-width: 1440px;
+      grid-template-columns: minmax(272px, 40%) minmax(0, 1fr);
       grid-template-areas: "dial latency" "dial duration" "dial station" "note .";
       grid-template-rows: auto auto auto auto;
-      gap: var(--gap) clamp(var(--space-4), 4vw, 64px);
+      gap: clamp(var(--space-4), 3svh, var(--space-6)) clamp(var(--space-4), 4vw, 64px);
       align-content: center;
       & .connection {
-        min-height: calc(4 * var(--hit));
+        --row: clamp(var(--hit), 5svh, 52px);
+        min-height: calc(4 * var(--row));
         align-self: start;
       }
       &:has(.connection dl > :nth-child(4)) .connection {
-        min-height: calc(5 * var(--hit));
+        min-height: calc(5 * var(--row));
       }
       & .station {
         display: flex;
@@ -624,6 +625,19 @@
       color: var(--text-soft);
       font: var(--role-label);
       font-variant-numeric: tabular-nums;
+    }
+  }
+  @container station (min-width: 760px) {
+    .instrument:not(.ready) .stage-track {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      align-items: center;
+      column-gap: var(--space-4);
+      & h3 {
+        display: grid;
+        gap: var(--space-1);
+        margin: 0;
+      }
     }
   }
   .gauge-footer:has(.dial-choices) {
@@ -1216,6 +1230,7 @@
       }
     }
     .card.active .graph {
+      will-change: transform;
       & .reply:not(.reply-cursor) {
         transform-box: fill-box;
         transform-origin: bottom;
@@ -1397,6 +1412,8 @@
     display: grid;
     container: chip / inline-size;
     grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-1);
+    align-content: center;
     min-width: 0;
     padding-inline: 0;
     text-align: start;
@@ -1412,12 +1429,11 @@
     }
   }
   .chip-bar {
-    position: absolute;
-    inset: auto var(--space-2) var(--space-1);
+    margin-inline: var(--space-2);
     height: 3px;
     overflow: hidden;
     border-radius: var(--r-full);
-    background: var(--tone-wash);
+    background: var(--tone-band);
     opacity: 0;
     :is(.chip--warmup, .chip--active, .chip--recovering, .stopped) & {
       opacity: 1;

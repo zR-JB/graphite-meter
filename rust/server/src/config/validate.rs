@@ -28,6 +28,14 @@ pub(super) fn config(
     let auth = auth(&settings)?;
     let (limits, lifetimes) = limits(&settings)?;
     let listeners = listeners(&settings)?;
+    if !settings.tcp_congestion.is_empty() {
+        if !cfg!(target_os = "linux") {
+            return Err("GM_TCP_CONGESTION requires Linux".into());
+        }
+        if settings.tcp_congestion.len() > 15 || settings.tcp_congestion.contains('\0') {
+            return Err("GM_TCP_CONGESTION must be a TCP algorithm name of up to 15 bytes".into());
+        }
+    }
     let public = origins(&settings)?;
     let tls = listeners
         .iter()
@@ -40,6 +48,7 @@ pub(super) fn config(
         listeners,
         tls,
         public,
+        tcp_congestion: settings.tcp_congestion,
         result_history_default: settings.result_history_default,
         verbose: settings.verbose,
         trusted_proxies: settings.trusted_proxies.0,

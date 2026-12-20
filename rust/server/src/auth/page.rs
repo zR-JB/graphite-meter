@@ -74,7 +74,7 @@ impl Login<'_> {
         if self.oidc {
             let disabled = if self.oidc_ready { "" } else { " disabled" };
             main += &format!(
-                "<form method=\"post\" action=\"{}\">{fields}<button type=\"submit\"{disabled}>Continue with \
+                "<form method=\"post\" action=\"{}\">{fields}<button type=\"submit\" class=\"btn btn-primary\"{disabled}>Continue with \
                  {provider}</button></form>",
                 AuthRoute::OidcStart.path()
             );
@@ -92,10 +92,12 @@ impl Login<'_> {
                 ""
             };
             // Beside a working provider the caret stays out of the operator's field.
-            let autofocus = if self.oidc && self.oidc_ready {
-                ""
+            let provider_first = self.oidc && self.oidc_ready;
+            let autofocus = if provider_first { "" } else { " autofocus" };
+            let key = if provider_first {
+                "btn"
             } else {
-                " autofocus"
+                "btn btn-primary"
             };
             // The username field names the one account for password managers; the server ignores it.
             main += &format!(
@@ -108,7 +110,7 @@ impl Login<'_> {
                  data-reveal=\"password\" aria-label=\"Show password\" aria-pressed=\"false\" hidden><svg \
                  viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 \
                  12 18.5 2.5 12 2.5 12Z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/><path class=\"strike\" \
-                 d=\"M4 4l16 16\"/></svg></button></div></div><button type=\"submit\">Sign in</button></form>",
+                 d=\"M4 4l16 16\"/></svg></button></div></div><button type=\"submit\" class=\"{key}\">Sign in</button></form>",
                 action = AuthRoute::Password.path()
             );
         }
@@ -117,7 +119,9 @@ impl Login<'_> {
 }
 
 const FACE: &str = concat!(
-    r#"<div class="face" aria-hidden="true"><svg viewBox="0 0 120 104"><path class="ticks" d="M23.94 96.06L21.11 98.89M9.98 69.95L6.06 70.73M12.88 40.48L9.19 38.95M31.67 17.60L29.44 14.27M60 9L60 5M88.33 17.60L90.56 14.27M107.12 40.48L110.81 38.95M110.02 69.95L113.94 70.73M96.06 96.06L98.89 98.89"/><path class="track" d="M28.89 91.11A44 44 0 1 1 91.11 91.11"/><path class="sweep" d="M28.89 91.11A44 44 0 1 1 91.11 91.11" pathLength="1"/><g class="needle"><circle cx="28.89" cy="91.11" r="5"/></g><path class="lock" d="M54 55v-5a6 6 0 0 1 12 0v5M51.5 55h17v12h-17z"/></svg></div>"#,
+    r##"<div class="face" aria-hidden="true"><svg viewBox="0 0 120 104"><path class="ticks" d="M23.94 96.06L21.11 98.89M9.98 69.95L6.06 70.73M12.88 40.48L9.19 38.95M31.67 17.60L29.44 14.27M60 9L60 5M88.33 17.60L90.56 14.27M107.12 40.48L110.81 38.95M110.02 69.95L113.94 70.73M96.06 96.06L98.89 98.89"/><defs><path id="ring" d="M28.89 91.11A44 44 0 1 1 91.11 91.11" pathLength="400"/></defs>"##,
+    r##"<use href="#ring" class="track idle"/><use href="#ring" class="track down"/><use href="#ring" class="track up"/><use href="#ring" class="track both"/>"##,
+    r#"<path class="sweep" d="M28.89 91.11A44 44 0 1 1 91.11 91.11" pathLength="1"/><g class="needle"><circle cx="28.89" cy="91.11" r="5"/></g><path class="lock" d="M54 55v-5a6 6 0 0 1 12 0v5M51.5 55h17v12h-17z"/></svg></div>"#,
     r#"<h1>Sign in</h1><p>This measurement server is private.</p><p class="host" data-host></p>"#,
 );
 
@@ -191,7 +195,7 @@ impl Cli<'_> {
                 let main = format!(
                     "<h1>{title}</h1>{intro}<code class=\"code\">{}</code><form method=\"post\" action=\"{}\">\
                      <input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"challenge\" \
-                     value=\"{}\"><button type=\"submit\">Approve this client</button></form>",
+                     value=\"{}\"><button type=\"submit\" class=\"btn btn-primary\">Approve this client</button></form>",
                     escape(code),
                     action.path(),
                     escape(csrf),
@@ -248,7 +252,9 @@ fn page(title: &str, head: &str, class: &str, main: &str, forms: bool) -> String
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" \
          content=\"width=device-width,initial-scale=1\">{ICON}{head}<title>{title} · Graphite Meter</title>\
          {THEME_COLORS}<script>{THEME}</script>\
-         <style>{STYLES}</style></head><body><main class=\"{class}\">{BRAND}{main}</main>{pending}</body></html>"
+         <style>{STYLES}</style></head><body><header class=\"topbar\">{BRAND}\
+         <button class=\"btn\" type=\"button\" data-theme-key hidden></button></header>\
+         <main class=\"{class}\">{main}</main>{pending}</body></html>"
     )
 }
 

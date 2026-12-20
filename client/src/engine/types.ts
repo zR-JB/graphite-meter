@@ -213,7 +213,7 @@ export interface StageSetup {
   activity: Activity;
   /** Lanes per direction for this server and stage; 0 for a direction the stage does not move. */
   streams: Record<Direction, number>;
-  uploadLanes: number;
+  maxBodyBytes: Record<Direction, number>;
   /** The probe spacing of this stage: the idle cadence for the latency stage, the loaded one otherwise. */
   cadence: PingCadence;
   events: StageEvents;

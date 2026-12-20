@@ -381,6 +381,19 @@ Rootless networking may cap throughput. `Network=host` removes network isolation
 | Low throughput | Compare the terminal client on a direct listener. Check CPU, Wi-Fi and container networking. |
 | Missing figures | Check [stage evidence](MEASUREMENTS.md#reading-a-result). |
 
+### TCP on lossy links
+
+Linux normally chooses the congestion control algorithm. To compare download performance on a
+lossy path, check `sysctl net.ipv4.tcp_allowed_congestion_control` on the server. If it lists
+`bbr`, try `GM_TCP_CONGESTION=bbr` or `--tcp-congestion bbr` and restart. The server applies the
+setting to its TCP listeners and accepted sockets. If the kernel rejects the listener setting,
+startup fails. Clear the setting and restart to restore the host policy.
+
+Check the algorithm on active transfers with `ss -tin 'sport = :7246'` in the server's network
+namespace, adjusting the port as needed. Compare throughput, queued data, loaded latency and the
+effect on competing flows. Record the algorithm with the results. A proxy terminating TCP controls
+its own client connections. Upload senders and QUIC connections choose their own congestion control.
+
 ### UDP buffers
 
 HTTP/3 requests 7 MiB per direction across sockets, at least 2 MiB per socket. Small kernel limits can

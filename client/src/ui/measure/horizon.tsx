@@ -65,7 +65,7 @@ export function Horizon(props: {
   });
   effect(() => layer.toggleAttribute("data-active", active()));
   const span = computed(() => Math.min(props.layout().width, 3 * props.layout().radius));
-  const wing = computed(() => Math.max(0, span() / 2 - props.layout().radius * 0.28));
+  const wing = computed(() => Math.max(0, span() / 2 - props.layout().faceMin * 0.28));
   effect(() => {
     layer.style.width = `${span()}px`;
     layer.style.setProperty("--wing", `${wing()}px`);
@@ -110,6 +110,7 @@ export function Horizon(props: {
       if (canvas.hidden !== !source) canvas.hidden = !source;
       if (wingSpan.hidden !== !source) wingSpan.hidden = !source;
       if (!source || !color) return;
+      if (canvas.dataset.tone !== color) canvas.dataset.tone = color;
       const width = wing();
       const { height } = props.layout();
       if (!width || !height) return;
@@ -144,11 +145,9 @@ export function Horizon(props: {
       if (!fade || ink !== color) {
         let resolved = themeColors.get(color);
         if (!resolved) {
-          canvas.dataset.tone = color;
           resolved = getComputedStyle(canvas).color;
           themeColors.set(color, resolved);
         }
-        // Fade outer and inner edges directly in path-space strokeStyle instead of a full-canvas destination-in pass.
         fade = ctx.createLinearGradient(320, 0, 0, 0);
         fade.addColorStop(0, "transparent");
         fade.addColorStop(0.16, resolved);
@@ -208,7 +207,7 @@ export function Horizon(props: {
       motion?.cancel();
       motion = canvas.animate(travelFrames, {
         duration: 3 * interval,
-        easing: "steps(18, jump-none)",
+        easing: "steps(18, end)",
         fill: "both",
       });
       motion.startTime = Number(now) - interval;

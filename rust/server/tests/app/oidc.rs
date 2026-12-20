@@ -103,8 +103,10 @@ async fn a_sign_in_runs_from_the_form_through_the_provider_to_the_login_s_cookie
             .contains(&form_action)
     );
     let html = text(page).await;
-    let button = "<button type=\"submit\">Continue with Id</button>";
-    assert!(html.contains(button) && !html.contains("current-password"));
+    let (before, _) = html.split_once(">Continue with Id</button>").unwrap();
+    let (_, button) = before.rsplit_once("<button ").unwrap();
+    assert!(button.contains(r#"type="submit""#) && !button.contains("disabled"));
+    assert!(!html.contains("current-password"));
 
     let approval = challenge("a-verifier-that-never-leaves-the-terminal");
     let started = start(&app, "192.0.2.1", &approval).await;

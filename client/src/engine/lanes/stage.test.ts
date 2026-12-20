@@ -104,7 +104,7 @@ function stage(
       down: activity.transfer.includes("down") ? (target.lanes ?? 3) : 0,
       up,
     },
-    uploadLanes: up,
+    maxBodyBytes: { down: 8 << 20, up: 16 << 20 },
     cadence: "fast",
     events: new Proxy({} as StageEvents, {
       get:
@@ -898,6 +898,11 @@ test("a 6-lane HTTP/1.1 download parks its 6th lane on a WebSocket latency stall
   const prepared = resources.prepare(new AbortController().signal);
   await elapse(500);
   const lanes = download.lanes();
+  for (const lane of lanes)
+    expect(lane.commands[0]).toMatchObject({
+      type: "download",
+      url: `${ORIGIN}/download?bytes=${8 << 20}`,
+    });
   for (const lane of lanes) bytes(lane);
   await prepared;
   resources.measure(1_000);

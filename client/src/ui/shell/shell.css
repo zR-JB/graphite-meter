@@ -18,19 +18,6 @@
     color: var(--text);
   }
 
-  .topbar {
-    grid-area: topbar;
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding-inline: var(--gutter);
-    border-bottom: var(--hairline) solid var(--border);
-    background: var(--sheet);
-    container: topbar / inline-size;
-    & > * {
-      flex-shrink: 0;
-    }
-  }
   @container topbar (min-width: 860px) {
     .named-key {
       width: auto;
@@ -187,6 +174,9 @@
     }
     @media (max-height: 840px) {
       padding-block: var(--space-3);
+    }
+    @media (min-height: 900px) {
+      padding-block: var(--gutter);
     }
   }
   .history-stage {

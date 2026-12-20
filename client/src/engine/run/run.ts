@@ -10,11 +10,12 @@ import {
 } from "../measure/aggregate";
 import { LatencyBuckets, type LatencyBucket } from "../measure/buckets";
 import { IdleWindow, ServerLatency, type LatencySummary } from "../measure/latency";
-import { EDGE_MS } from "../lanes/bytes";
+import { EDGE_MS, largestPost } from "../lanes/bytes";
 import { LiveRates, type SpeedChange } from "../measure/live";
 import { combinedModel, type WireModel, type WirePath } from "../measure/overhead";
 import { latencyMayFinish, minCoverage, transferMayFinish } from "../measure/stability";
 import { protocolFromNextHop } from "../net/paths";
+import { BROWSER_POOL, isMultiplexed } from "../net/streams";
 import {
   CADENCE_MS,
   causes,
@@ -64,6 +65,8 @@ import {
 } from "./schedule";
 
 const CHROMIUM = typeof navigator !== "undefined" && /Chrom(?:e|ium)\//i.test(navigator.userAgent);
+const DEVICE_MEMORY = (globalThis.navigator as { deviceMemory?: number } | undefined)?.deviceMemory;
+const DOWNLOAD_BUDGET = BROWSER_POOL * 128 * 1024 ** 2;
 const TICK_MS = 60;
 const STABILITY_CADENCE_MS = 100;
 const PROGRESS_CADENCE_MS = 250;
@@ -231,18 +234,32 @@ class StageRun {
   progressAt = -Infinity;
   sealedAt = Infinity;
   nextEdge = 1;
+  awaitingEdge = false;
   cut = false;
-  readonly uploadLanes: number;
+  readonly maxBodyBytes: Record<Direction, number>;
   readonly cadence: RunPlan["pingCadence"];
 
   constructor(
     readonly activity: Activity,
     public start: number,
     readonly streams: Map<string, StageLanes>,
+    servers: PreparedServer[],
     plan: RunPlan,
   ) {
     this.cadence = activity.stage === "latency" ? plan.pingCadence : plan.loadedPingCadence;
-    this.uploadLanes = [...streams.values()].reduce((sum, lanes) => sum + lanes.streams.up, 0);
+    let downloading = 0;
+    let posting = 0;
+    for (const { server, throughput } of servers) {
+      if (throughput.target.transport !== "fetch-stream") continue;
+      const lanes = streams.get(server.id)?.streams;
+      if (!lanes) continue;
+      posting += lanes.up;
+      if (!isMultiplexed(throughput.fetch.protocol)) downloading += lanes.down;
+    }
+    this.maxBodyBytes = {
+      down: downloading ? Math.floor(DOWNLOAD_BUDGET / downloading) : 0,
+      up: largestPost(posting, DEVICE_MEMORY),
+    };
   }
 
   /** Page time to timeline time for the segment now showing. */
@@ -584,18 +601,16 @@ export class Run {
     let streams: StageRun["streams"];
     // A sole server retries at each new stage.
     if (this.#servers.length === 1) this.#servers[0]!.removed = false;
+    const preparedServers = this.#participants().map(({ prepared }) => prepared);
     try {
-      streams = this.#options.streams(
-        this.#participants().map(({ prepared }) => prepared),
-        activity,
-      );
+      streams = this.#options.streams(preparedServers, activity);
     } catch (cause) {
       const reason = classify(cause, "protocol-error");
       const message = cause instanceof Error ? cause.message : "Could not prepare the stage";
       // What earlier stages measured stays, as when every server leaves.
       return this.end(reason, message);
     }
-    const stage = new StageRun(activity, this.#elapsed, streams, this.#plan);
+    const stage = new StageRun(activity, this.#elapsed, streams, preparedServers, this.#plan);
     this.#stage = stage;
     if (activity.stage === "bidirectional")
       this.#results.bidirectional = { down: null, up: null, wire: null };
@@ -641,7 +656,7 @@ export class Run {
       server: server.prepared,
       activity,
       ...(stage.streams.get(server.id) ?? { streams: { down: 0, up: 0 } }),
-      uploadLanes: stage.uploadLanes,
+      maxBodyBytes: stage.maxBodyBytes,
       cadence: stage.cadence,
       events: this.#events(stage, seat),
       now: () => this.#clock.runMs(),
@@ -864,14 +879,15 @@ export class Run {
     if (this.#boundary(stage)) this.#tick();
   }
 
-  #snapshot(stage: StageRun): Boundary {
+  #snapshot(stage: StageRun, edgeAt?: number): Boundary {
     const boundary: Boundary = {
-      atMs: this.#clock.runMs(),
+      atMs: edgeAt ?? this.#clock.runMs(),
       down: Object.create(null),
       up: Object.create(null),
     };
     for (const seat of stage.seats) {
-      boundary.down[seat.server.id] = seat.down;
+      if (!stage.awaitingEdge)
+        boundary.down[seat.server.id] = edgeAt === undefined ? seat.down : seat.lastEdge;
       boundary.up[seat.server.id] = seat.up;
     }
     return boundary;
@@ -881,7 +897,6 @@ export class Run {
   #boundary(stage: StageRun): boolean {
     if (stage.phase !== "measuring" || !stage.activity.transfer.length || !this.#current(stage))
       return false;
-    // Resuming observes a boundary of its own, and a gap rules out finishing early.
     if (this.#resumeAfterGap(stage)) return false;
 
     const interval = this.#aggregate.current?.id;
@@ -906,8 +921,13 @@ export class Run {
       }
       const at = stage.beganAt - this.#clock.start + stage.nextEdge * EDGE_MS;
       stage.nextEdge++;
-      if (at - EDGE_MS >= (this.#aggregate.current?.startMs ?? Infinity))
-        this.#aggregate.edge(at - EDGE_MS, at, bytes);
+      const start = this.#aggregate.current?.startMs ?? Infinity;
+      if (stage.awaitingEdge && at >= start) {
+        stage.awaitingEdge = false;
+        stage.resetLive(this.#clock.read());
+        this.#aggregate.observe(this.#snapshot(stage, at));
+      }
+      if (at - EDGE_MS >= start) this.#aggregate.edge(at - EDGE_MS, at, bytes);
     }
     if (this.#evaluate(stage)) this.#tick();
   }
@@ -936,7 +956,7 @@ export class Run {
     if (transfer.includes("down")) this.#boundary(stage);
     if (stage.activity.stage === "latency" || !this.#current(stage)) return;
     const seats = stage.seats;
-    if (!stage.stalled)
+    if (!stage.stalled && !stage.awaitingEdge)
       for (const { server, shown } of seats)
         this.#changed(stage, server, "down", stage.live.download(server.id, shown, now));
     const rate = (dir: Direction) => {
@@ -1144,8 +1164,8 @@ export class Run {
     this.#breakContinuity();
     if (stage.activity.stage === "latency") return true;
     for (const seat of stage.seats) seat.up = null;
+    stage.awaitingEdge = stage.activity.transfer.includes("down");
     this.#aggregate.begin(stage.activity.stage, stage.ids, this.#clock.runMs(), "evidence-resumed");
-    this.#aggregate.observe(this.#snapshot(stage));
     return true;
   }
 

@@ -58,6 +58,7 @@ pub struct Config {
     pub listeners: Vec<Listener>,
     /// Certificate and key paths, present when a TLS listener is enabled.
     pub tls: Option<TlsFiles>,
+    pub tcp_congestion: String,
     pub public: PublicOrigins,
     pub result_history_default: bool,
     pub verbose: bool,

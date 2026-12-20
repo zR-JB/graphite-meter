@@ -110,7 +110,14 @@ test("warmups show live latency and the idle chart grows during measurement", as
   await ready(page);
   await page.evaluate(() => {
     const bars = new Set<number>();
-    const readings = { warmups: [] as string[], latency: false, overlap: 0, changes: 0 };
+    const readings = {
+      warmups: [] as string[],
+      latency: false,
+      overlap: 0,
+      changes: 0,
+      gap: null as number | null,
+      progressGap: null as number | null,
+    };
     Object.assign(window, { readings });
     const text = (selector: string) =>
       document
@@ -142,15 +149,31 @@ test("warmups show live latency and the idle chart grows during measurement", as
           }
         }
       }
-      if (phase === "latency")
+      if (phase === "latency") {
         bars.add(document.querySelectorAll(`${card} .track line.reply:not(.reply-cursor)`).length);
+        if (readings.gap === null) {
+          const wave = document.querySelector(".horizon span")!.getBoundingClientRect();
+          const figure = document.querySelector(".dial-figure")!.getBoundingClientRect();
+          if (wave.width && figure.width) readings.gap = figure.left - wave.right;
+        }
+        const chip = document.querySelector(".chip--active");
+        if (chip && readings.progressGap === null) {
+          const tag = chip.querySelector(".chip-tag")!.getBoundingClientRect();
+          const bar = chip.querySelector(".chip-bar")!.getBoundingClientRect();
+          if (tag.height && bar.height)
+            readings.progressGap = Math.min(
+              bar.top - tag.bottom,
+              chip.getBoundingClientRect().bottom - bar.bottom,
+            );
+        }
+      }
       readings.changes = bars.size;
       if (phase !== "complete") requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
   });
   await run(page, 30_000);
-  const { warmups, latency, overlap, changes } = await page.evaluate(
+  const { warmups, latency, overlap, changes, gap, progressGap } = await page.evaluate(
     () => (window as any).readings,
   );
   expect(warmups).toEqual(
@@ -158,6 +181,8 @@ test("warmups show live latency and the idle chart grows during measurement", as
   );
   expect(latency).toBe(true);
   expect(overlap).toBe(0);
+  expect(gap).toBeGreaterThanOrEqual(0);
+  expect(progressGap).toBeGreaterThan(0);
   expect(changes).toBeGreaterThanOrEqual(5);
 });
 
@@ -411,6 +436,15 @@ test("a completed run logs nothing, draws its arcs and fits every layout and the
   expect(distance).toBeLessThan(90);
   await choice.click();
   await expect(page.locator(".terminal-direction")).toHaveText("Upload");
+  await expect
+    .poll(() =>
+      page
+        .locator(".horizon canvas")
+        .all((wings: Element[]) =>
+          wings.map((wing) => parseFloat(getComputedStyle(wing).transformOrigin) > 0),
+        ),
+    )
+    .toEqual([false, true]);
   await page.setViewportSize({ width: 393, height: 812 });
   await expect(page.locator(".result-arc")).toHaveCount(2);
   await expect(page.locator('.record .card[data-current][data-tone="upload"]')).toBeVisible();

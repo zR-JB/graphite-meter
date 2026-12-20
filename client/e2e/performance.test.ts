@@ -307,8 +307,9 @@ test.chrome(
     await runButton(page, "Start test").click();
     await expect(phase(page, "download")).toHaveCount(1);
     await expect(page.locator('[role="tooltip"]')).toHaveCount(0);
-    const chip = page.locator('.stage-track [data-tone="download"][role="switch"]');
-    await chip.hover();
+    const clock = page.locator('.stage-track [data-tone="download"] .chip-tag.clock');
+    await expect(clock).toHaveCount(1);
+    await clock.hover();
     const tip = page.locator('[role="tooltip"]');
     await expect(tip).toHaveCount(1);
     const id = await tip.getAttribute("id");

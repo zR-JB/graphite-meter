@@ -3,10 +3,10 @@
 use super::{App, Body, CONNECTION_IDLE, Connection, EXCHANGE_BOUND, Exchange, Http1, has_close};
 use crate::{
     app::{FastDownload, FastUpload},
-    engine::download::{BLOCK_BYTES, SENDFILE_BYTES},
     transport::{
-        bound_unsent,
-        lowat::{PacedSendSock, PacedSock, PacedWait, SendOutcome, tcp_path_info},
+        lowat::{
+            MIN_PACING_RTT_US, PacedSendSock, PacedSock, SendOutcome, recv_trunc, tcp_path_info,
+        },
         quickack,
     },
 };
@@ -203,33 +203,22 @@ fn encode_h1_response(response: &Response<Body>, force_close: bool) -> Vec<u8> {
 
 /// Half-closes writes and briefly drains unread upload bytes (RFC 9112 §9.6) so Linux does not RST away a refusal.
 async fn close_after_reply(socket: &mut TcpStream, drain_unread: bool) {
-    use rustix::net::{RecvFlags, recv};
     use std::time::Duration;
     use tokio::time::timeout;
 
     const DRAIN_TIMEOUT: Duration = Duration::from_millis(50);
-    const DRAIN_CAP: usize = 256 << 10;
+    const DRAIN_CAP: u64 = 256 << 10;
 
     let _ = timeout(DRAIN_TIMEOUT, socket.shutdown()).await;
     if !drain_unread {
         return;
     }
     let deadline = Instant::now() + DRAIN_TIMEOUT;
-    let mut discard: Vec<u8> = Vec::with_capacity(16 << 10);
-    let mut drained = 0usize;
-    while drained < DRAIN_CAP {
-        let cap = (DRAIN_CAP - drained).min(discard.capacity());
-        let read = socket.try_io(Interest::READABLE, || {
-            let (_, len) = recv(
-                &*socket,
-                &mut discard.spare_capacity_mut()[..cap],
-                RecvFlags::TRUNC,
-            )?;
-            Ok(len)
-        });
-        match read {
+    let mut remaining = DRAIN_CAP;
+    while remaining > 0 {
+        match recv_trunc(socket, remaining) {
             Ok(0) => break,
-            Ok(n) => drained += n.min(cap),
+            Ok(n) => remaining -= n as u64,
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
                 if !matches!(timeout_at(deadline, socket.readable()).await, Ok(Ok(()))) {
                     break;
@@ -293,21 +282,8 @@ async fn read_head<const CHUNK: usize>(
     }
 }
 
-thread_local! {
-    // MSG_TRUNC leaves the buffer untouched, so one per worker suffices.
-    static UL_DISCARD: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
 const YIELD_BYTES: u64 = 4 << 20;
-const UL_DISCARD_CAP: usize = 2 << 20;
-
-pub(super) fn release_thread_scratch() {
-    UL_DISCARD.with_borrow_mut(|buf| {
-        if buf.capacity() > 0 {
-            *buf = Vec::new();
-        }
-    });
-}
+const UL_RECORD_BATCH: usize = 256 << 10;
 
 fn cached_http_date() -> [u8; 29] {
     use std::sync::Mutex;
@@ -367,28 +343,7 @@ async fn send_download(
     download: FastDownload,
     close: bool,
 ) -> Option<TcpStream> {
-    // Bound unsent kernel queue memory without disabling send-buffer autotuning.
-    const BOUNDED_MIN_RTT_US: u32 = 1_500;
-    const WAN_MIN_RTT_US: u32 = 4_000;
-    const WAN_MULTI_LOWAT: u32 = 256 << 10;
-    const WAN_SINGLE_LOWAT: u32 = 512 << 10;
-    const BOUNDED_LOWAT: u32 = 256 << 10;
     let active = download.sendfile.enter(download.client_key);
-    let path = tcp_path_info(&socket).ok();
-    let bounded = path.is_some_and(|info| info.min_rtt_us >= BOUNDED_MIN_RTT_US);
-    let wan = path.is_some_and(|info| info.min_rtt_us >= WAN_MIN_RTT_US);
-    let target_lowat = if wan {
-        Some(if active.scope().count() >= 3 {
-            WAN_MULTI_LOWAT
-        } else {
-            WAN_SINGLE_LOWAT
-        })
-    } else if bounded {
-        Some(BOUNDED_LOWAT)
-    } else {
-        None
-    };
-    let notsent_cap = target_lowat.filter(|&cap| bound_unsent(&socket, cap));
     let head_wire = encode_h1_head(&download.response, close);
     let mut head_sent = 0usize;
     let mut ended = pin!(download.lane.ended());
@@ -416,28 +371,20 @@ async fn send_download(
             Err(_) => return None,
         }
     }
-    let fd = &download.sendfile.file;
     let yield_limit = 4 << 20;
     let mut remaining = download.bytes;
-    let mut offset: u64 = 0;
     let mut since_yield: u64 = 0;
-    let mut paced = PacedSendSock::new(socket, wan, bounded, notsent_cap);
+    let mut paced = PacedSendSock::download(socket, &download.sendfile.payload);
     let mut pace_sleep = pin!(tokio::time::sleep(PacedSendSock::MIN_PACE));
     while remaining > 0 {
-        let len = (SENDFILE_BYTES as u64 - offset).min(remaining) as usize;
-        let outcome = paced
-            .sendfile(fd, offset, len, remaining, active.scope())
-            .ok()?;
+        let outcome = paced.sendfile(remaining, active.scope()).ok()?;
         let bytes = match outcome {
             SendOutcome::Closed | SendOutcome::Readable => return None,
-            SendOutcome::Wrote(n)
-            | SendOutcome::WroteAndWait(n)
-            | SendOutcome::WroteAndSleep { bytes: n, .. } => n,
+            SendOutcome::Wrote(n) | SendOutcome::WroteAndSleep { bytes: n, .. } => n,
             SendOutcome::Writable | SendOutcome::Sleep(_) => 0,
         };
         if bytes > 0 {
             remaining -= bytes as u64;
-            offset = (offset + bytes as u64) % BLOCK_BYTES as u64;
             if let Some(transfer) = &download.transfer {
                 transfer.record(bytes);
             }
@@ -466,7 +413,7 @@ async fn send_download(
                     () = &mut pace_sleep => {}
                 }
             }
-            SendOutcome::Writable | SendOutcome::WroteAndWait(_) => tokio::select! {
+            SendOutcome::Writable => tokio::select! {
                 biased;
                 _ = &mut ended => return None,
                 res = paced.writable() => res.ok()?,
@@ -475,9 +422,6 @@ async fn send_download(
         }
     }
     let socket = paced.into_tokio().ok()?;
-    if !close && notsent_cap.is_some() {
-        bound_unsent(&socket, crate::transport::NOTSENT_LOWAT);
-    }
     let _ = download.lane.finish();
     (!close).then_some(socket)
 }
@@ -606,7 +550,6 @@ impl Http1 {
         mut upload: FastUpload,
     ) -> Option<TcpStream> {
         use graphite_meter_proto::lane::LaneEnding;
-        const UL_RECORD_BATCH: usize = 256 << 10;
         let FastHead {
             request,
             close,
@@ -618,17 +561,16 @@ impl Http1 {
         buf.drain(..body_offset + initial);
         let mut remaining = content_length - initial as u64;
         // Sleeping between small relayed chunks inflates loaded latency on local proxies.
-        const LOCAL_PROXY_RTT_US: u32 = 1_500;
         let headers = request.headers();
         let has_proxy_header = headers.contains_key(crate::headers::X_FORWARDED_FOR)
             || headers.contains_key(crate::headers::X_REAL_IP)
             || headers.contains_key("forwarded");
-        let local_proxy = connection.peer.is_loopback()
-            || (has_proxy_header
-                && tcp_path_info(&socket)
-                    .ok()
-                    .is_some_and(|info| info.min_rtt_us < LOCAL_PROXY_RTT_US));
-        let mut paced = PacedSock::new(socket, !local_proxy);
+        let rtt = (!connection.peer.is_loopback())
+            .then(|| tcp_path_info(&socket).ok())
+            .flatten()
+            .map(|info| info.min_rtt_us)
+            .filter(|&us| !has_proxy_header || us >= MIN_PACING_RTT_US);
+        let mut paced = PacedSock::new(socket, rtt);
         let mut unrecorded: usize = 0;
         let mut since_yield: u64 = 0;
         let ending = {
@@ -639,47 +581,22 @@ impl Http1 {
                     upload.sink.record(std::mem::take(&mut unrecorded));
                     break Some(upload.lane.finish());
                 }
-                let step = UL_DISCARD.with_borrow_mut(|discard| {
-                    if discard.capacity() < UL_DISCARD_CAP {
-                        discard.reserve_exact(UL_DISCARD_CAP - discard.capacity());
-                    }
-                    loop {
-                        if remaining == 0 {
-                            return Ok(true);
-                        }
-                        let cap = remaining.min(UL_DISCARD_CAP as u64) as usize;
-                        match paced.recv_trunc(discard, cap) {
-                            Ok(0) => return Ok(false),
-                            Ok(n) => {
-                                let n = n.min(cap);
-                                remaining -= n as u64;
-                                unrecorded += n;
-                                if unrecorded >= UL_RECORD_BATCH {
-                                    upload.sink.record(std::mem::take(&mut unrecorded));
-                                    if upload.lane.due().is_some() {
-                                        return Ok(true);
-                                    }
-                                }
-                                since_yield += n as u64;
-                                if since_yield >= YIELD_BYTES {
-                                    return Ok(true);
-                                }
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    }
-                });
-                match step {
-                    Ok(false) => break None,
-                    Ok(true) => {
-                        if remaining == 0 {
+                match paced.recv_trunc(remaining) {
+                    Ok(0) => break None,
+                    Ok(n) => {
+                        remaining -= n as u64;
+                        unrecorded += n;
+                        if unrecorded >= UL_RECORD_BATCH {
                             upload.sink.record(std::mem::take(&mut unrecorded));
-                            break Some(upload.lane.finish());
+                            if let Some(ending) = upload.lane.due() {
+                                break Some(ending);
+                            }
                         }
-                        if let Some(ending) = upload.lane.due() {
-                            break Some(ending);
-                        }
-                        if since_yield >= YIELD_BYTES {
+                        since_yield += n as u64;
+                        if since_yield >= YIELD_BYTES && remaining > 0 {
+                            if let Some(ending) = upload.lane.due() {
+                                break Some(ending);
+                            }
                             since_yield = 0;
                             tokio::task::yield_now().await;
                         }
@@ -690,27 +607,13 @@ impl Http1 {
                         if let Some(ending) = upload.lane.due() {
                             break Some(ending);
                         }
-                        match paced.on_would_block(remaining) {
-                            Ok(PacedWait::Sleep(wait)) => {
-                                pace_sleep.as_mut().reset(Instant::now() + wait);
-                                tokio::select! {
-                                    biased;
-                                    ending = &mut ended => break Some(ending),
-                                    () = &mut pace_sleep => {}
-                                }
-                            }
-                            Ok(PacedWait::Retry) => continue,
-                            Ok(PacedWait::Readable) => {
-                                let waited = tokio::select! {
-                                    biased;
-                                    ending = &mut ended => break Some(ending),
-                                    ready = paced.readable() => ready,
-                                };
-                                if waited.is_err() {
-                                    break None;
-                                }
-                            }
-                            Err(_) => break None,
+                        let waited = tokio::select! {
+                            biased;
+                            ending = &mut ended => break Some(ending),
+                            ready = paced.wait(remaining, pace_sleep.as_mut()) => ready,
+                        };
+                        if waited.is_err() {
+                            break None;
                         }
                     }
                     Err(_) => break None,
@@ -746,7 +649,6 @@ impl Http1 {
         mut upload: FastUpload,
     ) -> Option<TcpStream> {
         use graphite_meter_proto::lane::LaneEnding;
-        const UL_RECORD_BATCH: usize = 256 << 10;
         const MAX_CHUNK_LINE: usize = 256;
         const MAX_TRAILERS: usize = 8 << 10;
 
@@ -827,48 +729,21 @@ impl Http1 {
                 let mut chunk_rem = chunk_len - buffered as u64;
                 // Zero-copy kernel discard for the remaining chunk payload.
                 while chunk_rem > 0 {
-                    let step = UL_DISCARD.with_borrow_mut(|discard| {
-                        if discard.capacity() < UL_DISCARD_CAP {
-                            discard.reserve_exact(UL_DISCARD_CAP - discard.capacity());
-                        }
-                        loop {
-                            if chunk_rem == 0 {
-                                return Ok(true);
-                            }
-                            let cap = chunk_rem.min(UL_DISCARD_CAP as u64) as usize;
-                            let res = socket.try_io(Interest::READABLE, || {
-                                let (_, len) = rustix::net::recv(
-                                    &socket,
-                                    &mut discard.spare_capacity_mut()[..cap],
-                                    rustix::net::RecvFlags::TRUNC,
-                                )?;
-                                Ok(len)
-                            });
-                            match res {
-                                Ok(0) => return Ok(false),
-                                Ok(n) => {
-                                    let n = n.min(cap);
-                                    chunk_rem -= n as u64;
-                                    unrecorded += n;
-                                    if unrecorded >= UL_RECORD_BATCH {
-                                        upload.sink.record(std::mem::take(&mut unrecorded));
-                                        if upload.lane.due().is_some() {
-                                            return Ok(true);
-                                        }
-                                    }
-                                    since_yield += n as u64;
-                                    if since_yield >= YIELD_BYTES {
-                                        return Ok(true);
-                                    }
+                    match recv_trunc(&socket, chunk_rem) {
+                        Ok(0) => break 'chunks None,
+                        Ok(n) => {
+                            chunk_rem -= n as u64;
+                            unrecorded += n;
+                            if unrecorded >= UL_RECORD_BATCH {
+                                upload.sink.record(std::mem::take(&mut unrecorded));
+                                if let Some(ending) = upload.lane.due() {
+                                    break 'chunks Some(ending);
                                 }
-                                Err(err) => return Err(err),
                             }
-                        }
-                    });
-                    match step {
-                        Ok(false) => break 'chunks None,
-                        Ok(true) => {
-                            if let Some(ending) = upload.lane.due() {
+                            since_yield += n as u64;
+                            if (chunk_rem == 0 || since_yield >= YIELD_BYTES)
+                                && let Some(ending) = upload.lane.due()
+                            {
                                 break 'chunks Some(ending);
                             }
                             if since_yield >= YIELD_BYTES {

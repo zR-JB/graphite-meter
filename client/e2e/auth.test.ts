@@ -97,10 +97,15 @@ const feedback = (page: Page, name: string) =>
 
 test("sign-in is accessible in both themes and keeps focus and host after a wrong password", async (page) => {
   const { url } = await vault(page);
-  for (const theme of ["light", "dark"]) {
-    await page.evaluate((theme) => (document.documentElement.dataset.theme = theme), theme);
+  const theme = page.getByRole("button", { name: /^Theme:/ });
+  const scheme = () => page.evaluate(() => document.documentElement.dataset.theme);
+  for (const choice of ["light", "dark"]) {
+    await theme.click();
+    await expect.poll(scheme).toBe(choice);
     expect(await seriousViolations(page)).toEqual([]);
   }
+  await page.reload();
+  await expect.poll(scheme).toBe("dark");
   const field = await signIn(page, "not the password");
   await expect(page.getByRole("alert")).toContainText("Incorrect password");
   await expect(field).toBeFocused();
@@ -111,6 +116,9 @@ test("sign-in is accessible in both themes and keeps focus and host after a wron
     "aria-pressed",
     "true",
   );
+  await signIn(page);
+  await ready(page);
+  await expect.poll(scheme).toBe("dark");
 });
 
 function observeLogout() {

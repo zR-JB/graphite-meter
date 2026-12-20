@@ -1,6 +1,5 @@
 // The words the views share, one per concept, with tones.
 import { HISTORY_LIMIT } from "../app/history/records";
-import type { Theme } from "../app/preferences";
 import { PEAK_WINDOW_MS } from "../engine/measure/aggregate";
 import type { Preparation, ShownPhase } from "../app/run";
 import type { Readiness } from "../engine/net/connection";
@@ -293,12 +292,6 @@ export function stageLimitError(
   const stages = listed(over.map((stage) => STAGE[stage].label));
   return `${limit.server} allows stages up to ${fmtDuration(limit.ms, 0)}; shorten the ${stages} stage${over.length > 1 ? "s" : ""}.`;
 }
-
-export const THEME = {
-  light: { label: "Light", icon: "sun" },
-  dark: { label: "Dark", icon: "moon" },
-  auto: { label: "Auto", icon: "contrast" },
-} as const satisfies Record<Theme, { label: string; icon: string }>;
 
 /** Starting over asks first while a test runs or its result is not saved. */
 export const START_OVER = {
