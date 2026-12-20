@@ -79,7 +79,6 @@ jobs:
           gitleaks: 'true'
           bun: ${{ needs.plan.outputs.code }}
           client-deps: ${{ needs.plan.outputs.code }}
-          biome: ${{ needs.plan.outputs.code }}
       - parallel:
           - name: Enforce repository and workflow security policy
             run: mise run workflow-check

@@ -3,22 +3,35 @@ updates:
   - package-ecosystem: github-actions
     directories: ["/", "/.github/actions/*"]
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 2
+    groups:
+      actions:
+        group-by: dependency-name
+  - package-ecosystem: docker-compose
+    directory: /container
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 2
+    allow:
+      - dependency-name: traefik
   - package-ecosystem: cargo
     directory: /rust
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 2
+    allow:
+      - dependency-type: all
     groups:
       rust-deps:
         patterns: ["*"]
   - package-ecosystem: bun
     directory: /client
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 2
     groups:
@@ -27,4 +40,4 @@ updates:
   - package-ecosystem: rust-toolchain
     directory: /rust
     schedule:
-      interval: weekly
+      interval: daily

@@ -2,7 +2,7 @@ name: Upstream updates
 
 on:
   schedule:
-    - cron: '21 5 * * 1'
+    - cron: '21 5 * * *'
   workflow_dispatch:
 
 permissions:
@@ -20,3 +20,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/updates.py
+  browser:
+    name: Check transitive browser dependencies
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/setup-project
+        with: {bun: 'true', cache: 'false'}
+      - working-directory: client
+        run: |
+          bun update --lockfile-only --ignore-scripts --minimum-release-age=172800
+          git diff --exit-code -- bun.lock package.json || {
+            echo "::error file=client/bun.lock::Run bun update in client and review the lockfile changes"
+            exit 1
+          }

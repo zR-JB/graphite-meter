@@ -2,9 +2,9 @@
   {
     "ecosystem": "cargo",
     "name": "enum-assoc",
-    "version": "1.4.2",
+    "version": "1.5.0",
     "upstream": "registry+https://github.com/rust-lang/crates.io-index",
-    "upstreamRevision": "5d732f47b429d382daffb0948770adbaa2de0b8c",
+    "upstreamRevision": "495d2f25a34ae94f866e91a5538871915d97e82c",
     "licenseExpression": "MIT OR Apache-2.0",
     "modified": false,
     "artifactScopes": [
@@ -14,7 +14,7 @@
     "localLegalFiles": [
       {
         "name": "legal/manual/rust/enum-assoc/Cargo.toml.upstream",
-        "sha256": "230237125cc710a619838b9e1fce40384679a7030d1b38ba073612cdf932f736",
+        "sha256": "fb87df6a3be2db19144e7507fcb38d2f95b421201e1d70ea9a11be1c33512268",
         "kind": "notice"
       },
       {
@@ -23,14 +23,14 @@
         "kind": "license"
       }
     ],
-    "reviewNotes": "The crate and exact upstream commit omit license files. Cargo.toml.upstream is the published Cargo.toml.orig with its CRLF line endings normalized to LF and declares MIT OR Apache-2.0. LICENSE-APACHE was fetched from https://www.apache.org/licenses/LICENSE-2.0.txt. Selected: Apache-2.0, as its approved review records. Source declaration: https://github.com/Eolu/enum-assoc/blob/5d732f47b429d382daffb0948770adbaa2de0b8c/Cargo.toml. No upstream NOTICE file exists at that revision."
+    "reviewNotes": "The crate and exact upstream commit omit license files. Cargo.toml.upstream is the published Cargo.toml.orig with its CRLF line endings normalized to LF and declares MIT OR Apache-2.0. LICENSE-APACHE was fetched from https://www.apache.org/licenses/LICENSE-2.0.txt. Selected: Apache-2.0, as its approved review records. Source declaration: https://github.com/Eolu/enum-assoc/blob/495d2f25a34ae94f866e91a5538871915d97e82c/Cargo.toml. No upstream NOTICE file exists at that revision."
   },
   {
     "ecosystem": "cargo",
     "name": "rustfs-mimalloc",
-    "version": "0.8.0",
+    "version": "0.8.1",
     "upstream": "registry+https://github.com/rust-lang/crates.io-index",
-    "upstreamRevision": "5f27a0a4a19a87653d1e9de82dc404831e0ca06d",
+    "upstreamRevision": "24f21695038b767217432bb2868e697b957fee7e",
     "licenseExpression": "Apache-2.0",
     "modified": false,
     "artifactScopes": [
@@ -44,14 +44,14 @@
         "kind": "license"
       }
     ],
-    "reviewNotes": "Published crate archive SHA-256 75d37ee20ffc25ce4f25051be32fd2d736ee6a4625ff69cccbf7b1eb931aaf03. Exact source: https://github.com/houseme/rustfs-mimalloc/tree/5f27a0a4a19a87653d1e9de82dc404831e0ca06d (tag v0.8.0). The package declares Apache-2.0 but omits its root LICENSE. Retain the exact revision's LICENSE, fetched from https://raw.githubusercontent.com/houseme/rustfs-mimalloc/5f27a0a4a19a87653d1e9de82dc404831e0ca06d/LICENSE, including houseme copyright, Apache grant, patent terms and disclaimer. No root NOTICE file exists at that revision. Third-party source is unmodified."
+    "reviewNotes": "Published crate archive SHA-256 73fdf82a6f7455e1e674df9a5cb6e358bfb964a44631f591399f3b277065f647. Exact source: https://github.com/houseme/rustfs-mimalloc/tree/24f21695038b767217432bb2868e697b957fee7e (tag v0.8.1). The package declares Apache-2.0 but omits its root LICENSE. Retain the exact revision's LICENSE, fetched from https://raw.githubusercontent.com/houseme/rustfs-mimalloc/24f21695038b767217432bb2868e697b957fee7e/LICENSE, including houseme copyright, Apache grant, patent terms and disclaimer. No root NOTICE file exists at that revision. Third-party source is unmodified."
   },
   {
     "ecosystem": "cargo",
     "name": "rustfs-mimalloc-sys",
-    "version": "0.8.0",
+    "version": "0.8.1",
     "upstream": "registry+https://github.com/rust-lang/crates.io-index",
-    "upstreamRevision": "5f27a0a4a19a87653d1e9de82dc404831e0ca06d",
+    "upstreamRevision": "24f21695038b767217432bb2868e697b957fee7e",
     "licenseExpression": "Apache-2.0",
     "modified": false,
     "artifactScopes": [
@@ -70,7 +70,7 @@
         "kind": "license"
       }
     ],
-    "reviewNotes": "Published crate archive SHA-256 fad89b8a01289986170f59f006bcf4c40d63cc3ff0dbc322dc0998bc54a4f7d1. Exact source: https://github.com/houseme/rustfs-mimalloc/tree/5f27a0a4a19a87653d1e9de82dc404831e0ca06d (tag v0.8.0). The package declares Apache-2.0 but omits its root LICENSE. Retain the exact revision's LICENSE, fetched from https://raw.githubusercontent.com/houseme/rustfs-mimalloc/5f27a0a4a19a87653d1e9de82dc404831e0ca06d/LICENSE, including houseme copyright, Apache grant, patent terms and disclaimer. No root NOTICE file exists at that revision. Third-party source is unmodified. Also retain the packaged Microsoft Corporation/Daan Leijen MIT copyright, permission and disclaimer. The wrapper release pins Microsoft mimalloc commit 8dc997f048c66dedf30d46904e334b180d121595 (v3.7.3). Source: https://github.com/microsoft/mimalloc/tree/8dc997f048c66dedf30d46904e334b180d121595. The MIT license is unchanged. Both Apache-2.0 wrapper and MIT native obligations apply. The workspace enables no_profile, which builds with MI_PROFILE=0 and MI_PROFILE_USE_BUILTIN=1. Native link inputs and imports remain subject to release verification."
+    "reviewNotes": "Published crate archive SHA-256 6ad6546296ac4ac8e3761a74bb9add19bbbb21b7610ade3d6a117d0632da09f9. Exact source: https://github.com/houseme/rustfs-mimalloc/tree/24f21695038b767217432bb2868e697b957fee7e (tag v0.8.1). The package declares Apache-2.0 but omits its root LICENSE. Retain the exact revision's LICENSE, fetched from https://raw.githubusercontent.com/houseme/rustfs-mimalloc/24f21695038b767217432bb2868e697b957fee7e/LICENSE, including houseme copyright, Apache grant, patent terms and disclaimer. No root NOTICE file exists at that revision. Third-party source is unmodified. Also retain the packaged Microsoft Corporation/Daan Leijen MIT copyright, permission and disclaimer. The wrapper release pins Microsoft mimalloc commit dc306530b57b12e3ab93d10bc176c8a2d2d2fc79 (bundled C version 30703). Source: https://github.com/microsoft/mimalloc/tree/dc306530b57b12e3ab93d10bc176c8a2d2d2fc79. The MIT license is unchanged. Both Apache-2.0 wrapper and MIT native obligations apply. The workspace enables no_profile, which builds with MI_PROFILE=0 and MI_PROFILE_USE_BUILTIN=1. Native link inputs and imports remain subject to release verification."
   },
   {
     "ecosystem": "cargo",

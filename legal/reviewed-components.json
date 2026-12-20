@@ -2,7 +2,7 @@
   {
     "ecosystem": "font",
     "name": "IBM Plex Sans",
-    "reviewedVersion": "@ibm/plex-sans-variable 0.2.0",
+    "reviewedVersion": "@ibm/plex-sans-variable 1.0.0",
     "upstream": "https://github.com/IBM/plex",
     "declaredLicenseExpression": "OFL-1.1",
     "selectedLicenseExpression": "OFL-1.1",
@@ -18,7 +18,7 @@
       "container"
     ],
     "reviewDecision": "approved",
-    "reviewNotes": "The self-hosted webfonts are IBM's own split WOFF2 subsets from the official npm release of the IBM Plex family, distributed under SIL OFL 1.1 with the Reserved Font Name \"Plex\"; the files ship unmodified under their family name. The package LICENSE.txt and copyright attribution were checked on 2026-09-27; local font file hashes are recorded in provenance."
+    "reviewNotes": "IBM’s split WOFF2 subsets ship unmodified. The package and subset licenses match the retained SIL OFL 1.1 text with IBM’s copyright and reserved name \"Plex\". Provenance records the file hashes."
   },
   {
     "ecosystem": "font",
@@ -39,7 +39,7 @@
       "container"
     ],
     "reviewDecision": "approved",
-    "reviewNotes": "The self-hosted webfonts are IBM's own split WOFF2 subsets from the official npm release of the IBM Plex family, distributed under SIL OFL 1.1 with the Reserved Font Name \"Plex\"; the files ship unmodified under their family name. The package LICENSE.txt and copyright attribution were checked on 2026-09-27; local font file hashes are recorded in provenance."
+    "reviewNotes": "IBM’s split WOFF2 subsets ship unmodified. The package and subset licenses match the retained SIL OFL 1.1 text with IBM’s copyright and reserved name \"Plex\". Provenance records the file hashes."
   },
   {
     "ecosystem": "container",

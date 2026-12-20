@@ -27,10 +27,11 @@ test.chrome(
     await expect
       .poll(() => line.evaluate((el: SVGPathElement) => el.getTotalLength()))
       .toBeGreaterThan(0);
-    // Pause the page while its transfer worker keeps running, then let the visible graph resume drawing.
     await page.evaluate(() => {
       const until = performance.now() + 2_000;
-      while (performance.now() < until) {}
+      while (performance.now() < until) {
+        // Stall the page while its transfer worker keeps running.
+      }
     });
     await savedResult(page, 0, 20_000);
     await expect(line).toHaveAttribute("d", /M.*M/);

@@ -95,7 +95,7 @@ export function For<T>(props: {
 
 function move<T>(row: Row<T>, previous: Node): void {
   const range = document.createDocumentFragment();
-  for (let node: Node | null = row.start; node; ) {
+  for (let node: Node | null = row.start; node;) {
     const next: Node | null = node === row.end ? null : node.nextSibling;
     range.appendChild(node);
     node = next;

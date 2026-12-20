@@ -1,3 +1,13 @@
 [install]
 linker = "isolated"
 globalStore = true
+
+[fmt]
+printWidth = 100
+
+[lint.rules]
+"no-empty" = ["error", { allowEmptyCatch = true }]
+
+[[lint.overrides]]
+files = ["**/*.test.ts", "**/*.testutil.ts", "bench/**", "e2e/**"]
+rules = { "@typescript-eslint/no-explicit-any" = "off", "@typescript-eslint/no-this-alias" = "off" }

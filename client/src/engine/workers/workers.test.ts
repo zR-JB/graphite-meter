@@ -354,7 +354,8 @@ test("a session's stop finalizes its upload id, then acknowledges on the termina
   const session = await boot<SessionCommand>("./session.ts", {
     WebTransport: FakeWebTransport,
     fetch: async (url: string, init: RequestInit) => (
-      deletes.push([url, init]), new Response(null, { status: 204 })
+      deletes.push([url, init]),
+      new Response(null, { status: 204 })
     ),
   });
   const feed = "https://peer.example/upload/progress?id=u1";

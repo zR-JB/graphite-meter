@@ -820,9 +820,8 @@
     top: calc(100% + var(--caption-gap));
     white-space: nowrap;
     color: var(--text-muted);
-    font:
-      var(--w-normal) clamp(var(--type-sm), var(--face-min) * 0.04, var(--type-lg)) / var(--type-md)
-      var(--font-sans);
+    font: var(--w-normal) clamp(var(--type-sm), var(--face-min) * 0.04, var(--type-lg)) /
+      var(--type-md) var(--font-sans);
   }
   .gauge-footer {
     container: dial / inline-size;
@@ -993,10 +992,9 @@
     display: grid;
     align-self: center;
     max-height: 100%;
-    grid-template-columns: repeat(2, max-content) minmax(64px, max-content) repeat(2, max-content) [track] minmax(
-        120px,
-        1fr
-      );
+    grid-template-columns:
+      repeat(2, max-content) minmax(64px, max-content) repeat(2, max-content)
+      [track] minmax(120px, 1fr);
     grid-template-rows: auto repeat(var(--lanes), clamp(32px, 5svh, 52px)) auto;
     column-gap: clamp(var(--space-2), 3cqi - 10px, var(--space-4));
     min-width: 0;
@@ -2241,7 +2239,7 @@
     min-height: 0;
     --vertical-grid:
       linear-gradient(var(--border-subtle), var(--border-subtle)) right / var(--hairline) 100%
-      no-repeat,
+        no-repeat,
       repeating-linear-gradient(
         90deg,
         var(--border-subtle) 0 var(--hairline),
@@ -2302,13 +2300,13 @@
       container: plot / size;
       background:
         linear-gradient(var(--border-subtle), var(--border-subtle)) center / 100% var(--hairline)
-        no-repeat,
+          no-repeat,
         var(--vertical-grid);
     }
     & .plot {
       background:
         linear-gradient(var(--border-subtle), var(--border-subtle)) center calc(50% + 1.5px) / 100%
-        var(--hairline) no-repeat,
+          var(--hairline) no-repeat,
         var(--vertical-grid);
     }
     &.comparing .cursor {
@@ -2441,7 +2439,7 @@
   .phase-toast {
     position: fixed;
     right: var(--space-4);
-    /* biome-ignore lint/suspicious/noDuplicateProperties: the line above is the fallback without anchor positioning */
+    /* Keep the fallback above for browsers without anchor positioning. */
     right: calc(anchor(--stage right) + var(--space-4));
     bottom: 40px;
     z-index: var(--z-toast);

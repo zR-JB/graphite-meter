@@ -5,7 +5,7 @@ Only `publish.sh` writes to the registry and `release.py publish` to GitHub Rele
 `test_release_transaction.py` runs both against simulated services.
 
 ```sh
-mise run workflow-check    # jactionlint, zizmor, workflow_policy.py with the tool pins
+mise run workflow-check    # arbitre, zizmor, workflow_policy.py with the tool pins
 mise run pipeline-test     # ty type check, control-plane, API schema and legal tests
 ```
 
@@ -131,7 +131,7 @@ source was built but does not authenticate it. Build arguments carry no secrets 
 
 ## Workflow policy
 
-`jactionlint` (`.github/jactionlint.yaml`) checks workflow syntax, expressions and parallel steps, plus its default
+`arbitre` (`.github/arbitre.yaml`) checks workflow syntax, expressions and parallel steps, plus its default
 security and policy rules. `zizmor` (`.github/zizmor.yml`) requires full-SHA action pins, non-persisted checkout
 credentials and no dangerous triggers other than the reviewed `workflow_run`. `workflow_policy.py` holds the project's
 own trust rules, and `test_workflow_policy.py` breaks a copy of the repository once per rule: pinned runner images,

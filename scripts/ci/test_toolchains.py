@@ -37,7 +37,8 @@ class ToolchainBoundaryTests(unittest.TestCase):
         path.write_text(path.read_text().replace(f'bun = "{old}"', f'bun = "{new}"'))
         with self.assertRaisesRegex(ValueError, "mise.lock"):
             check(root)
-        lock.write_text(lock.read_text().replace(f'version = "{old}"', f'version = "{new}"'))
+        header = "[[tools.bun]]\nversion = "
+        lock.write_text(lock.read_text().replace(f'{header}"{old}"', f'{header}"{new}"'))
         with self.assertRaisesRegex(ValueError, "images.bun must use the tools.bun version"):
             check(root)
         image = f"docker.io/oven/bun:{new}@sha256:" + "a" * 64

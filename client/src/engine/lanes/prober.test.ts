@@ -31,7 +31,7 @@ function bus(intervalMs: number | null, maxInFlight: number, fate: (id: number) 
         if (typeof kind === "object") {
           replies.push({ id, at: clock.now + kind.reply });
           return {
-            // biome-ignore lint/suspicious/noThenProperty: the clock settles this thenable in step with replies and timers
+            // The clock settles this thenable in step with replies and timers
             then: (confirm: () => void) =>
               void confirms.push({ at: clock.now + kind.confirmed, confirm }),
           } as unknown as Promise<void>;

@@ -2,11 +2,12 @@
   {
     "fork": "https://github.com/zR-JB/noq",
     "branch": "graphite-meter/noq-v1.7.0",
-    "rev": "4dcfcdab10fff209e7d6d0bd93e429a272140856",
+    "rev": "67d477ac56cf0ad18fcb2aeb3a893de2b3ae1d84",
     "upstream": "https://github.com/n0-computer/noq",
     "baseTag": "noq-v1.7.0",
     "base": "192aa482b8f4cdbf39f97b757cebb6b4a787f023",
-    "diffSha256": "3f764d407e6b903e4c94937195af260431b7919b21750bf107449c69d63ed822",
+    "reviewedThrough": "d7a1a35b958845b1c09ea8d8b3f3e82abcd2e740",
+    "diffSha256": "4492eadf36fd212c6a37bf5e0810fc3783a0cf9e56f77164a4bfe720e37252ba",
     "modifiedPackages": [
       "noq",
       "noq-proto",
@@ -123,27 +124,41 @@
       {"subject": "Release a reassembly heap that a reset emptied", "purpose": "Releases the reassembly heap's charged capacity once dropping a reset's tail empties it.", "origin": "graphite-meter"},
       {"subject": "Validate peer stream limits in MAX_STREAM_DATA", "purpose": "Closes the connection when MAX_STREAM_DATA names a peer-initiated bidirectional stream above the advertised limit.", "origin": "quinn-rs/quinn 3eb7465d9e11d7a245e99cde1a4eb872ec26d264"},
       {"subject": "Adapt fork to noq-v1.6.0 and Rust 1.100.1", "purpose": "Updates the fork CI workflow to Rust 1.100.1, adapts SendBuffer::clear and budget/probing checks to noq-v1.6.0, removes unused PacketMap::keys_range, and updates unit tests for the new stream scheduling API.", "origin": "graphite-meter"},
-      {"subject": "Adapt transport tests to the new burst and MTU defaults", "purpose": "Keeps discovery disabled in three test pairs and drops every eighteenth client step instead of the nineteenth to reach untracked probes after the initial burst change.", "origin": "graphite-meter"}
+      {"subject": "Adapt transport tests to the new burst and MTU defaults", "purpose": "Keeps discovery disabled in three test pairs and drops every eighteenth client step instead of the nineteenth to reach untracked probes after the initial burst change.", "origin": "graphite-meter"},
+      {"subject": "Preserve the first close reason when draining", "purpose": "Centralizes preservation of the first close reason on entry to draining, replacing the fork's reset-specific check.", "origin": "n0-computer/noq#924 b1993bfe83a2e4db243b9ef8ddc608159d1d3d8c"},
+      {"subject": "Require Initial keys to be gone before allowing migration", "purpose": "Requires Initial keys to be gone before a closed connection can be treated as handshake-confirmed for migration.", "origin": "n0-computer/noq#931 d7a1a35b958845b1c09ea8d8b3f3e82abcd2e740"},
+      {"subject": "Advertise usable datagram space and keep exact MTU payloads", "purpose": "Accounts for datagram framing when advertising usable capacity and retains a queued datagram at the exact MTU limit.", "origin": "n0-computer/noq#944 45a6e94105757e8716a966c269d5a73ea1c4b5a2"},
+      {"subject": "Pass QUIC packet spaces to rustls and refresh the lockfile", "purpose": "Passes the received packet space to rustls 0.23.49 for handshake alignment checks, selects providers explicitly and updates the fork test dependencies.", "origin": "graphite-meter"},
+      {"subject": "Wake stream openers when peer parameters arrive", "purpose": "Wakes blocked stream openers when peer parameters arrive after a fragmented ClientHello and clears stale blocked notifications.", "origin": "quinn-rs/quinn#3104 6af742822c605dbfae9b855995c22df65975661d"},
+      {"subject": "Exercise Graphite Meter's TLS features and fragmented flights in CI", "purpose": "Tests the Graphite Meter TLS backend and accounts for fragmented Initial flights in the packet, retry and early-data tests.", "origin": "graphite-meter"},
+      {"subject": "Check Cargo and Actions for updates on weekdays", "purpose": "Checks Actions and the Cargo workspace on weekdays, including locked transitive dependencies.", "origin": "graphite-meter"}
     ],
     "metadataFiles": [
+      ".github/dependabot.yml",
       ".github/workflows/graphite-meter.yml"
     ],
     "modifiedFiles": [
-      "fuzz/fuzz_targets/streams.rs"
+      "bench/src/lib.rs",
+      "fuzz/fuzz_targets/streams.rs",
+      "perf/src/client.rs",
+      "perf/src/noprotection.rs",
+      "perf/src/server.rs"
     ]
   },
   {
     "fork": "https://github.com/zR-JB/h2",
     "branch": "graphite-meter/h2-v0.4.21",
-    "rev": "f8a50af9403e0d627ec112d8ca6713720b845956",
+    "rev": "cf9db2d0b95ff7d14ac9310455c2d94088950bbe",
     "upstream": "https://github.com/hyperium/h2",
     "baseTag": "v0.4.21",
     "base": "d1a9b403a6fc180c47e720274ad8f819d5187716",
-    "diffSha256": "1a3acdf6115fcbe6ef9eb1aabbf49529c57a6165ec5f44e9498cf861562242ff",
+    "reviewedThrough": "39a3c7c3fc511db2a402f9c93a4b1877c3cf8933",
+    "diffSha256": "3e105a02feae76c297134fc8a8d1b6cf26bd3a4fdfcfc1e6281d43dacdfb121e",
     "modifiedPackages": [
       "h2"
     ],
     "modifiedFiles": [
+      "examples/akamai.rs",
       "src/budget.rs",
       "src/client.rs",
       "src/codec/error.rs",
@@ -206,9 +221,15 @@
       {"subject": "Hold v0.4.20's code to the fork's strict lints", "purpose": "Moves recv.rs's impls back before its tests and asserts with assert! in v0.4.20's code.", "origin": "graphite-meter"},
       {"subject": "Keep header fragmentation test socket open through response", "purpose": "Waits for the client to read the response before dropping the test socket.", "origin": "graphite-meter"},
       {"subject": "fix: preserve header size and validation size across CONTINUATION frames (#1020)", "purpose": "Carries decoded header list size, pseudo-header order, and malformed state across CONTINUATION frames.", "origin": "hyperium/h2#1020 025dae27c9e5bb78470c646b838d99a3a299aec3"},
-      {"subject": "Adapt fork to v0.4.21 and Rust 1.100.1", "purpose": "Updates the fork CI workflow to Rust 1.100.1, updates counts.transition_after calls and go_away clippy lint for v0.4.21, and sizes the buffered DATA frame budget in allow_nonconsecutive_empty_frames_from_gcp.", "origin": "graphite-meter"}
+      {"subject": "Adapt fork to v0.4.21 and Rust 1.100.1", "purpose": "Updates the fork CI workflow to Rust 1.100.1, updates counts.transition_after calls and go_away clippy lint for v0.4.21, and sizes the buffered DATA frame budget in allow_nonconsecutive_empty_frames_from_gcp.", "origin": "graphite-meter"},
+      {"subject": "Avoid over-reserving small header blocks", "purpose": "Avoids reserving more headers than a small decoded block needs.", "origin": "hyperium/h2#1019 8cdf34a24c2b36894a072ae74f932de7a521ea56"},
+      {"subject": "Drop queued push promises unlinked by GOAWAY", "purpose": "Releases queued push promises that GOAWAY unlinked from the stream store.", "origin": "hyperium/h2#1037 8a62a7de2b517538abd88faac362142d804202b5"},
+      {"subject": "Bound queued informational responses per stream", "purpose": "Caps queued informational responses per stream by count and bytes on the client.", "origin": "hyperium/h2#1038 0ef48bfe82d63f1b3173607122af03c3f1bf5278"},
+      {"subject": "Use the explicit rustls provider in the Akamai example", "purpose": "Selects the rustls provider explicitly in the Akamai example.", "origin": "hyperium/h2#1039 242a0fb35c2f7a3d8427dc192c05c8a50cc499d8"},
+      {"subject": "Check Cargo and Actions for updates on weekdays", "purpose": "Checks Actions, the Cargo workspace and the separate fuzz manifest on weekdays.", "origin": "graphite-meter"}
     ],
     "metadataFiles": [
+      ".github/dependabot.yml",
       ".github/workflows/graphite-meter.yml"
     ]
   }

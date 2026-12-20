@@ -25,10 +25,6 @@ inputs:
     description: Include pinned Gitleaks
     required: false
     default: 'false'
-  biome:
-    description: Include pinned Biome, the browser client's formatter
-    required: false
-    default: 'false'
   cargo-deny:
     description: Include pinned cargo-deny
     required: false
@@ -47,15 +43,13 @@ runs:
         INCLUDE_PYTHON_TOOLS: ${{ inputs.python }}
         INCLUDE_BUN: ${{ inputs.bun }}
         INCLUDE_GITLEAKS: ${{ inputs.gitleaks }}
-        INCLUDE_BIOME: ${{ inputs.biome }}
         INCLUDE_CARGO_DENY: ${{ inputs.cargo-deny }}
         INCLUDE_CARGO_NEXTEST: ${{ inputs.cargo-nextest }}
       run: |
         tools=(python)
         if [[ "$INCLUDE_BUN" == true ]]; then tools+=(bun); fi
-        if [[ "$INCLUDE_PYTHON_TOOLS" == true ]]; then tools+=(aqua:astral-sh/ty github:jdx/jactionlint aqua:zizmorcore/zizmor); fi
+        if [[ "$INCLUDE_PYTHON_TOOLS" == true ]]; then tools+=(aqua:astral-sh/ty github:jdx/arbitre aqua:zizmorcore/zizmor); fi
         if [[ "$INCLUDE_GITLEAKS" == true ]]; then tools+=(aqua:gitleaks/gitleaks); fi
-        if [[ "$INCLUDE_BIOME" == true ]]; then tools+=(aqua:biomejs/biome); fi
         if [[ "$INCLUDE_CARGO_DENY" == true ]]; then tools+=(aqua:EmbarkStudios/cargo-deny); fi
         if [[ "$INCLUDE_CARGO_NEXTEST" == true ]]; then tools+=(aqua:nextest-rs/nextest/cargo-nextest); fi
         printf 'install-args=%s\n' "${tools[*]}" >> "$GITHUB_OUTPUT"
@@ -66,7 +60,7 @@ runs:
         MISE_AUTO_INSTALL: '0'
         MISE_HTTP_RETRIES: '6'
       with:
-        version: 2026.12.7
+        version: 2026.12.14
         install_args: --locked ${{ steps.tools.outputs.install-args }}
         cache: ${{ inputs.cache }}
         cache_save: ${{ github.ref == 'refs/heads/main' }}

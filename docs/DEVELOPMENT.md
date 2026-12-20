@@ -131,8 +131,11 @@ pages disabled.
 
 ### Browser client
 
-Run Bun commands from `client/`. `bun build.ts` bundles workers before the app and writes hashed assets
-and compressed variants. `bun run build:auth` regenerates the embedded sign-in pages and favicon.
+Run Bun commands from `client/`. `bun run format` formats sources. `bun run lint` checks formatting,
+lint rules and the embedded sign-in assets. `bun run check` checks types and runs the auth tests.
+`bun test src --parallel` runs the browser-source tests. `bun run build` checks the client, bundles
+workers before the app and writes hashed assets and compressed variants. `bun run build:auth`
+regenerates the embedded sign-in pages and favicon.
 `src/main.tsx` mounts `src/app/app.ts`.
 
 | Under `src/` | Responsibility |
@@ -165,9 +168,12 @@ Stable releases require `python3 scripts/ci/screenshots.py check vX.Y.Z` to pass
 
 ## Toolchain pins
 
-Dependabot tracks actions, Cargo, Bun and Rust. The weekly **Upstream updates** workflow checks other
-pins and fork bases. Review upstream changes before dropping local patches. Rust updates also need a
-matching manifest hash and builder image.
+Dependabot checks actions, the Traefik Compose image, Cargo (including transitive crates), direct Bun
+dependencies and Rust on weekdays. All except Rust toolchain updates have a two-day version cooldown.
+The daily read-only **Upstream updates** workflow checks the browser lockfile, fonts, tools, builder
+images and fork bases. It annotates stale pins and links to new upstream commits in the job summary.
+After reviewing those commits, update `reviewedThrough` in `legal/rust-forks.json`.
+Rust updates also need a matching manifest hash and builder image.
 
 | Pin                              | Owner                                                   | Consumers                                 |
 | -------------------------------- | ------------------------------------------------------- | ----------------------------------------- |

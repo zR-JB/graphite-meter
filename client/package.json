@@ -8,7 +8,7 @@
     "#jsx/jsx-dev-runtime": "./src/lib/jsx-runtime.ts"
   },
   "devDependencies": {
-    "@types/bun": "npm:bun-types@1.4.5",
+    "@types/bun": "1.5.0",
     "axe-core": "4.14.1",
     "fake-indexeddb": "6.2.9"
   },
@@ -17,8 +17,8 @@
     "build:auth": "bun auth/build.ts",
     "build": "bun run check && bun run build:bundle",
     "check": "bun check && bun test ./auth",
-    "format": "biome format --write .",
-    "lint": "biome ci --error-on-warnings . && bun auth/build.ts --check",
+    "format": "bun fmt",
+    "lint": "bun fmt --check && bun lint --max-warnings 0 && bun auth/build.ts --check",
     "test:e2e": "bun test ./e2e --no-orphans --timeout=60000 --path-ignore-patterns=**/network/** --path-ignore-patterns=**/performance.test.ts",
     "e2e": "bun run scripts/e2e.ts"
   }

@@ -2,9 +2,9 @@
   {
     "ecosystem": "font",
     "name": "IBM Plex Sans",
-    "version": "@ibm/plex-sans-variable 0.2.0",
+    "version": "@ibm/plex-sans-variable 1.0.0",
     "upstream": "https://github.com/IBM/plex",
-    "upstreamRevision": "npm @ibm/plex-sans-variable 0.2.0 (github.com/IBM/plex); upstream review 2026-09-27",
+    "upstreamRevision": "npm @ibm/plex-sans-variable 1.0.0 (github.com/IBM/plex @ 2e90fe366fdc27c12682db13e5aa20ded3d90908)",
     "licenseExpression": "OFL-1.1",
     "modified": false,
     "artifactScopes": ["server/browser", "container"],
@@ -16,15 +16,15 @@
     "localArtifacts": [
       {
         "path": "client/public/fonts/ibm-plex-sans-var-latin1.woff2",
-        "sha256": "a18d94ea83c93f0a465d0976d8bc8ecbb031225dbaf76fd201d4e724a972034f"
+        "sha256": "c9b893129ff599a5ac0e396344631ba5814bec464b5616b985bdc294c82b44e9"
       },
       {
         "path": "client/public/fonts/ibm-plex-sans-var-latin2.woff2",
-        "sha256": "53de8a1640c42f45de9483f816dfc71dad3e87c24fbd115f4c312b8eddf39545"
+        "sha256": "9c3d087733ab5cba1672aa3d7ec6c4a5c7cff1b5de880ef9e7c9cadad61698eb"
       },
       {
         "path": "client/public/fonts/ibm-plex-sans-var-pi.woff2",
-        "sha256": "0273a6b0411acbccb52b7d55af2bae2c58b35d68d6795a28c2f4db7ab21accbc"
+        "sha256": "5bc90f1c80455a7b988a11ce50236e9f7982b334597d79dc9539ba08e781f8c9"
       }
     ],
     "localLegalFiles": [
@@ -41,7 +41,7 @@
     "name": "IBM Plex Mono",
     "version": "@ibm/plex-mono 2.5.0",
     "upstream": "https://github.com/IBM/plex",
-    "upstreamRevision": "npm @ibm/plex-mono 2.5.0 (github.com/IBM/plex); upstream review 2026-09-27",
+    "upstreamRevision": "npm @ibm/plex-mono 2.5.0 (github.com/IBM/plex @ 2f9ba1b25957d958db71a849e85d72e3ecfb845a)",
     "licenseExpression": "OFL-1.1",
     "modified": false,
     "artifactScopes": ["server/browser", "container"],
@@ -83,7 +83,7 @@
     "name": "ca-certificates",
     "version": "builder package",
     "upstream": "https://salsa.debian.org/debian/ca-certificates",
-    "upstreamRevision": "rust:1.100.0-trixie builder package ca-certificates 20250419+deb13u1",
+    "upstreamRevision": "Debian trixie builder package ca-certificates 20250419+deb13u1",
     "licenseExpression": "LicenseRef-Debian-ca-certificates-bundle",
     "modified": false,
     "artifactScopes": ["container"],

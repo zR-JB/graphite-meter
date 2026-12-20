@@ -13,8 +13,7 @@ const counts = process.env.GM_PERF_SERVERS?.split(",").map(Number) ?? [1, 4];
 const bidirectional = process.env.GM_PERF_BIDIRECTIONAL === "1";
 const cpu = Number(process.env.GM_PERF_CPU ?? 1);
 const viewport = process.env.GM_PERF_VIEWPORT?.split("x").map(Number) as
-  | [number, number]
-  | undefined;
+  [number, number] | undefined;
 // A 60 Hz cadence, with 1 ms tolerance for timestamp rounding and scheduling noise.
 const target = Number(process.env.GM_PERF_TARGET_MS ?? 16.7);
 const tail = Number(process.env.GM_PERF_P99_MS ?? (cpu > 1 ? 33.4 : 16.7));
