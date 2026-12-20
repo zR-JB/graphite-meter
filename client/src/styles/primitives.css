@@ -175,10 +175,10 @@
   }
   /* A press, or a toggle whose surface is open, takes the selected wash; after hover, so it wins there. */
   :is(.btn-quiet, .head-actions .btn):is(
-    :active,
-    [aria-expanded="true"],
-    [aria-pressed="true"]
-  ):not(:disabled, [aria-disabled="true"]) {
+      :active,
+      [aria-expanded="true"],
+      [aria-pressed="true"]
+    ):not(:disabled, [aria-disabled="true"]) {
     background: var(--selected-wash) padding-box;
   }
 

@@ -44,8 +44,8 @@ review records of the crates that fail.
 on every server platform listed in `[workspace.metadata.graphite-meter]` of `rust/Cargo.toml`. For each build the
 check lists the compiled crates with `cargo tree` over normal and build edges, checks each against its approved review
 and refuses reviews of no compiled crate, and every shipped target needs an approved platform record. The static
-x86_64 Linux server and client compile at most 127 and 154 crates, exactly what they compile today, so a pull request
-that adds a crate raises the ceiling on purpose. That ceiling is a dependency policy rather than a license requirement.
+x86_64 Linux server and client compile at most 129 and 156 crates, including build scripts and procedural macros.
+A pull request that adds a crate must deliberately raise that budget and explain why.
 
 ## Updating pinned forks
 
@@ -58,6 +58,9 @@ other names, and `advisories` holds the reviewed verdict on each of their adviso
 package, so `mise run rust-check` and the daily Advisories workflow run `python3 -m scripts.legal.check_fork_advisories`
 against the database cargo-deny fetched: an advisory without a verdict, a verdict for a withdrawn or unknown advisory,
 and a verdict quoting a commit subject the fork no longer carries all fail.
+
+Each fork records its pinned commit in `rev` and the last upstream commit reviewed for backports in
+`reviewedThrough`. Reviewing an upstream change does not add it to the build.
 
 To move a fork, carry the patches onto the new upstream release on its `graphite-meter/<crate>-v<version>` branch and
 review the upstream base, each patch's origin, the changed paths and their licenses, and re-review every advisory

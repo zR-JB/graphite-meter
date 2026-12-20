@@ -3,7 +3,7 @@ import { cp, readdir, rm } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
-import { minified, themeScript, withoutPrefixedIs } from "./auth/build";
+import { minified, themeScript } from "./auth/build";
 import { bundles } from "./bundle";
 import { TRUSTED_TYPES_POLICY } from "./src/lib/trusted";
 
@@ -39,8 +39,6 @@ await rm(outdir, { recursive: true, force: true });
 const { workers, app } = await bundles(outdir, { profile, version, revision });
 const entry = app.outputs.find((output) => output.kind === "entry-point")!;
 const styles = app.outputs.filter((output) => output.path.endsWith(".css"));
-for (const output of styles)
-  await Bun.write(output.path, withoutPrefixedIs(await Bun.file(output.path).text()));
 
 // The server hashes the shell's inline script and style into its CSP and adds meta tags before </head>; <!-- theme --> takes the pre-paint script.
 const theme = await themeScript();
@@ -61,7 +59,7 @@ const bundle = [
 ].join("");
 shell = shell.replace("<!-- bundle -->", () => bundle);
 // Comments go until none is left, so one hidden inside another cannot survive.
-for (let previous = ""; previous !== shell; ) {
+for (let previous = ""; previous !== shell;) {
   previous = shell;
   shell = shell.replace(/<!--[\s\S]*?-->/g, "");
 }

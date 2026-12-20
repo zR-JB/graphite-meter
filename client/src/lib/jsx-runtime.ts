@@ -134,7 +134,7 @@ export function clear(start: Node, end: Node): void {
   while (start.nextSibling && start.nextSibling !== end) start.nextSibling.remove();
 }
 
-export namespace JSX {
+export declare namespace JSX {
   export type Element = Node;
   export type IntrinsicElements = {
     [K in keyof HTMLElementTagNameMap]: Props<HTMLElementTagNameMap[K], HTMLElementEventMap>;

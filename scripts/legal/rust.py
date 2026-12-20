@@ -124,7 +124,7 @@ def report(project: Project, version: str, body: str, development: bool) -> byte
 
 
 def platform_section(text: str) -> str:
-    return "\nRust sysroot and platform notices\n\n" + text
+    return f"\nRust {rust_channel(ROOT)} sysroot and platform notices\n\n" + text
 
 
 def checked_platform_notice(record: dict[str, Any] | None, facts: dict[str, Any]) -> str:

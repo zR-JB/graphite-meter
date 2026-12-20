@@ -1,4 +1,4 @@
-# jactionlint runs its default profile: actionlint's correctness checks and the security and policy rules.
+# arbitre runs its default profile: actionlint's correctness checks and the security and policy rules.
 ignores:
   - rule: dangerous-triggers
     file: .github/workflows/release.yml

@@ -55,10 +55,6 @@ export async function minified(
   return (await result.outputs[0]!.text()).trim();
 }
 
-// Every browser the pages support has :is(); the prefixed copies Bun adds beside it would outrank it in Chrome.
-export const withoutPrefixedIs = (css: string) =>
-  css.replace(/(?<=^|[{}])[^{}@]*:-(?:webkit|moz)-any\([^{}]*\{[^{}]*\}/g, "");
-
 /** `source`'s module graph as one dependency-free classic script, for a server or the shell to inline and pin. */
 const classicScript = (source: string) =>
   minified(join(here, "entry.ts"), source, { format: "iife" });
@@ -185,13 +181,13 @@ async function stylesheet(): Promise<{ css: string; tokens: Map<string, string> 
   const minifiedCss = await minified(join(here, "entry.css"), css.join("\n"), {
     external: ["/fonts/*"],
   });
-  return { css: withoutPrefixedIs(minifiedCss), tokens };
+  return { css: minifiedCss, tokens };
 }
 
 async function generated(): Promise<Map<string, string>> {
   const { css, tokens } = await stylesheet();
   const svg = favicon(tokens.get("--text")!, tokens.get("--phase-upload")!);
-  const shell = await Bun.file(join(here, "../index.html")).text();
+  const shell = (await Bun.file(join(here, "../index.html")).text()).replace(/\s*\n\s*/g, " ");
   const themeColors = ["dark", "light"].map((scheme) => {
     const [meta] =
       shell.match(new RegExp(`<meta name="theme-color" data-scheme="${scheme}" [^>]+>`)) ?? [];

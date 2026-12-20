@@ -20,9 +20,8 @@ TOOL_KEYS = {
     "bun": "bun", "python": "python",
     "gitleaks": "aqua:gitleaks/gitleaks",
     "ty": "aqua:astral-sh/ty",
-    "jactionlint": "github:jdx/jactionlint",
+    "arbitre": "github:jdx/arbitre",
     "zizmor": "aqua:zizmorcore/zizmor",
-    "biome": "aqua:biomejs/biome",
     "cargo-deny": "aqua:EmbarkStudios/cargo-deny",
     "cargo-nextest": "aqua:nextest-rs/nextest/cargo-nextest",
 }

@@ -70,7 +70,12 @@ function setup(
         maxBodyBytes: setup.maxBodyBytes,
         uploadId,
       });
-      return resources(peers.find(({ id }) => id === server.server.id)!, setup, calls, clock);
+      return resources(
+        peers.find(({ id }) => id === server.server.id)!,
+        setup,
+        calls,
+        clock,
+      );
     },
     mint: options.mint ?? (async () => "u"),
     streams: (servers, activity) => {

@@ -16,7 +16,8 @@ const saved = {
 Object.assign(globalThis, {
   document: page,
   requestAnimationFrame: (callback: FrameRequestCallback) => (
-    frames.set(++nextFrame, callback), nextFrame
+    frames.set(++nextFrame, callback),
+    nextFrame
   ),
   cancelAnimationFrame: (id: number) => frames.delete(id),
 });
