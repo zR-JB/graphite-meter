@@ -50,8 +50,8 @@ const STATE_BYTES: usize = 1 << 20;
 /// Each stream's receive window; the connection's opens to 24 MiB for admitted uploads.
 const STREAM_WINDOW: u32 = 8 << 20;
 const MAX_CONCURRENT_STREAMS: u32 = 250;
-/// 64 KiB frames cut the CPU cost per byte of bulk transfers by about a quarter.
 const FRAME_BYTES: usize = 64 << 10;
+const FRAME_HEADER_BYTES: usize = 9;
 const PREFACE_BOUND: Duration = Duration::from_secs(10);
 /// Unsent downloads wait in h2's scheduler so control replies and probes overtake them without head-of-line delay.
 const NOTSENT_LOWAT: u32 = 64 << 10;
@@ -228,7 +228,7 @@ impl Sink for H2Reply<'_> {
     ) -> Result<(), Aborted> {
         let stream = self.stream()?;
         while !data.is_empty() {
-            let length = data.len().min(FRAME_BYTES);
+            let length = data.len().min(FRAME_BYTES - FRAME_HEADER_BYTES);
             let capacity = capacity(stream, bound, length).await?;
             let chunk = data.split_to(length.min(capacity));
             stream

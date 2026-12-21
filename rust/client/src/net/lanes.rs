@@ -718,7 +718,7 @@ async fn direct_download(
     request: &Request,
     lane: &mut Lane<'_>,
 ) -> Result<bool, Fault> {
-    use graphite_meter_net::lowat::{MIN_PACING_RTT_US, PacedSock, set_quickack, tcp_path_info};
+    use graphite_meter_net::lowat::PacedSock;
 
     const RECORD_BATCH: u64 = 64 << 10;
 
@@ -753,12 +753,7 @@ async fn direct_download(
     let initial = (trailing.len() as u64).min(total);
     lane.received(initial);
     let mut remaining = total - initial;
-    set_quickack(&socket, true);
-    let rtt = length
-        .and_then(|_| tcp_path_info(&socket).ok())
-        .map(|info| info.min_rtt_us)
-        .filter(|&us| us >= MIN_PACING_RTT_US);
-    let mut paced = PacedSock::new(socket, rtt);
+    let mut paced = PacedSock::download(socket, length.is_some());
     let mut unrecorded: u64 = 0;
     let mut since_yield: u64 = 0;
     let mut pace_sleep = std::pin::pin!(tokio::time::sleep(PacedSock::PACE));
