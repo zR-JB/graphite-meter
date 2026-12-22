@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::Interest,
+    io::{Interest, Ready},
     net::TcpStream,
     time::{Instant, Sleep},
 };
@@ -47,19 +47,13 @@ sockopt_impl!(
 pub struct TcpPathInfo {
     delivery_bytes_per_sec: u64,
     max_pacing_rate: u64,
-    rtt_us: u32,
-    pub min_rtt_us: u32,
+    rtt_us: u64,
+    pub min_rtt_us: u64,
     flight_bytes: u64,
-    total_retrans: u32,
+    unsent_bytes: u64,
 }
 
-impl TcpPathInfo {
-    fn bdp_bytes(&self) -> u64 {
-        self.delivery_bytes_per_sec * u64::from(self.min_rtt_us) / 1_000_000
-    }
-}
-
-/// Reads the path's rate, delay, flight and loss from `TCP_INFO`.
+/// Reads the path's rate, delay, flight and backlog from `TCP_INFO`.
 ///
 /// `nix`'s `GetStruct` asserts `optlen == size_of::<libc::tcp_info>()`, which panics under
 /// emulators (`qemu-user`) or older kernels returning a shorter `tcp_info`. Catch that once and
@@ -95,14 +89,14 @@ pub fn tcp_path_info(socket: &impl AsFd) -> io::Result<TcpPathInfo> {
     Ok(TcpPathInfo {
         delivery_bytes_per_sec: info.tcpi_delivery_rate,
         max_pacing_rate: info.tcpi_max_pacing_rate,
-        rtt_us,
-        min_rtt_us,
+        rtt_us: rtt_us.into(),
+        min_rtt_us: min_rtt_us.into(),
         flight_bytes: u64::from(info.tcpi_unacked) * u64::from(info.tcpi_snd_mss),
-        total_retrans: info.tcpi_total_retrans,
+        unsent_bytes: info.tcpi_notsent_bytes.into(),
     })
 }
 
-pub const MIN_PACING_RTT_US: u32 = 1_500;
+pub const MIN_PACING_RTT_US: u64 = 1_500;
 pub const READ_LOWAT_MIN: u64 = 4 << 10;
 pub const READ_LOWAT_MAX: u64 = 48 << 10;
 const SMALL_BURST_MAX: u64 = 18 << 10;
@@ -440,8 +434,10 @@ pub struct BlockSender<'a> {
     offset: u64,
     previous_lowat: Option<u32>,
     paced: bool,
-    draining: bool,
     opened: Instant,
+    peak_rate: u64,
+    drained_at: Option<Instant>,
+    retry_at: Option<Instant>,
 }
 
 impl<'a> BlockSender<'a> {
@@ -451,6 +447,7 @@ impl<'a> BlockSender<'a> {
     const MOST: u64 = 3 << 20;
     const MAX_REFILL: u64 = 4 << 20;
     const OPENING: Duration = Duration::from_secs(2);
+    const MAX_RETRY: Duration = Duration::from_millis(20);
 
     pub fn new(socket: TcpStream, block: &'a SendBlock) -> Self {
         let paced = tcp_path_info(&socket).is_ok_and(|info| {
@@ -464,42 +461,54 @@ impl<'a> BlockSender<'a> {
             block,
             offset: 0,
             paced,
-            draining: false,
             opened: Instant::now(),
+            peak_rate: 0,
+            drained_at: None,
+            retry_at: None,
         }
     }
 
-    pub fn socket(&self) -> &TcpStream {
-        &self.socket
-    }
-
     pub fn refill(&mut self, remaining: u64) -> io::Result<Refill> {
-        let high = match tcp_path_info(&self.socket) {
-            Ok(info) => {
-                self.drain_opening(&info)?;
-                // Flight beyond the path's own capacity already holds memory; a refill still lasts ten milliseconds.
-                let excess = info.flight_bytes.saturating_sub(info.bdp_bytes() * 5 / 4);
-                Self::HIGH
-                    .saturating_sub(excess)
-                    .max(info.delivery_bytes_per_sec / 100)
-                    .clamp(Self::LEAST, Self::MOST)
+        let retried = self.retry_at.take().is_some();
+        let mut high = Self::HIGH;
+        let mut retry_at = None;
+        if let Ok(info) = tcp_path_info(&self.socket) {
+            self.drain_opening(&info)?;
+            // Flight beyond the path's own capacity already holds memory; a refill still lasts ten milliseconds.
+            let excess = info
+                .flight_bytes
+                .saturating_sub(info.delivery_bytes_per_sec * info.min_rtt_us * 5 / 4_000_000);
+            high = high
+                .saturating_sub(excess)
+                .max(info.delivery_bytes_per_sec / 100)
+                .clamp(Self::LEAST, Self::MOST);
+            // A full send buffer reports room only once a third has left, too late for a long fast path.
+            if info.unsent_bytes == 0 && info.flight_bytes > Self::HIGH {
+                let pause = Duration::from_micros(info.min_rtt_us / 8).min(Self::MAX_RETRY);
+                retry_at = Some(Instant::now() + pause);
             }
-            Err(_) => Self::HIGH,
-        };
+        }
         self.mark(high)?;
         let goal = remaining.min(Self::MAX_REFILL);
         let mut bytes = 0;
         while bytes < goal {
-            let sent = self.socket.try_io(Interest::WRITABLE, || {
+            let mut send = || {
                 Ok(self
                     .block
                     .send(&self.socket, &mut self.offset, goal - bytes)?)
-            });
+            };
+            // A retry comes before the kernel reports room, so Tokio still holds the socket unwritable.
+            let sent = if retried {
+                send()
+            } else {
+                self.socket.try_io(Interest::WRITABLE, send)
+            };
             match sent {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => bytes += n as u64,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     self.mark(Self::LOW)?;
+                    self.retry_at = retry_at;
                     return Ok(Refill { bytes, full: true });
                 }
                 Err(error) => return Err(error),
@@ -515,26 +524,49 @@ impl<'a> BlockSender<'a> {
         }
     }
 
-    /// Slow start overshoots into a standing queue. Sending below the delivered rate drains it before it costs a loss.
+    /// Slow start overshoots into a standing queue. Sending at half the path's rate until the excess has left drains
+    /// it before it costs a series of losses.
     fn drain_opening(&mut self, info: &TcpPathInfo) -> io::Result<()> {
-        if !self.paced {
+        let now = Instant::now();
+        if self.drained_at.is_some_and(|at| now >= at) {
+            self.end_drain()?;
+        }
+        let opening = Self::OPENING.max(Duration::from_micros(info.min_rtt_us * 16));
+        if !self.paced || self.drained_at.is_some() || now - self.opened > opening {
             return Ok(());
         }
-        let bdp = info.bdp_bytes();
-        let queued = info.total_retrans == 0
-            && info.flight_bytes > (bdp + bdp / 2).max(384 << 10)
-            && info.rtt_us > info.min_rtt_us + info.min_rtt_us / 5 + 1_000
-            && self.opened.elapsed() < Self::OPENING;
-        if queued || self.draining {
-            let rate = if queued {
-                (info.delivery_bytes_per_sec * 4 / 5) as libc::c_ulong
-            } else {
-                PACING_RATE
-            };
-            setsockopt(&self.socket, MaxPacingRate, &rate)?;
+        self.peak_rate = self.peak_rate.max(info.delivery_bytes_per_sec);
+        let bdp = self.peak_rate * info.min_rtt_us / 1_000_000;
+        // The delay that also ends slow start in HyStart.
+        let delayed = info.min_rtt_us + (info.min_rtt_us / 8).clamp(4_000, 16_000);
+        if info.rtt_us > delayed && info.flight_bytes > (bdp * 5 / 4).max(384 << 10) {
+            let rate = (self.peak_rate / 2).max(1);
+            setsockopt(&self.socket, MaxPacingRate, &(rate as libc::c_ulong))?;
+            let excess = Duration::from_micros((info.flight_bytes - bdp) * 1_000_000 / rate);
+            self.drained_at = Some(now + excess.min(Self::OPENING));
         }
-        self.draining = queued;
         Ok(())
+    }
+
+    fn end_drain(&mut self) -> io::Result<()> {
+        self.drained_at = None;
+        Ok(setsockopt(&self.socket, MaxPacingRate, &PACING_RATE)?)
+    }
+
+    /// Waits until the next refill is due.
+    pub async fn ready(&mut self, interest: Interest) -> io::Result<Ready> {
+        if let Some(at) = self.retry_at {
+            return tokio::time::timeout_at(at, self.socket.ready(interest))
+                .await
+                .unwrap_or(Ok(Ready::WRITABLE));
+        }
+        if let Some(at) = self.drained_at {
+            if let Ok(ready) = tokio::time::timeout_at(at, self.socket.ready(interest)).await {
+                return ready;
+            }
+            self.end_drain()?;
+        }
+        self.socket.ready(interest).await
     }
 
     /// Hands the socket back with the limits it came with.
@@ -613,7 +645,7 @@ mod tests {
                 let mut remaining = payload.len() as u64;
                 while remaining > 0 {
                     remaining -= sender.refill(remaining).unwrap().bytes;
-                    sender.socket().writable().await.unwrap();
+                    sender.ready(Interest::WRITABLE).await.unwrap();
                 }
                 let mut socket = sender.into_tokio().unwrap();
                 socket.write_all(b"NEXT").await.unwrap();
@@ -648,24 +680,26 @@ mod tests {
             }
         }
         assert!((BlockSender::HIGH..3 * BlockSender::HIGH).contains(&queued));
-        let waits = async |sender: &BlockSender<'_>| {
-            tokio::time::timeout(Duration::from_millis(50), sender.socket().writable())
-                .await
-                .is_err()
-        };
         reader.read_exact(&mut vec![0; 256 << 10]).await.unwrap();
-        assert!(waits(&sender).await, "most of the queue is left");
+        let ready =
+            tokio::time::timeout(Duration::from_millis(50), sender.ready(Interest::WRITABLE));
+        assert!(ready.await.is_err(), "most of the queue is left");
+        sender.retry_at = Some(Instant::now());
+        sender.ready(Interest::WRITABLE).await.unwrap();
+        let topped_up = sender.refill(64 << 20).unwrap();
+        assert!(topped_up.full && topped_up.bytes > 0);
+        queued += topped_up.bytes;
         reader
             .read_exact(&mut vec![0; queued as usize - (256 << 10)])
             .await
             .unwrap();
-        sender.socket().writable().await.unwrap();
+        sender.ready(Interest::WRITABLE).await.unwrap();
         while !sender.refill(64 << 20).unwrap().full {}
         socket2::SockRef::from(&reader)
             .set_linger(Some(Duration::ZERO))
             .unwrap();
         drop(reader);
-        sender.socket().writable().await.unwrap();
+        sender.ready(Interest::WRITABLE).await.unwrap();
         assert!(sender.refill(64 << 20).is_err());
     }
 }

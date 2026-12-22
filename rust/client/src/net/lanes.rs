@@ -833,10 +833,7 @@ async fn direct_upload(
                 remaining -= refill.bytes;
                 lane.sent.fetch_add(refill.bytes, Ordering::Relaxed);
                 if refill.full {
-                    let ready = sender
-                        .socket()
-                        .ready(Interest::WRITABLE | Interest::READABLE)
-                        .await;
+                    let ready = sender.ready(Interest::WRITABLE | Interest::READABLE).await;
                     if ready.map_or(true, tokio::io::Ready::is_readable) {
                         break;
                     }

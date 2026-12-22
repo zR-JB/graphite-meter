@@ -389,7 +389,7 @@ async fn send_download(
             tokio::select! {
                 biased;
                 _ = &mut ended => return None,
-                ready = sender.socket().writable() => ready.ok()?,
+                ready = sender.ready(Interest::WRITABLE) => ready.map(drop).ok()?,
             }
         } else {
             tokio::task::yield_now().await;
