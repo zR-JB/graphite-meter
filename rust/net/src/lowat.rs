@@ -382,7 +382,8 @@ impl BulkReceiver {
 }
 
 // A finite native-width rate arms TCP pacing without a 32-bit ceiling on fast links.
-const PACING_RATE: libc::c_ulong = libc::c_ulong::MAX - 1;
+const PACING_RATE: libc::c_ulong = UNPACED - 1;
+const UNPACED: libc::c_ulong = libc::c_ulong::MAX;
 
 pub fn set_notsent_lowat(socket: &impl AsFd, bytes: u32) -> bool {
     socket2::SockRef::from(socket)
@@ -516,10 +517,16 @@ pub struct BlockSender<'a> {
     limit: libc::c_ulong,
     drained_at: Option<Instant>,
     retry_at: Option<Instant>,
+    since: Instant,
+    bytes: u64,
+    bytes_per_sec: u64,
 }
 
 impl<'a> BlockSender<'a> {
     const HIGH: u64 = 1280 << 10;
+    /// A short hop drains at burst speed into a proxy or a slow reader, so only its average says how much it needs.
+    const SHORT_HIGH: u64 = 768 << 10;
+    const RATE_WINDOW: Duration = Duration::from_millis(50);
     const LOW: u64 = 128 << 10;
     const LEAST: u64 = 192 << 10;
     const MOST: u64 = 2 << 20;
@@ -531,9 +538,7 @@ impl<'a> BlockSender<'a> {
 
     pub fn new(socket: TcpStream, block: &'a SendBlock) -> Self {
         let paced = tcp_path_info(&socket).is_ok_and(|info| {
-            info.min_rtt_us >= MIN_PACING_RTT_US
-                && info.max_pacing_rate == u64::MAX
-                && setsockopt(&socket, MaxPacingRate, &PACING_RATE).is_ok()
+            info.min_rtt_us >= MIN_PACING_RTT_US && info.max_pacing_rate == u64::MAX
         });
         Self {
             previous_lowat: socket2::SockRef::from(&socket).tcp_notsent_lowat().ok(),
@@ -542,9 +547,12 @@ impl<'a> BlockSender<'a> {
             paced,
             opened: Instant::now(),
             rate: 0,
-            limit: PACING_RATE,
+            limit: UNPACED,
             drained_at: None,
             retry_at: None,
+            since: Instant::now(),
+            bytes: 0,
+            bytes_per_sec: 0,
         }
     }
 
@@ -554,14 +562,17 @@ impl<'a> BlockSender<'a> {
         let mut retry_at = None;
         if let Ok(info) = tcp_path_info(&self.socket) {
             self.pace(&info)?;
-            // Flight beyond the path's own capacity already holds memory; a refill still lasts five milliseconds.
-            let excess = info
-                .flight_bytes
-                .saturating_sub(info.delivery_bytes_per_sec * info.min_rtt_us * 5 / 4_000_000);
-            high = high
-                .saturating_sub(excess)
-                .max(info.delivery_bytes_per_sec / 200)
-                .clamp(Self::LEAST, Self::MOST);
+            high = if info.min_rtt_us < MIN_PACING_RTT_US {
+                (self.average() / 100).clamp(Self::SHORT_HIGH, Self::MOST)
+            } else {
+                // Flight beyond the path's own capacity already holds memory; a refill still lasts five milliseconds.
+                let excess = info
+                    .flight_bytes
+                    .saturating_sub(info.delivery_bytes_per_sec * info.min_rtt_us * 5 / 4_000_000);
+                high.saturating_sub(excess)
+                    .max(info.delivery_bytes_per_sec / 200)
+                    .clamp(Self::LEAST, Self::MOST)
+            };
             // A full send buffer reports room only once a third has left, too late for a long fast path.
             if info.unsent_bytes == 0 && info.flight_bytes > Self::HIGH {
                 let pause = Duration::from_micros(info.min_rtt_us / 8).min(Self::MAX_RETRY);
@@ -581,7 +592,10 @@ impl<'a> BlockSender<'a> {
             };
             match sent {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(n) => bytes += n as u64,
+                Ok(n) => {
+                    bytes += n as u64;
+                    self.bytes += n as u64;
+                }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     self.mark(Self::LOW)?;
                     self.retry_at = retry_at;
@@ -591,6 +605,16 @@ impl<'a> BlockSender<'a> {
             }
         }
         Ok(Refill { bytes, full: false })
+    }
+
+    fn average(&mut self) -> u64 {
+        let elapsed = self.since.elapsed();
+        if elapsed >= Self::RATE_WINDOW {
+            self.bytes_per_sec =
+                std::mem::take(&mut self.bytes) * 1_000_000 / elapsed.as_micros() as u64;
+            self.since = Instant::now();
+        }
+        self.bytes_per_sec
     }
 
     fn mark(&self, bytes: u64) -> io::Result<()> {
@@ -607,7 +631,9 @@ impl<'a> BlockSender<'a> {
         if self.drained_at.is_some_and(|at| now >= at) {
             self.end_drain()?;
         }
-        if !self.paced || self.drained_at.is_some() {
+        // Pacing a few packets only slows their recovery from a loss, so it starts with the first real flight.
+        let few = self.limit == UNPACED && info.flight_bytes <= Self::SMALL_FLIGHT;
+        if !self.paced || few || self.drained_at.is_some() {
             return Ok(());
         }
         self.rate = info.delivery_bytes_per_sec.max(self.rate - self.rate / 64);
@@ -663,8 +689,8 @@ impl<'a> BlockSender<'a> {
 
     /// Hands the socket back with the limits it came with.
     pub fn into_tokio(self) -> io::Result<TcpStream> {
-        if self.paced {
-            setsockopt(&self.socket, MaxPacingRate, &libc::c_ulong::MAX)?;
+        if self.limit != UNPACED {
+            setsockopt(&self.socket, MaxPacingRate, &UNPACED)?;
         }
         if let Some(previous) = self.previous_lowat {
             socket2::SockRef::from(&self.socket).set_tcp_notsent_lowat(previous)?;
@@ -771,7 +797,7 @@ mod tests {
                 break;
             }
         }
-        assert!((BlockSender::HIGH..3 * BlockSender::HIGH).contains(&queued));
+        assert!((BlockSender::SHORT_HIGH..3 * BlockSender::SHORT_HIGH).contains(&queued));
         reader.read_exact(&mut vec![0; 256 << 10]).await.unwrap();
         let ready =
             tokio::time::timeout(Duration::from_millis(50), sender.ready(Interest::WRITABLE));
