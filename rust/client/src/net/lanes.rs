@@ -763,7 +763,7 @@ async fn direct_download(
     Ok(true)
 }
 
-/// Direct plain HTTP/1.1 upload using Linux zero-copy `sendfile` and paced kernel queueing.
+/// Direct plain HTTP/1.1 upload using Linux zero-copy sends and paced kernel queueing.
 #[cfg(target_os = "linux")]
 async fn direct_upload(
     mut socket: TcpStream,
@@ -780,7 +780,7 @@ async fn direct_upload(
     let payload = PAYLOAD
         .get_or_init(|| async {
             let block = block.clone();
-            tokio::task::spawn_blocking(move || SendBlock::new(&block))
+            tokio::task::spawn_blocking(move || SendBlock::new(&block).ok())
                 .await
                 .ok()
                 .flatten()

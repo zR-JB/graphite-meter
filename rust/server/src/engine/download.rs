@@ -4,7 +4,7 @@ use super::{Meter, Transfer};
 use crate::limits::{Budget, Lease};
 use bytes::Bytes;
 #[cfg(target_os = "linux")]
-use graphite_meter_net::lowat::SendBlock;
+use graphite_meter_net::lowat::{SendBlock, payload_file};
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use std::{os::fd::OwnedFd, sync::OnceLock};
@@ -14,11 +14,12 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 /// The block is this large, as is the largest chunk a source hands out.
 pub const BLOCK_BYTES: usize = 256 << 10;
 
-/// Read-only backing copy of the download block for zero-copy `sendfile` on plain TCP sockets.
+/// The download block as the kernel holds it, for sends on plain TCP sockets that copy nothing.
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 pub(crate) struct Sendfile {
     backing: Bytes,
+    file: OwnedFd,
     pub payload: SendBlock,
 }
 
@@ -31,7 +32,7 @@ impl Sendfile {
         }
         let offset = (slice.as_ptr() as usize).checked_sub(self.backing.as_ptr() as usize)?;
         (offset.checked_add(slice.len())? <= self.backing.len())
-            .then_some((&self.payload.fd, offset as u64))
+            .then_some((&self.file, offset as u64))
     }
 }
 
@@ -69,7 +70,8 @@ impl Block {
             .get_or_init(|| {
                 Some(Arc::new(Sendfile {
                     backing: self.bytes.clone(),
-                    payload: SendBlock::new(&self.bytes)?,
+                    file: payload_file(&self.bytes)?,
+                    payload: SendBlock::new(&self.bytes).ok()?,
                 }))
             })
             .clone()
@@ -196,23 +198,5 @@ mod tests {
         assert!(block.source(0).next(BLOCK_BYTES).is_none());
         drop((sources, block));
         assert_eq!(budget.usage().used, 0);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn sendfile_backing_tiles_block_identically() {
-        use std::os::unix::fs::FileExt;
-
-        let budget = Budget::new(BLOCK_BYTES);
-        let block = Block::new(&budget, Meter::default()).unwrap();
-        let sendfile = block.sendfile().expect("sendfile backing");
-        let file = std::fs::File::from(sendfile.payload.fd.try_clone().unwrap());
-        let size = file.metadata().unwrap().len();
-        assert!(size >= BLOCK_BYTES as u64 && size.is_multiple_of(BLOCK_BYTES as u64));
-        let mut buf = vec![0u8; BLOCK_BYTES];
-        for offset in (0..size).step_by(BLOCK_BYTES) {
-            file.read_exact_at(&mut buf, offset).unwrap();
-            assert_eq!(buf.as_slice(), block.bytes.as_ref());
-        }
     }
 }

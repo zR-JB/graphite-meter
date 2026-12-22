@@ -4,12 +4,16 @@ use nix::{
     getsockopt_impl, libc, setsockopt_impl, sockopt_impl,
     sys::socket::{getsockopt, setsockopt, sockopt::RcvBuf},
 };
-use rustix::net::{RecvFlags, recv};
+use rustix::{
+    net::{RecvFlags, recv},
+    pipe::{PipeFlags, SpliceFlags, fcntl_setpipe_size, pipe_with, splice, tee},
+};
 use std::{
     future::Future,
     io,
     os::fd::{AsFd, OwnedFd},
     pin::Pin,
+    sync::Mutex,
     task::Context,
     time::Duration,
 };
@@ -353,71 +357,112 @@ pub fn set_notsent_lowat(socket: &impl AsFd, bytes: u32) -> bool {
         .is_ok()
 }
 
+/// A read-only copy of `block` in memory for `sendfile`.
+pub fn payload_file(block: &[u8]) -> Option<OwnedFd> {
+    use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+    use std::io::Write;
+
+    let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+    let mut file = std::fs::File::from(memfd_create(c"gm-payload", flags).ok()?);
+    file.write_all(block).ok()?;
+    let seals = SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL;
+    let _ = fcntl_add_seals(&file, seals);
+    Some(file.into())
+}
+
+fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let ends = pipe_with(PipeFlags::CLOEXEC)?;
+    // Without the room for every buffer it just holds less at a time.
+    let _ = fcntl_setpipe_size(&ends.1, 256 << 10);
+    Ok(ends)
+}
+
+/// The payload every plain transfer repeats, kept in a pipe. Duplicating a pipe and splicing the copy into a socket
+/// passes references to whole 32 KiB buffers, where `sendfile` takes and returns the payload page by page.
 #[derive(Debug)]
 pub struct SendBlock {
-    pub fd: OwnedFd,
-    tile_bytes: u64,
+    payload: OwnedFd,
+    duplicates: Mutex<Vec<Duplicate>>,
+}
+
+#[derive(Debug)]
+struct Duplicate {
+    read: OwnedFd,
+    write: OwnedFd,
+    held: usize,
 }
 
 impl SendBlock {
-    const TILES: u64 = 4;
+    const BYTES: usize = 1 << 20;
+    /// A Unix stream socket keeps a write of this size in one contiguous buffer.
+    const BUFFER: usize = 32 << 10;
 
-    pub fn new(block: &[u8]) -> Option<Self> {
-        use rustix::fs::{
-            FsWord, MemfdFlags, Mode, OFlags, SealFlags, fcntl_add_seals, memfd_create, open,
-            statfs,
-        };
-        use std::{fs::File, io::Write};
+    pub fn new(block: &[u8]) -> io::Result<Self> {
+        use std::io::Write;
 
-        if block.is_empty() {
-            return None;
+        let (read, write) = pipe()?;
+        let (mut near, far) = std::os::unix::net::UnixStream::pair()?;
+        let mut held = 0;
+        for chunk in block.chunks(Self::BUFFER).cycle() {
+            near.write_all(chunk)?;
+            let mut rest = chunk.len();
+            while rest > 0 {
+                match splice(&far, None, &write, None, rest, SpliceFlags::NONBLOCK) {
+                    Ok(n) => rest -= n,
+                    Err(rustix::io::Errno::AGAIN) => break,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            held += chunk.len() - rest;
+            if rest > 0 || held >= Self::BYTES {
+                break;
+            }
         }
-        let tile = |fd: OwnedFd| -> Option<OwnedFd> {
-            let mut file = File::from(fd);
-            for _ in 0..Self::TILES {
-                file.write_all(block).ok()?;
-            }
-            Some(file.into())
-        };
-        let tmp = ["/var/tmp", "/tmp"].into_iter().find_map(|dir| {
-            const RAMFS_MAGIC: FsWord = 0x8584_58f6u32 as FsWord;
-            let fs = statfs(dir).ok()?;
-            if fs.f_type == libc::TMPFS_MAGIC as FsWord || fs.f_type == RAMFS_MAGIC {
-                return None;
-            }
-            let fd = open(
-                dir,
-                OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )
-            .ok()?;
-            tile(fd)
-        });
-        let fd = tmp.or_else(|| {
-            let fd = memfd_create(
-                c"gm-payload",
-                MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-            )
-            .ok()?;
-            let fd = tile(fd)?;
-            let _ = fcntl_add_seals(
-                &fd,
-                SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL,
-            );
-            Some(fd)
-        })?;
-        Some(Self {
-            fd,
-            tile_bytes: block.len() as u64,
+        Ok(Self {
+            payload: read,
+            duplicates: Mutex::default(),
         })
     }
 
-    fn send(&self, socket: &impl AsFd, offset: &mut u64, len: u64) -> rustix::io::Result<usize> {
-        let len = len.min(Self::TILES * self.tile_bytes - *offset);
-        let n = rustix::fs::sendfile(socket, &self.fd, Some(offset), len as usize)?;
-        *offset %= self.tile_bytes;
-        Ok(n)
+    fn send(&self, socket: &impl AsFd, len: u64) -> io::Result<usize> {
+        let spare = lock(&self.duplicates).pop();
+        let mut duplicate = match spare {
+            Some(duplicate) => duplicate,
+            None => pipe().map(|(read, write)| Duplicate {
+                read,
+                write,
+                held: 0,
+            })?,
+        };
+        if duplicate.held == 0 {
+            duplicate.held = tee(
+                &self.payload,
+                &duplicate.write,
+                Self::BYTES,
+                SpliceFlags::NONBLOCK,
+            )?;
+        }
+        let len = len.min(duplicate.held as u64) as usize;
+        let sent = splice(
+            &duplicate.read,
+            None,
+            socket,
+            None,
+            len,
+            SpliceFlags::NONBLOCK,
+        );
+        if let Ok(n) = sent {
+            duplicate.held -= n;
+        }
+        lock(&self.duplicates).push(duplicate);
+        Ok(sent?)
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// What one [`BlockSender::refill`] queued, and whether the socket then refused more.
@@ -431,7 +476,6 @@ pub struct Refill {
 pub struct BlockSender<'a> {
     socket: TcpStream,
     block: &'a SendBlock,
-    offset: u64,
     previous_lowat: Option<u32>,
     paced: bool,
     opened: Instant,
@@ -459,7 +503,6 @@ impl<'a> BlockSender<'a> {
             previous_lowat: socket2::SockRef::from(&socket).tcp_notsent_lowat().ok(),
             socket,
             block,
-            offset: 0,
             paced,
             opened: Instant::now(),
             peak_rate: 0,
@@ -492,11 +535,7 @@ impl<'a> BlockSender<'a> {
         let goal = remaining.min(Self::MAX_REFILL);
         let mut bytes = 0;
         while bytes < goal {
-            let mut send = || {
-                Ok(self
-                    .block
-                    .send(&self.socket, &mut self.offset, goal - bytes)?)
-            };
+            let send = || self.block.send(&self.socket, goal - bytes);
             // A retry comes before the kernel reports room, so Tokio still holds the socket unwritable.
             let sent = if retried {
                 send()
@@ -630,15 +669,15 @@ mod tests {
     async fn a_block_sender_delivers_the_block_and_returns_the_socket_as_it_came() {
         let mut tile = vec![0; 64 << 10];
         getrandom::fill(&mut tile).unwrap();
-        let file = SendBlock::new(&tile).unwrap();
         let mut payload = tile.repeat(200);
         payload.extend_from_slice(&tile[..93]);
         for (lowat, rate) in [(u32::MAX, libc::c_ulong::MAX), (32 << 10, 256 << 20)] {
+            let block = SendBlock::new(&tile).unwrap();
             let (writer, mut reader) = loopback_pair().await;
             set_notsent_lowat(&writer, lowat);
             setsockopt(&writer, MaxPacingRate, &rate).unwrap();
             let limit = tcp_path_info(&writer).unwrap().max_pacing_rate;
-            let mut sender = BlockSender::new(writer, &file);
+            let mut sender = BlockSender::new(writer, &block);
             sender.paced |= rate == libc::c_ulong::MAX;
             let mut got = vec![0; payload.len()];
             let send = async {
@@ -665,12 +704,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_full_socket_wakes_its_sender_only_when_little_is_left_or_the_peer_goes() {
-        let file = SendBlock::new(&vec![0; 256 << 10]).unwrap();
+        let block = SendBlock::new(&vec![0; 256 << 10]).unwrap();
         let (writer, mut reader) = loopback_pair().await;
         socket2::SockRef::from(&reader)
             .set_recv_buffer_size(64 << 10)
             .unwrap();
-        let mut sender = BlockSender::new(writer, &file);
+        let mut sender = BlockSender::new(writer, &block);
         let mut queued = 0;
         loop {
             let refill = sender.refill(64 << 20).unwrap();
