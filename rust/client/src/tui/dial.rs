@@ -3,7 +3,7 @@ use super::paint::{Canvas, Dots};
 use crate::{
     format::MISSING,
     style::Palette,
-    text::{Color, Line},
+    text::{Color, Line, Style},
 };
 use ratatui_core::layout::Rect;
 use std::cell::RefCell;
@@ -145,14 +145,13 @@ impl Ring {
     }
 }
 
-/// A planned dial returns the space between the ends of the arc for the run key.
 pub fn draw(
     canvas: &mut Canvas,
     area: Rect,
     palette: &Palette,
     dial: &Dial,
     ring: &RefCell<Option<Ring>>,
-) -> Option<Rect> {
+) {
     let mut kept = ring.borrow_mut();
     let ring = Ring::for_area(area, &mut kept);
     let (cx, cy, radius, band) = (ring.cx, ring.cy, ring.radius, ring.band);
@@ -211,21 +210,6 @@ pub fn draw(
     }
     canvas.dots(&dots);
     let middle = area.y + (cy / CELL.1) as u16;
-    if matches!(dial.track, Track::Plan(_)) {
-        const WIDTH: u16 = 17;
-        stack(
-            canvas,
-            Rect::new(area.x, middle - 4, area.width, 7),
-            palette,
-            dial,
-        );
-        return Some(Rect::new(
-            area.x + (area.width - WIDTH) / 2,
-            (middle + 4).min(area.bottom() - 3),
-            WIDTH,
-            3,
-        ));
-    }
     let point = |fraction, reach| ring.point(fraction, reach);
     // The labels sit beyond the ticks, the half's over the crown and the others beside their ticks.
     for (index, tick) in dial.ticks.iter().enumerate() {
@@ -262,58 +246,58 @@ pub fn draw(
         area.width,
         &dial.note,
     );
-    None
 }
 
+/// A dial too small for its ring: the label over the figures, or one line.
 pub fn readout(canvas: &mut Canvas, area: Rect, palette: &Palette, dial: &Dial) {
-    if area.height < 8 {
-        let line = dial
-            .label
-            .clone()
-            .and(format!("  {}", dial.value), palette.value)
-            .and(format!(" {}", dial.unit), palette.muted);
-        canvas.center(area.x, area.y, area.width, &line);
-        canvas.center(area.x, area.y + 1, area.width, &dial.note);
+    let unit = Line::styled(&dial.unit, palette.muted);
+    let end = canvas.line(area.x, area.y, area.width, &dial.label);
+    if area.height < 4 {
+        let value = Line::styled(&dial.value, palette.value)
+            .and(" ", Style::default())
+            .with(unit);
+        canvas.line(
+            end + 2,
+            area.y,
+            area.right().saturating_sub(end + 2),
+            &value,
+        );
         return;
     }
-    let top = area.y + area.height.saturating_sub(7) / 2;
-    stack(canvas, Rect::new(area.x, top, area.width, 7), palette, dial);
-    canvas.center(
-        area.x,
-        (top + 7).min(area.bottom() - 1),
-        area.width,
-        &dial.note,
-    );
+    let style = value_style(palette, dial);
+    let mut x = area.x;
+    for (row, figure) in (1..).zip(figures(&dial.value)) {
+        x = canvas.line(
+            area.x,
+            area.y + row,
+            area.width,
+            &Line::styled(figure, style),
+        );
+    }
+    canvas.line(x + 1, area.y + 3, area.right().saturating_sub(x + 1), &unit);
+}
+
+fn value_style(palette: &Palette, dial: &Dial) -> Style {
+    if dial.value == MISSING {
+        palette.muted
+    } else {
+        palette.text
+    }
 }
 
 fn stack(canvas: &mut Canvas, area: Rect, palette: &Palette, dial: &Dial) {
     canvas.center(area.x, area.y, area.width, &dial.label);
-    let rows = figures(&dial.value);
-    let width = rows
-        .iter()
-        .map(|row| crate::text::width(row))
-        .max()
-        .unwrap_or(0) as u16;
-    let style = if dial.value == MISSING {
-        palette.muted
-    } else {
-        palette.text
-    };
-    for (index, row) in rows.iter().enumerate() {
-        let x = area.x + area.width.saturating_sub(width) / 2;
-        canvas.line(
-            x,
-            area.y + 2 + index as u16,
-            width,
-            &Line::styled(row, style),
+    let style = value_style(palette, dial);
+    for (row, figure) in (2..).zip(figures(&dial.value)) {
+        canvas.center(
+            area.x,
+            area.y + row,
+            area.width,
+            &Line::styled(figure, style),
         );
     }
-    canvas.center(
-        area.x,
-        area.y + 6,
-        area.width,
-        &Line::styled(&dial.unit, palette.muted),
-    );
+    let unit = Line::styled(&dial.unit, palette.muted);
+    canvas.center(area.x, area.y + 6, area.width, &unit);
 }
 
 /// Draws `text` in figures three rows tall with heavy lines, a cell between them. Characters without one are skipped.

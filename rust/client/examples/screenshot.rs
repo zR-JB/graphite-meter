@@ -178,7 +178,11 @@ fn console(palette: Palette) -> Buffer {
         at += duration;
         let moved = |dir: Stage, peak: f64, bytes: u64| {
             (stage == dir).then_some(Throughput {
-                rate: Some(Rate { mean: RATE, peak }),
+                rate: Some(Rate {
+                    mean: RATE,
+                    peak,
+                    stability: Some(0.996),
+                }),
                 bytes,
             })
         };

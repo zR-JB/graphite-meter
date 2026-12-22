@@ -211,6 +211,7 @@ export function createLive(app: App) {
   const focused = computed(() =>
     run.details()?.servers.find((entry) => entry.server.id === focus()),
   );
+  const ready = computed(() => run.phase() === "idle" && run.plan() === null);
   const summaries = computed<Partial<Record<Stage, LatencySummary | null>>>(() => {
     const saved = focused()?.latencyByStage;
     if (run.phase() === "complete" && saved) return saved;
@@ -411,7 +412,7 @@ export function createLive(app: App) {
     stages,
     shownState,
     reason,
-    ready: computed(() => run.phase() === "idle" && run.plan() === null),
+    ready,
     preparation,
     latencyStages,
     shownPlan,

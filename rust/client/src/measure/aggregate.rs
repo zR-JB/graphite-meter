@@ -12,6 +12,8 @@ use std::{
 const MIN_EVIDENCE: Duration = Duration::from_millis(800);
 /// A peak window spans at least this much on every clock.
 const MIN_PEAK: Duration = Duration::from_millis(500);
+/// Rate stability compares rates over this long.
+const BUCKET: f64 = 0.25;
 /// A result keeps this many latest intervals, and the view this many speed changes per stage and direction.
 pub const MAX_INTERVALS: usize = 128;
 
@@ -108,6 +110,44 @@ pub struct Interval {
 struct Peaks {
     combined: Dir<f64>,
     servers: Vec<Dir<f64>>,
+    spread: Dir<Spread>,
+}
+
+/// Holds the running moments of an interval's 250 ms rates.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Spread {
+    bytes: f64,
+    seconds: f64,
+    count: f64,
+    mean: f64,
+    squares: f64,
+}
+
+impl Spread {
+    fn add(&mut self, rate: f64, mut seconds: f64) {
+        while seconds > 0.0 {
+            let part = seconds.min(BUCKET - self.seconds);
+            self.bytes += rate * part;
+            self.seconds += part;
+            seconds -= part;
+            if self.seconds < BUCKET - 1e-9 {
+                return;
+            }
+            self.count += 1.0;
+            let bucket = self.bytes / BUCKET;
+            let off = bucket - self.mean;
+            self.mean += off / self.count;
+            self.squares += off * (bucket - self.mean);
+            (self.bytes, self.seconds) = (0.0, 0.0);
+        }
+    }
+
+    fn stability(self) -> f64 {
+        if self.count < 2.0 || self.mean <= 0.0 {
+            return 0.0;
+        }
+        (1.0 - (self.squares / self.count).sqrt() / self.mean).max(0.0)
+    }
 }
 
 impl Peaks {
@@ -129,6 +169,8 @@ impl Peaks {
 pub struct Rate {
     pub mean: f64,
     pub peak: f64,
+    /// The combined rate's steadiness from 0 to 1. A server's own rate has none.
+    pub stability: Option<f64>,
 }
 
 impl Rate {
@@ -136,6 +178,7 @@ impl Rate {
         (mean > 0.0 && span >= MIN_EVIDENCE).then_some(Self {
             mean,
             peak: peak.max(mean),
+            stability: None,
         })
     }
 }
@@ -286,11 +329,12 @@ impl Aggregate {
                 Direction::Down => window.end.duration_since(window.start),
                 Direction::Up => window.shortest(),
             };
-            Rate::measured(
-                window.rates[direction]?,
-                interval.peaks.combined[direction],
-                span,
-            )
+            let peaks = &interval.peaks;
+            let rate = Rate::measured(window.rates[direction]?, peaks.combined[direction], span)?;
+            Some(Rate {
+                stability: Some(peaks.spread[direction].stability()),
+                ..rate
+            })
         })
     }
 
@@ -344,6 +388,7 @@ impl Aggregate {
         let peaks = Arc::new(Peaks {
             combined: Dir::default(),
             servers: vec![Dir::default(); participants.len()],
+            spread: Dir::default(),
         });
         let interval = Interval {
             reason,
@@ -398,6 +443,14 @@ impl Open {
         {
             Arc::make_mut(&mut interval.peaks).record(&peak);
             self.peak_from = boundary.clone();
+        }
+        let spread = &mut Arc::make_mut(&mut interval.peaks).spread;
+        for &direction in stage.directions() {
+            let span = match direction {
+                Direction::Down => sample.end.duration_since(sample.start),
+                Direction::Up => sample.shortest(),
+            };
+            spread[direction].add(sample.rates[direction].unwrap_or(0.0), span.as_secs_f64());
         }
         interval.end = boundary.at;
         interval.window = Some(full);
@@ -532,5 +585,14 @@ mod tests {
             });
         }
         assert_eq!(aggregate.total(Direction::Up), 500 + 200 + 200 + 200);
+    }
+
+    #[test]
+    fn stability_compares_250_ms_rates_whatever_the_boundaries() {
+        let mut spread = Spread::default();
+        for (rate, seconds) in [(100.0, 0.1), (100.0, 0.15), (300.0, 0.25), (900.0, 0.1)] {
+            spread.add(rate, seconds);
+        }
+        assert!((spread.stability() - 0.5).abs() < 1e-9);
     }
 }

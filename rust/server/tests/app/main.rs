@@ -54,7 +54,7 @@ fn request(method: &str, uri: &str) -> Builder {
     Request::builder()
         .method(method)
         .uri(uri)
-        .header("host", "speed.example")
+        .header("host", "speed.example:7246")
 }
 
 fn empty(builder: Builder) -> Request<Full<Bytes>> {

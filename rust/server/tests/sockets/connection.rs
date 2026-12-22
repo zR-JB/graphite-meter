@@ -152,17 +152,22 @@ async fn connections_beyond_a_client_share_are_closed_unserved() {
 #[tokio::test]
 async fn discovery_names_the_bound_port_of_a_listener_configured_with_port_zero() {
     let server = start(&[]).await;
-    let port = server.address.port();
-    let preflight: serde_json::Value =
-        serde_json::from_slice(&server.get("/preflight").await.body).unwrap();
-    let target = &preflight["capabilities"]["throughput"][0];
-    assert_eq!(target["baseUrl"], format!("http://test:{port}"));
-    let servers: serde_json::Value =
-        serde_json::from_slice(&server.get("/servers").await.body).unwrap();
+    let origin = format!("http://test:{}", server.address.port());
+    let mut proxy = server.connect().await;
+    let mut document = async |path: &str| -> serde_json::Value {
+        let head = "Host: test\r\nX-Forwarded-Proto: http";
+        proxy
+            .send(&format!("GET {path} HTTP/1.1\r\n{head}\r\n\r\n"))
+            .await;
+        serde_json::from_slice(&proxy.answer().await.unwrap().body).unwrap()
+    };
+    let preflight = document("/preflight").await;
     assert_eq!(
-        servers["servers"][0]["additionalOrigins"][0],
-        format!("http://test:{port}")
+        preflight["capabilities"]["throughput"][0]["baseUrl"],
+        origin
     );
+    let servers = document("/servers").await;
+    assert_eq!(servers["servers"][0]["additionalOrigins"][0], origin);
 }
 
 #[tokio::test]

@@ -59,13 +59,16 @@ transfers** measures them under load. Enable both to see [added latency](docs/ME
 
 </div>
 
-[Download the client](https://github.com/zR-JB/graphite-meter/releases/latest) for Linux or Windows on amd64
-or arm64. Add `--report` for a single noninteractive test.
+The same test, readings and definitions without a browser. On Linux, fetch the static binary and start it:
 
 ```sh
-graphite-meter-client --url http://192.168.1.20:7246
-graphite-meter-client --url https://meter.example.net --server frankfurt --server amsterdam --report
+curl -fL https://github.com/zR-JB/graphite-meter/releases/download/v0.14.14/graphite-meter-client_0.14.14_linux_amd64.tar.gz | tar -xz
+./graphite-meter-client_0.14.14_linux_amd64/graphite-meter-client --url http://SERVER_IP:7246
 ```
+
+[Other downloads](https://github.com/zR-JB/graphite-meter/releases/latest) cover Windows and arm64. Add
+`--report` for a single test that prints its result and exits, and `--server` up to four times to measure
+[several servers](docs/TERMINAL.md#flags) at once.
 
 ## Settings and History
 

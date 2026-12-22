@@ -47,9 +47,10 @@ impl App {
             HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'")
         } else {
             // Every served app response carries the policy: a worker runs under its own script's, not the page's.
-            let policy = self.assets.policy(
-                &self.connect_sources(&self.preflight(request), secure(request, endpoint, peer)),
-            );
+            let policy = self.assets.policy(&self.connect_sources(
+                &self.preflight(request, endpoint),
+                secure(request, endpoint, peer),
+            ));
             HeaderValue::from_str(&policy).expect("policies hold ASCII origins")
         };
         headers.insert(header::CONTENT_SECURITY_POLICY, policy);

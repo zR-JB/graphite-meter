@@ -69,8 +69,8 @@ Invalid settings stop startup with status 1.
 | `SSL_CERT_FILE`, `SSL_CERT_DIR`         | _env only_                             | the system's     | CA roots for OIDC requests. `SSL_CERT_FILE` replaces the system bundle and `SSL_CERT_DIR`, a `:`-separated list, the system directories; each one unset keeps the system's. |
 
 - Listener addresses must differ except for port 0 (automatic). Advertise at least one throughput path.
-  Set `GM_H*_PUBLIC_ORIGIN` when the advertised host or port differs from the requested host and listener
-  port. Publish HTTP/3 on the same TCP and UDP port.
+  Set `GM_H*_PUBLIC_ORIGIN` when a listener's public host or port differs from the requested host and listener
+  port. Direct HTTP/1.1 follows the requested port by itself. Publish HTTP/3 on the same TCP and UDP port.
 - Limits must be positive. Per-client limits cannot exceed global limits, sessions cannot exceed
   measurements and session lifetime must cover operation lifetime.
 - Authentication settings require a matching mode. Choose one source per secret. Password hashes must use

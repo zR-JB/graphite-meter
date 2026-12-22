@@ -19,19 +19,13 @@
       user-select: none;
     }
   }
-  /* An explained word is read, not pressed: the help cursor, whatever its row's cursor is. */
-  [data-tip]:not(button, a, label, [role="switch"]) {
-    cursor: help;
-  }
-  [data-tip="term"] {
-    text-decoration: underline dotted color-mix(in srgb, currentColor 50%, transparent);
-    text-decoration-thickness: 1px;
-    text-underline-offset: 3px;
-  }
   @media (hover: hover) {
     [data-tip]:not(.btn):is(:hover, :focus-visible) {
       color: var(--text);
-      text-decoration-color: currentColor;
+    }
+    [data-tip="term"]:is(:hover, :focus-visible) {
+      text-decoration: underline 1px;
+      text-underline-offset: 3px;
     }
   }
   /* Forced colors drop the selected wash; the system's selection colors mark a pressed segment. */

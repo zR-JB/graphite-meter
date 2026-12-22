@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Record and check which release and which sources the README screenshots show (docs/assets/screenshots.json),
-and keep the README captions naming that release.
+and keep the captions and download commands beside them naming that release.
 
     python3 scripts/ci/screenshots.py stamp TAG
     python3 scripts/ci/screenshots.py check TAG
@@ -19,9 +19,10 @@ from pathlib import Path
 from workspace import ROOT, VERSION
 
 RECORD = Path("docs/assets/screenshots.json")
-README = Path("README.md")
+PAGES = (Path("README.md"), Path("docs/TERMINAL.md"))
 RENDER = "screenshots"  # the mise task that renders the images; CI only checks them
-CAPTION = re.compile(r"(?m)^(<sub>(?:Browser app|Terminal client) )(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?=[ .<])")
+NAMED = re.compile(r"(?m)(^<sub>(?:Browser app|Terminal client) |/releases/download/v|graphite-meter-client_)"
+                   r"(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?=[ ./_<])")
 # What draws the images: the browser app and its build, the terminal client, the pipeline and its harness.
 SOURCES = ("client/src", "client/public", "client/index.html", "client/build.ts", "client/bundle.ts", "client/auth",
            "client/bun.lock", "client/e2e/browsers.ts", "client/e2e/fleet.ts", "client/e2e/webview.ts",
@@ -55,8 +56,9 @@ def version_of(tag: str) -> str:
 def stamp(tag: str, root: Path = ROOT) -> None:
     record = {"version": version_of(tag), "ui_hash": ui_hash(root)}
     (root / RECORD).write_text(json.dumps(record, indent=2) + "\n")
-    readme = root / README
-    readme.write_text(CAPTION.sub(rf"\g<1>{record['version']}", readme.read_text()))
+    for page in PAGES:
+        if (path := root / page).exists():
+            path.write_text(NAMED.sub(rf"\g<1>{record['version']}", path.read_text()))
 
 
 def stale(tag: str, root: Path = ROOT) -> str | None:
@@ -67,8 +69,9 @@ def stale(tag: str, root: Path = ROOT) -> str | None:
         record = {}
     if record != {"version": version_of(tag), "ui_hash": ui_hash(root)}:
         return f"Screenshots are stale: run mise run {RENDER} {tag} and merge it before releasing"
-    if captions := {match[2] for match in CAPTION.finditer((root / README).read_text())} - {record["version"]}:
-        return f"README captions name {', '.join(sorted(captions))}: run mise run {RENDER} {tag}"
+    text = "\n".join((root / page).read_text() for page in PAGES if (root / page).exists())
+    if named := {match[2] for match in NAMED.finditer(text)} - {record["version"]}:
+        return f"The README or terminal guide names {', '.join(sorted(named))}: run mise run {RENDER} {tag}"
     return None
 
 

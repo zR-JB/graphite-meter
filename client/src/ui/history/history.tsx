@@ -376,9 +376,9 @@ export function HistoryWorkspace(props: {
               <p>Run a test to save it here.</p>
             ) : (
               [
-                <p>Saving is paused.</p>,
+                <p>Without saving, each test replaces the last.</p>,
                 <button class="btn btn-accent" type="button" onclick={resume}>
-                  Resume saving
+                  Save results in this browser
                 </button>,
               ]
             ))}

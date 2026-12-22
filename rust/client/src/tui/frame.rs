@@ -517,7 +517,7 @@ impl App {
 
     fn connect_card(&self, canvas: &mut Canvas, area: Rect) {
         let palette = &self.palette;
-        let inner = self.card_over(canvas, area, 13);
+        let inner = self.card_over(canvas, area, 12);
         canvas.line(
             inner.x,
             inner.y,
@@ -535,7 +535,7 @@ impl App {
                 );
             }
         };
-        let lead = "Enter the address of your Graphite Meter server, or paste it.";
+        let lead = "For example 192.168.1.20:7246 or meter.example.net";
         message(canvas, 2, lead, palette.muted);
         let field = Rect::new(inner.x, inner.y + 4, inner.width, 1);
         canvas.fill(field, palette.raised);
@@ -579,21 +579,13 @@ impl App {
                 palette.hover,
             );
         }
-        let remember = Line::styled("Remember this server  ", palette.text)
-            .with(self.switch_mark(self.remembering));
+        let remember = self
+            .cap("tab", "", false)
+            .and(" Remember this server", palette.text);
         canvas.line(switch.x, switch.y, switch.width, &remember);
-        canvas.right(
-            switch.x,
-            switch.y,
-            switch.width,
-            &Line::styled("tab", palette.muted),
-        );
+        let mark = self.switch_mark(self.remembering);
+        canvas.right(switch.x, switch.y, switch.width, &mark);
         canvas.hit(switch, Target::Remember);
-        let keys = Line::styled("enter", palette.text)
-            .and(" connects    ", palette.muted)
-            .and("esc", palette.text)
-            .and(" closes", palette.muted);
-        canvas.line(inner.x, inner.y + 10, inner.width, &keys);
     }
 
     /// The sign-in card: the code to match, the time waited and left, and the page's address as a link.
@@ -822,6 +814,7 @@ impl App {
                 for (label, value) in facts {
                     sheet.detail(label, value);
                 }
+                sheet.detail("Duration", format::duration(result.measured));
             }
         }
         sheet.heading("Build");

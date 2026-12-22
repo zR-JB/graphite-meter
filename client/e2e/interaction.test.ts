@@ -336,7 +336,7 @@ test.chrome(
     await expect(tip(page)).toHaveCount(0);
 
     await page.button(/start over$/).click();
-    await expect(page.locator(".connection")).toBeVisible();
+    await expect(page.locator(".plan-ring")).toBeVisible();
     await page.button("Start test").click();
     await expect(page.locator(".latency-panel .live-profile")).toBeVisible();
   },
@@ -709,12 +709,10 @@ test("starting over from the logo clears the live dial and plots even after idle
   await expect(phase(page, "idle")).toHaveCount(1);
   await expect(runButton(page, "Start test")).toBeVisible();
   await expect(page.locator(".plan-ring")).toBeVisible();
-  await expect(page.locator(".record[inert], .latency-panel[inert]")).toHaveCount(2);
-  expect(await page.evaluate(() => !!document.activeElement?.closest("[inert]"))).toBe(false);
   const painted = () =>
     page
       .locator(
-        ".record, .record *, .latency-panel, .latency-panel *, .live, .gauge-ticks, .result-layer, .dial-choices, .chip-bar, .phase-toast, .horizon canvas",
+        ".record, .record *, .live, .gauge-ticks, .result-layer, .dial-choices, .chip-bar, .phase-toast, .horizon canvas",
       )
       .all((nodes: Element[]) =>
         nodes
@@ -731,8 +729,7 @@ test("starting over from the logo clears the live dial and plots even after idle
 test("Start and the duration presets stay usable across layouts and latency changes", async (page) => {
   await open(page, home.http);
   await ready(page);
-  const paths = page.locator(".connection dl > div");
-  await expect(paths).toHaveCount(3);
+  await expect(page.locator('.lane[data-tone="latency"] .center-marker')).toBeVisible();
   const start = page.button("Start test");
   for (const [width, height] of [
     [320, 568],
@@ -745,20 +742,12 @@ test("Start and the duration presets stay usable across layouts and latency chan
       .poll(() =>
         start.evaluate((key: HTMLElement) => {
           const r = key.getBoundingClientRect();
-          const estimate = document
-            .querySelector(".gauge-face .terminal-number")!
-            .getBoundingClientRect();
           const x = r.x + r.width / 2;
           return (
-            (r.left > estimate.right ||
-              (r.top >= estimate.bottom && Math.abs(x - (estimate.x + estimate.width / 2)) <= 1)) &&
             r.bottom <= innerHeight &&
             r.top >= 0 &&
             key.contains(document.elementFromPoint(x, r.y + r.height / 2)) &&
-            [...document.querySelectorAll(".record, .latency-panel")].every(
-              (el) =>
-                !el.checkVisibility({ visibilityProperty: true }) && el.closest("[inert]") !== null,
-            )
+            !document.querySelector(".record")!.checkVisibility()
           );
         }),
       )
@@ -785,7 +774,6 @@ test("Start and the duration presets stay usable across layouts and latency chan
   await expect(lanes).toHaveCount(3);
   await page.getByRole("switch", { name: /^Latency stage/ }).click();
   await expect(lanes).toHaveCount(2);
-  await expect(paths).toHaveCount(3);
   await openSettings(page);
   await expect(edit).toHaveAttribute("aria-expanded", "false");
   await expect(edit).toHaveAttribute("aria-pressed", "true");
@@ -794,7 +782,6 @@ test("Start and the duration presets stay usable across layouts and latency chan
     "12 s",
   );
   await settings.locator("label.switch", { hasText: "Latency during transfers" }).click();
-  await expect(paths).toHaveCount(1);
   await expect(lanes).toHaveCount(0);
 });
 

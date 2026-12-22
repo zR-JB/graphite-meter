@@ -6,7 +6,7 @@ import { For, Show } from "../../lib/dom";
 import { Glide, handoff, reducedMotion } from "../../lib/motion";
 import { computed, effect, signal, type Read } from "../../lib/signal";
 import { fmtAddedMs, fmtLatency, fmtTick, MISSING } from "../../view/format";
-import { POPULATION, reasonLabel, STAGE, STAGE_STATE, TIP } from "../../view/words";
+import { POPULATION, reasonLabel, serverLabel, STAGE, STAGE_STATE, TIP } from "../../view/words";
 import { announceChanges } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { tipGroup } from "../kit/rove";
@@ -447,8 +447,15 @@ export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolea
   const lanes = computed(() => {
     const next = live.latencyStages().map((stage, index) => {
       const active = runningStage(live.states()[stage]);
-      const summary = live.summaries()[stage] ?? null;
-      const current = active ? newest(stage) : null;
+      // Before a test the idle row reads the connection as it is now.
+      const summary =
+        (live.ready() && stage === "latency" ? app.idle.summary() : live.summaries()[stage]) ??
+        null;
+      const current = active
+        ? newest(stage)
+        : live.ready() && stage === "latency"
+          ? live.replies().rttMs
+          : null;
       const failure = notes()[stage];
       const previous = shown[index];
       if (
@@ -494,10 +501,13 @@ export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolea
   const several = computed(() => servers().length > 1);
   const head = computed<LanesHead>(() => {
     const text = failure();
-    return text ? { kind: "failure", text } : several() ? picker : NONE;
+    if (text) return { kind: "failure", text };
+    if (several()) return picker;
+    const only = servers()[0];
+    return only ? { kind: "source", text: serverLabel(only) } : NONE;
   });
   return (
-    <div class="live-profile">
+    <div class={() => (live.ready() ? "live-profile resting" : "live-profile")}>
       <LatencyProfileView
         lanes={lanes}
         variant="bare"

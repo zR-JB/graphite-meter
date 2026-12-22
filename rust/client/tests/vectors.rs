@@ -96,6 +96,7 @@ fn expected(value: &Value) -> Option<Rate> {
     Some(Rate {
         mean: rate("bytesPerSec")?,
         peak: rate("peakBytesPerSec")?,
+        stability: None,
     })
 }
 
@@ -147,7 +148,10 @@ fn aggregation() {
                 "{name}: {field} bytes"
             );
             assert_eq!(
-                aggregate.result(direction),
+                aggregate.result(direction).map(|rate| Rate {
+                    stability: None,
+                    ..rate
+                }),
                 expected(&case["result"][field]),
                 "{name}: {field}"
             );

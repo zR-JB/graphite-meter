@@ -504,8 +504,8 @@ impl App {
             Route::UploadProgress => self.progress(&request, peer, connection, exchange)?,
             Route::Probe => self.probe(peer, connection.endpoint),
             Route::Lease => self.lease(request, peer).await,
-            Route::Preflight => response::json_of(&self.preflight(&request)),
-            Route::Servers => self.catalog(&request),
+            Route::Preflight => response::json_of(&self.preflight(&request, connection.endpoint)),
+            Route::Servers => self.catalog(&request, connection.endpoint),
             Route::UploadCheckpoint => self.checkpoint(&request, peer),
         };
         Ok(Outcome::Response(response))

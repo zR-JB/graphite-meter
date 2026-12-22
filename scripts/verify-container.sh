@@ -36,8 +36,7 @@ for _ in $(seq 30); do
     sleep 1
 done
 
-origin="http://127.0.0.1:7246"
-curl -fsS "$base/preflight" | jq -e --arg origin "$origin" --arg version "$version" '
+curl -fsS "$base/preflight" | jq -e --arg origin "$base" --arg version "$version" '
   .engineVersion == $version and (.generation | type == "string" and length > 0)
   and .capabilities.throughput == [{"baseUrl": $origin, "transport": "fetch-stream", "protocol": "http1"}]
   and .capabilities.latency == [{"baseUrl": $origin, "transport": "websocket"}]

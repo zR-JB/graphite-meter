@@ -51,6 +51,36 @@ async fn the_preflight_matches_the_golden_document_with_a_fixed_generation() {
 }
 
 #[tokio::test]
+async fn a_remapped_listener_is_advertised_where_the_client_reached_it() {
+    let first = async |app: &App, host: &str, proxied: bool| {
+        let mut request = Request::get("/preflight").header("host", host);
+        if proxied {
+            request = request.header("x-forwarded-proto", "https");
+        }
+        let document = json(send(app, Endpoint::H1, empty(request)).await).await;
+        document["capabilities"]["throughput"][0]["baseUrl"].clone()
+    };
+    let plain = &app(&[]);
+    for (host, origin) in [
+        ("192.0.2.1:8080", "http://192.0.2.1:8080"),
+        ("speed.example", "http://speed.example"),
+        ("[2001:db8::1]:8080", "http://[2001:db8::1]:8080"),
+        ("speed.example:0", "http://speed.example:7246"),
+    ] {
+        assert_eq!(first(plain, host, false).await, origin);
+    }
+    assert_eq!(
+        first(plain, "speed.example:8443", true).await,
+        "http://speed.example:7246"
+    );
+    let named = &app(&[("GM_H1_PUBLIC_ORIGIN", "http://meter.example:80")]);
+    assert_eq!(
+        first(named, "192.0.2.1:8080", false).await,
+        "http://meter.example"
+    );
+}
+
+#[tokio::test]
 async fn servers_publishes_the_catalog_with_self_approving_its_own_targets() {
     let catalog = r#"{"defaultSelection": ["self", "fra"], "servers": [{"id": "fra", "url": "https://fra.example.net",
         "name": "Frankfurt", "location": "fra", "additionalOrigins": ["https://transfer.example.net:8443"]}]}"#;
