@@ -356,7 +356,8 @@ for (const [width, height] of [
       });
       await expect(settings.locator(".server-preflight")).toHaveCount(4, { timeout: 30_000 });
       await page.evaluate(settled);
-      expect(await page.evaluate("window.shift")).toBeLessThan(0.01);
+      // Four servers' states swapping text in place add up to 0.011; one inserted row is 0.03.
+      expect(await page.evaluate("window.shift")).toBeLessThan(0.02);
     },
   );
 
