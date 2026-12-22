@@ -1432,31 +1432,45 @@
       font: var(--role-control);
     }
   }
-  @container chip (width < 100px) {
-    .chip-row > .switch-slot {
-      display: none;
-    }
-    .transfer-stage {
-      display: none;
-    }
-    .phone-stage {
-      display: inline;
-    }
-  }
   @container chip (width < 116px) {
     .chip-row {
-      grid-template-columns: auto minmax(0, max-content);
+      grid-template-columns: repeat(2, minmax(0, max-content));
       column-gap: var(--space-1);
       justify-content: center;
       justify-items: center;
       --switch-thumb: 10px;
       & > :is(.switch-track, .switch-slot) {
         grid-row: 1;
+        justify-self: end;
+      }
+      & > :is(.switch-track, .switch-slot) + .chip-label {
+        justify-self: start;
       }
       & > .chip-tag {
         grid-column: 1 / -1;
         text-align: center;
       }
+    }
+  }
+  @container chip (width < 100px) {
+    .chip-row:has(> .switch-slot) {
+      grid-template-columns: minmax(0, 1fr);
+      & > .switch-slot {
+        display: none;
+      }
+      & > :is(.chip-label, .chip-tag) {
+        grid-column: 1;
+        text-align: center;
+      }
+      & > .chip-label {
+        justify-self: center;
+      }
+    }
+    .transfer-stage {
+      display: none;
+    }
+    .phone-stage {
+      display: inline;
     }
   }
   @container chip (width < 89px) {

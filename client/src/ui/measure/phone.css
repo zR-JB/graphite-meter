@@ -160,6 +160,9 @@
         grid-column: 1;
         text-align: center;
       }
+      & > .chip-label {
+        justify-self: center;
+      }
     }
     & .switch-slot {
       display: none;
