@@ -40,9 +40,12 @@ class ScreenshotRecordTests(unittest.TestCase):
             readme.write_text(readme.read_text() + "not drawn\n")
             self.assertIsNone(stale("v1.2.3", root), "a file nothing draws from changes nothing")
             readme.write_text("<sub>Terminal client 1.2.2.</sub>\n")
-            self.assertEqual(stale("v1.2.3", root), "README captions name 1.2.2: run mise run screenshots v1.2.3")
+            self.assertEqual(stale("v1.2.3", root), "The README or terminal guide names 1.2.2: run mise run screenshots v1.2.3")
+            command = "/releases/download/v{0}/graphite-meter-client_{0}_linux_amd64.tar.gz | tar -xz\n"
+            (root / "docs/TERMINAL.md").write_text(command.format("1.2.2"))
             stamp("v1.2.3", root)
             self.assertEqual(readme.read_text(), "<sub>Terminal client 1.2.3.</sub>\n", "a version ending the sentence")
+            self.assertEqual((root / "docs/TERMINAL.md").read_text(), command.format("1.2.3"))
             stamp("v1.2.3", root)
             self.assertIsNone(drifted(root), "pull requests are not warned while the sources still draw the images")
             view.write_text("export const title = 'Graphite';\n")
