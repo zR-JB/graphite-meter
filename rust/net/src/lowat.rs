@@ -292,10 +292,15 @@ pub struct BulkReceiver {
     previous_lowat: libc::c_int,
     lowat: libc::c_int,
     tick: Pin<Box<Sleep>>,
+    every: Duration,
+    received: Instant,
 }
 
 impl BulkReceiver {
     const TICK: Duration = Duration::from_millis(16);
+    /// A faster lane outruns the cache and its low mark within a full tick.
+    const FAST_TICK: Duration = Duration::from_millis(4);
+    const FAST_BYTES_PER_SEC: u64 = 32 << 20;
     const LOW: u64 = 1 << 20;
 
     pub fn new(socket: TcpStream) -> io::Result<Self> {
@@ -305,14 +310,16 @@ impl BulkReceiver {
             previous_lowat: lowat,
             lowat,
             tick: Box::pin(tokio::time::sleep(Duration::ZERO)),
+            every: Self::TICK,
+            received: Instant::now(),
         })
     }
 
-    fn next_tick() -> Instant {
+    fn next_tick(every: Duration) -> Instant {
         static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
         let epoch = *EPOCH.get_or_init(Instant::now);
-        let ticks = epoch.elapsed().as_millis() / Self::TICK.as_millis() + 1;
-        epoch + Self::TICK * ticks as u32
+        let ticks = epoch.elapsed().as_millis() / every.as_millis() + 1;
+        epoch + every * ticks as u32
     }
 
     /// Waits for the next batch and discards it; `None` is the peer's end. A quiet tick yields zero.
@@ -322,7 +329,7 @@ impl BulkReceiver {
             setsockopt(&self.socket, ReadLowWater, &lowat)?;
             self.lowat = lowat;
         }
-        self.tick.as_mut().reset(Self::next_tick());
+        self.tick.as_mut().reset(Self::next_tick(self.every));
         tokio::select! {
             biased;
             ready = self.socket.readable() => {
@@ -336,7 +343,17 @@ impl BulkReceiver {
         }
         match discard(&self.socket, remaining) {
             Ok(0) => Ok(None),
-            Ok(n) => Ok(Some(n as u64)),
+            Ok(n) => {
+                let bytes = n as u64;
+                let since = std::mem::replace(&mut self.received, Instant::now()).elapsed();
+                let rate = bytes * 1_000_000 / (since.as_micros() as u64).max(1);
+                self.every = if rate > Self::FAST_BYTES_PER_SEC {
+                    Self::FAST_TICK
+                } else {
+                    Self::TICK
+                };
+                Ok(Some(bytes))
+            }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(Some(0)),
             Err(error) => Err(error),
         }
@@ -479,7 +496,8 @@ pub struct BlockSender<'a> {
     previous_lowat: Option<u32>,
     paced: bool,
     opened: Instant,
-    peak_rate: u64,
+    rate: u64,
+    limit: libc::c_ulong,
     drained_at: Option<Instant>,
     retry_at: Option<Instant>,
 }
@@ -492,6 +510,8 @@ impl<'a> BlockSender<'a> {
     const MAX_REFILL: u64 = 4 << 20;
     const OPENING: Duration = Duration::from_secs(2);
     const MAX_RETRY: Duration = Duration::from_millis(20);
+    /// Flight up to this never counts as a standing queue.
+    const SMALL_FLIGHT: u64 = 384 << 10;
 
     pub fn new(socket: TcpStream, block: &'a SendBlock) -> Self {
         let paced = tcp_path_info(&socket).is_ok_and(|info| {
@@ -505,7 +525,8 @@ impl<'a> BlockSender<'a> {
             block,
             paced,
             opened: Instant::now(),
-            peak_rate: 0,
+            rate: 0,
+            limit: PACING_RATE,
             drained_at: None,
             retry_at: None,
         }
@@ -516,7 +537,7 @@ impl<'a> BlockSender<'a> {
         let mut high = Self::HIGH;
         let mut retry_at = None;
         if let Ok(info) = tcp_path_info(&self.socket) {
-            self.drain_opening(&info)?;
+            self.pace(&info)?;
             // Flight beyond the path's own capacity already holds memory; a refill still lasts ten milliseconds.
             let excess = info
                 .flight_bytes
@@ -563,33 +584,49 @@ impl<'a> BlockSender<'a> {
         }
     }
 
-    /// Slow start overshoots into a standing queue. Sending at half the path's rate until the excess has left drains
-    /// it before it costs a series of losses.
-    fn drain_opening(&mut self, info: &TcpPathInfo) -> io::Result<()> {
+    /// Flight beyond the path's capacity only stands in a queue, where it costs memory, delay and in the end losses.
+    /// Sending a little below the path's rate shrinks it; slow start's overshoot drains at half the rate at once.
+    fn pace(&mut self, info: &TcpPathInfo) -> io::Result<()> {
         let now = Instant::now();
         if self.drained_at.is_some_and(|at| now >= at) {
             self.end_drain()?;
         }
-        let opening = Self::OPENING.max(Duration::from_micros(info.min_rtt_us * 16));
-        if !self.paced || self.drained_at.is_some() || now - self.opened > opening {
+        if !self.paced || self.drained_at.is_some() {
             return Ok(());
         }
-        self.peak_rate = self.peak_rate.max(info.delivery_bytes_per_sec);
-        let bdp = self.peak_rate * info.min_rtt_us / 1_000_000;
+        self.rate = info.delivery_bytes_per_sec.max(self.rate - self.rate / 64);
+        let bdp = self.rate * info.min_rtt_us / 1_000_000;
+        let opening = Self::OPENING.max(Duration::from_micros(info.min_rtt_us * 16));
         // The delay that also ends slow start in HyStart.
         let delayed = info.min_rtt_us + (info.min_rtt_us / 8).clamp(4_000, 16_000);
-        if info.rtt_us > delayed && info.flight_bytes > (bdp * 5 / 4).max(384 << 10) {
-            let rate = (self.peak_rate / 2).max(1);
-            setsockopt(&self.socket, MaxPacingRate, &(rate as libc::c_ulong))?;
+        if now - self.opened <= opening
+            && info.rtt_us > delayed
+            && info.flight_bytes > (bdp * 5 / 4).max(Self::SMALL_FLIGHT)
+        {
+            let rate = (self.rate / 2).max(1);
             let excess = Duration::from_micros((info.flight_bytes - bdp) * 1_000_000 / rate);
             self.drained_at = Some(now + excess.min(Self::OPENING));
+            return self.limit(rate as libc::c_ulong);
         }
-        Ok(())
+        let standing = info.flight_bytes > (bdp * 11 / 10).max(Self::SMALL_FLIGHT);
+        self.limit(if standing {
+            (self.rate * 95 / 100).max(1) as libc::c_ulong
+        } else {
+            PACING_RATE
+        })
     }
 
     fn end_drain(&mut self) -> io::Result<()> {
         self.drained_at = None;
-        Ok(setsockopt(&self.socket, MaxPacingRate, &PACING_RATE)?)
+        self.limit(PACING_RATE)
+    }
+
+    fn limit(&mut self, rate: libc::c_ulong) -> io::Result<()> {
+        if rate != self.limit {
+            setsockopt(&self.socket, MaxPacingRate, &rate)?;
+            self.limit = rate;
+        }
+        Ok(())
     }
 
     /// Waits until the next refill is due.
