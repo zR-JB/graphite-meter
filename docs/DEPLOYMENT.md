@@ -379,6 +379,7 @@ Rootless networking may cap throughput. `Network=host` removes network isolation
 | Private peer unavailable | Check HTTPS, local-network permission and IPv6 naming in the [catalog](#server-catalog). |
 | Connections refused | Check `admission` logs, trusted proxy configuration and `GM_MAX_CONNECTIONS_PER_CLIENT`. |
 | Upload fails behind proxy | Check [proxy requirements](#proxy-requirements) and timeouts. |
+| Plain HTTP downloads cost several times the usual CPU | Other programs of the server's user, often rootless Podman's `pasta`, use up its pipe memory. Run the server as another user or set `fs.pipe-user-pages-soft=0`. |
 | Low throughput | Compare the terminal client on a direct listener. Check CPU, Wi-Fi and container networking. |
 | Missing figures | Check [stage evidence](MEASUREMENTS.md#reading-a-result). |
 
