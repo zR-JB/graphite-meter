@@ -65,10 +65,15 @@ export function Horizon(props: {
   });
   effect(() => layer.toggleAttribute("data-active", active()));
   const span = computed(() => Math.min(props.layout().width, 3 * props.layout().radius));
-  const wing = computed(() => Math.max(0, span() / 2 - props.layout().faceMin * 0.28));
+  // A small dial has no room beside it.
+  const wing = computed(() =>
+    props.layout().radius < 60 ? 0 : Math.max(0, span() / 2 - props.layout().faceMin * 0.28),
+  );
   effect(() => {
     layer.style.width = `${span()}px`;
     layer.style.setProperty("--wing", `${wing()}px`);
+    // Below the scale's quarter labels.
+    layer.style.setProperty("--wing-top", `${props.layout().labels[1]!.y + 9}px`);
   });
   const repaint: (() => void)[] = [];
   const themeColors = new Map<Stage, string>();

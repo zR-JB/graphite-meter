@@ -63,7 +63,7 @@ test("a server reads its name and location once, and all servers count who staye
   for (const [server, label] of servers)
     expect(serverLabel(server), JSON.stringify(server)).toBe(label);
   const counts: [number, number, number, string][] = [
-    [3, 3, 3, "All 3 servers"],
+    [3, 3, 3, "3 servers"],
     [3, 2, 3, "2 of 3 servers"],
     [3, 0, 1, "1 of 3 servers"],
     [3, 0, 0, "0 of 3 servers"],

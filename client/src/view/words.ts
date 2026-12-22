@@ -271,15 +271,9 @@ export function serverLabel({ name, location = "" }: { name: string; location?: 
 }
 
 /** The all-servers choice counts who stayed to the end, or, when none did, who measured anything. */
-export function allServersLabel(
-  total: number,
-  stayed: number,
-  measured: number,
-  compact = false,
-): string {
+export function allServersLabel(total: number, stayed: number, measured: number): string {
   const shown = stayed || measured;
-  if (compact) return shown < total ? `${shown}/${total}` : `All ${total}`;
-  return shown < total ? `${shown} of ${total} servers` : `All ${total} servers`;
+  return shown < total ? `${shown} of ${total} servers` : `${total} servers`;
 }
 
 /** Words joined with commas and a last "and", no serial comma: "Latency, Download and Upload". */

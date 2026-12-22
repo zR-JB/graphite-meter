@@ -286,7 +286,7 @@
     }
     & span {
       position: absolute;
-      inset: 34% 0 auto auto;
+      inset: max(34%, var(--wing-top)) 0 auto auto;
       width: var(--wing);
       height: 44%;
       overflow: clip;

@@ -18,7 +18,7 @@ import {
   withUnit,
 } from "../../view/format";
 import { latencyCeilingMs } from "../../view/scales";
-import { PHASE, runWord, STAGE, statusLabel, TIP } from "../../view/words";
+import { compactStage, PHASE, runWord, STAGE, statusLabel, TIP } from "../../view/words";
 import { flipSize } from "../flip";
 import { announceChanges } from "../kit/announce";
 import { Icon } from "../kit/icon";
@@ -590,6 +590,8 @@ export function Dial(props: {
     </Show>
   );
 
+  const dialStage = (stage: Stage) =>
+    layout().radius < 60 ? compactStage(stage) : STAGE[stage].label;
   const readout = (
     <div class={() => (hero.out() ? "metric-wrap handoff handoff-out" : "metric-wrap handoff")}>
       <div
@@ -610,7 +612,7 @@ export function Dial(props: {
                     data-tone={stage}
                   >
                     {() => <Icon tone name={STAGE[stage()].icon} />}
-                    {() => (layout().radius < 60 ? STAGE[stage()].short : STAGE[stage()].label)}
+                    {() => dialStage(stage())}
                   </span>
                 )}
               </Show>
@@ -648,7 +650,7 @@ export function Dial(props: {
             <div class="terminal-readout" aria-hidden="true">
               <span class="terminal-direction" data-tone={() => shown().arc.direction}>
                 {() => <Icon tone name={STAGE[shown().arc.direction].icon} />}
-                {() => STAGE[shown().arc.direction].label + (shown().arc.dashed ? " only" : "")}
+                {() => dialStage(shown().arc.direction) + (shown().arc.dashed ? " only" : "")}
               </span>
               <span class="terminal-number">{() => shown().value}</span>
               <span class="terminal-unit">{() => shown().unit}</span>

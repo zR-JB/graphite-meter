@@ -140,7 +140,7 @@ function Lens(props: { app: App; live: Live; shell: Shell }): Node {
                 servers={servers}
                 value={live.lens}
                 onChange={live.showServer}
-                aggregate={() => allServersLabel(servers().length, stayed(), measured(), true)}
+                aggregate={() => allServersLabel(servers().length, stayed(), measured())}
                 note={note}
                 issues={issues}
                 disabled={run.running}
