@@ -221,6 +221,12 @@ export function httpVersionLabel(name: string): string {
   return Object.hasOwn(PROTOCOL_LABEL, known) ? PROTOCOL_LABEL[known as HttpProtocol] : name;
 }
 
+/** A checked path in one word: how its bytes or probes travel. */
+export const pathLabel = (target: { transport: string; protocol: string }, role: Role) =>
+  target.transport === "fetch-stream"
+    ? httpVersionLabel(target.protocol)
+    : (transportLabel(target.transport, role) ?? target.transport);
+
 /** A server's or path's readiness, and what a blocker or a run holding the path makes of it. */
 export const READINESS = {
   unchecked: { label: "Recheck needed", tone: "warn" },

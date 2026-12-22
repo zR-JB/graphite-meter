@@ -8,19 +8,26 @@ edit the next run. Keep the dial and its glow as the visual anchor. The console 
 
 ```text
 Ready                            Measured
-┌───────────┬───────────────┐    ┌───────────┬──────────────────────────┐
-│ Estimated │ Connection    │    │ Selected  │ Latency by stage         │
-│ duration  │ Duration      │    │ rate      │ Idle → loaded → added    │
-│           │ Stages   Start│    │ Down / Up │ Next test · time     Run│
-└───────────┴───────────────┘    ├───────────┴──────┬───────────────────┤
-                                 │ One column per measured stage       │
-                                 └─────────────────────────────────────┘
+┌───────────┬───────────────┐    ┌───────────┬───────────────┐
+│ Estimated │ Latency now   │    │ Selected  │ Latency by    │
+│ time      │               │    │ rate      │ stage         │
+│ Duration  │ Stages   Start│    │ Down / Up │ Next test  Run│
+└───────────┴───────────────┘    ├───────┬───┴───┬───────────┤
+                                 │ One card per stage        │
+                                 └───────┴───────┴───────────┘
 ```
 
+- The start screen is the running instrument, larger and without cards. Every part keeps its place when a
+  test starts; only the cards arrive. Before a test show what is already true: the plan and the box plot
+  of the connection's idle replies, softened because nothing counts yet. Never draw an empty chart or a dash there.
+- Several servers read like one: one dial, one latency panel, one set of cards. The dial names how many,
+  the panel names whose latency it shows, and each server's figures stay one click away.
+- Between stages the dial keeps the finished reading, its scale and its color until the next stage has its own.
+  A slow server therefore lengthens a pause; it never blanks the dial.
 - The left column has one axis for the ring, readout and selector. The right column has one pair of
   edges for evidence and controls. Share the lower guide across the two columns.
 - The wide layout gives the dial one of three equal columns. The stage controls and Run share a
-  48 px height. Run takes 22% of the row, bounded at 136 and 176 px, independent of stage count.
+  56 px height. Run takes 22% of the row, bounded at 136 and 176 px, independent of stage count.
   At narrow widths wrap four stages into two pairs before a label collides with its switch.
 - The gauge has one tab stop. Arrows move its marker along the shared divider. Each reading is
   one tap target. Size the phone's plot area to its tallest result so changing the reading keeps

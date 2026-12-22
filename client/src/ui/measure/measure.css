@@ -53,7 +53,7 @@
     --gap: clamp(var(--space-3), 4svh - 20px, var(--space-5));
     --inset: max(var(--space-4), var(--gap));
     grid-template-areas: "dial latency latency" "dial station station" "record record record";
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(min(300px, 38%), 1fr) repeat(2, minmax(0, 1fr));
     grid-template-rows: minmax(min-content, 1fr) auto auto;
     min-height: 100%;
     align-content: center;
@@ -61,11 +61,7 @@
     & .run-button {
       width: clamp(136px, 22%, 176px);
     }
-    &:not(.ready) .station {
-      border-top: var(--hairline) solid var(--border);
-      padding: var(--gap) var(--inset) 0;
-    }
-    &:not(.ready, :has(.latency-panel)) {
+    &:not(:has(.latency-panel)) {
       grid-template-areas: "dial dial dial" "station station station" "record record record";
       grid-template-rows: minmax(256px, 1fr) auto auto;
       & .dial {
@@ -75,16 +71,13 @@
       & .gauge-face {
         min-height: 204px;
       }
-      & .station {
-        padding-top: var(--space-2);
-      }
       & .record .card .strip {
         height: clamp(80px, 22svh - 76px, 168px);
       }
     }
   }
   .wide:not(.tablet) {
-    & .instrument:not(.ready):has(.latency-panel) .dial:has(.dial-choices) {
+    & .instrument:has(.latency-panel) .dial:has(.dial-choices, .quick-duration) {
       display: grid;
       grid-template-rows: subgrid;
       & .gauge-face {
@@ -94,44 +87,32 @@
         align-self: stretch;
       }
     }
-    & .instrument.ready {
-      max-width: 1440px;
-      grid-template-columns: minmax(272px, 40%) minmax(0, 1fr);
-      grid-template-areas: "dial latency" "dial duration" "dial station" "note .";
-      grid-template-rows: auto auto auto auto;
-      gap: clamp(var(--space-4), 3svh, 48px) clamp(var(--space-4), 4vw, 88px);
-      align-content: center;
-      & .connection {
-        --row: clamp(var(--hit), 5svh, 72px);
-        min-height: calc(4 * var(--row));
-        align-self: start;
-      }
-      &:has(.connection dl > :nth-child(4)) .connection {
-        min-height: calc(5 * var(--row));
-      }
-      & .station {
-        display: flex;
-        margin-top: var(--space-1);
-      }
+  }
+  /* Before a test the instrument stands larger, without the cards it has nothing to put in. */
+  .ready .record {
+    display: none;
+  }
+  .wide .instrument.ready {
+    grid-template-rows: clamp(264px, 46svh, 560px) auto;
+    & .station {
+      align-items: start;
+    }
+    & .lanes {
+      max-height: none;
     }
   }
   .quick-duration {
-    grid-area: duration;
     container: duration / inline-size;
-    min-width: 0;
-  }
-  .duration-choice {
-    display: flex;
+    position: relative;
+    display: grid;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-    font: var(--role-heading);
+    min-width: 0;
+    min-height: 48px;
     & .segmented {
-      flex: 0 1 72%;
       min-height: max(36px, var(--target-h));
     }
   }
-  :where(.duration-choice, .presets) .segmented {
+  :where(.quick-duration, .presets) .segmented {
     container: presets / inline-size;
     & button {
       padding-inline: var(--space-1);
@@ -176,10 +157,6 @@
     }
   }
   @container duration (width < 380px) {
-    .duration-choice {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-    }
     .quick-times {
       column-gap: var(--space-2);
     }
@@ -206,77 +183,8 @@
       }
     }
   }
-  .instrument.ready {
-    position: relative;
-    & .station,
-    & .dial {
-      display: contents;
-    }
-    & .gauge-face {
-      grid-area: dial;
-    }
-    & .gauge-footer {
-      grid-area: note;
-    }
-    & .terminal-direction {
-      color: var(--text-soft);
-      font-weight: var(--w-normal);
-    }
-    & > :is(.record, .latency-panel) {
-      grid-area: auto;
-      position: absolute;
-      inset: 0 0 auto;
-      max-height: 100%;
-      overflow: clip;
-      visibility: hidden;
-      opacity: 0;
-    }
-    & .dial-art .track {
-      stroke: none;
-    }
-    & .gauge-footer:empty {
-      display: none;
-    }
-  }
-  .connection {
-    grid-area: latency;
-    align-self: center;
-    min-width: 0;
-    --row: var(--hit);
-    & header,
-    & dl > div,
-    & .state {
-      display: flex;
-      align-items: center;
-      gap: var(--space-2);
-    }
-    & header,
-    & dl > div {
-      min-height: var(--row);
-    }
-    & h3,
-    & dt {
-      overflow-wrap: anywhere;
-    }
-    & h3 {
-      font: var(--role-heading);
-    }
-    & .state,
-    & dd {
-      margin-inline-start: auto;
-      flex: none;
-    }
-    & .state,
-    & dt {
-      color: var(--text-muted);
-      font-size: var(--type-sm);
-    }
-    & dl > div {
-      border-top: var(--hairline) solid var(--border-subtle);
-    }
-    & dd {
-      font-size: var(--type-body);
-    }
+  .ready .dial-art .track {
+    stroke: none;
   }
   .plan-ring path {
     stroke: var(--tone);
@@ -628,7 +536,7 @@
     }
   }
   @container station (min-width: 760px) {
-    .instrument:not(.ready) .stage-track {
+    .stage-track {
       display: grid;
       grid-template-columns: auto minmax(0, 1fr);
       align-items: center;
@@ -872,15 +780,8 @@
       position: absolute;
       inset: 0;
       border: var(--hairline) solid var(--reading-line);
-      border-bottom: 0;
       border-radius: inherit;
       pointer-events: none;
-      mask-image: linear-gradient(
-        to bottom,
-        #000 var(--r-chrome),
-        rgb(0 0 0 / 0.35) 45%,
-        transparent 100%
-      );
       transition: border-color var(--dur-stage) var(--ease-out);
     }
   }
@@ -901,7 +802,7 @@
     }
     & h3 {
       color: var(--text);
-      font: var(--role-heading);
+      font: var(--role-panel-title);
       white-space: nowrap;
     }
     & .source {
@@ -974,16 +875,8 @@
   }
   @container latency (width < 490px) {
     .plot-key {
+      grid-column: 1 / -1;
       gap: var(--space-2);
-    }
-    :is(.source, .aside) + .plot-key {
-      grid-column: 1 / -1;
-      margin-inline-start: 0;
-    }
-  }
-  @container latency (width < 336px) {
-    .plot-key {
-      grid-column: 1 / -1;
       margin-inline-start: 0;
     }
   }
@@ -1024,6 +917,18 @@
     color: var(--text-soft);
     font: var(--w-normal) var(--type-xs) / 1 var(--font-sans);
     text-align: end;
+  }
+  /* The connection as it answers now, like a warmup shown but not counted. */
+  .resting {
+    & .lane .quiet:not(.baseline) {
+      visibility: hidden;
+    }
+    & :is(.lane-median, .lane-jitter, .lane-timeouts, .lane-added) {
+      color: var(--text-soft);
+    }
+    & .lane-art {
+      opacity: 0.62;
+    }
   }
   .lane {
     position: relative;
@@ -1412,10 +1317,15 @@
     row-gap: var(--space-1);
     align-content: center;
     min-width: 0;
-    padding-inline: 0;
+    padding-inline: var(--space-3);
+    border-radius: var(--r-chrome);
+    background: linear-gradient(var(--tone-wash), transparent) 0 0 / 100% 128px no-repeat;
+    box-shadow: inset 0 0 0 var(--hairline) var(--tone-line);
     text-align: start;
     &.chip--off {
       color: var(--text-soft);
+      background: none;
+      box-shadow: inset 0 0 0 var(--hairline) var(--border);
     }
     &:not(.chip--off) .chip-label {
       color: var(--tone-ink);
@@ -1426,7 +1336,8 @@
     }
   }
   .chip-bar {
-    margin-inline: var(--space-2);
+    position: absolute;
+    inset: auto var(--space-3) var(--space-1);
     height: 3px;
     overflow: hidden;
     border-radius: var(--r-full);
@@ -1526,6 +1437,9 @@
     }
   }
   @container chip (width < 100px) {
+    .chip-row > .switch-slot {
+      display: none;
+    }
     .transfer-stage {
       display: none;
     }
@@ -1555,6 +1469,11 @@
       font-variant-numeric: tabular-nums;
     }
   }
+  @container plan (width < 480px) {
+    .chip {
+      padding-inline: var(--space-1);
+    }
+  }
   @container plan (280px <= width < 328px) {
     .chips:has(> :nth-child(4)) {
       gap: var(--space-1);
@@ -1572,13 +1491,6 @@
   }
   .wide .run-button .duration {
     display: none;
-  }
-  :is(.compact, .tablet) .instrument.ready .run-button {
-    z-index: 1;
-    place-self: start center;
-    width: clamp(132px, 1.12 * var(--radius, 140px), 184px);
-    margin-top: var(--dock, 0px);
-    padding-inline: var(--space-3);
   }
   .run-button-content {
     display: inline-flex;
@@ -1649,9 +1561,9 @@
     align-items: center;
     gap: var(--space-2);
     min-width: 0;
-    height: 20px;
-    color: var(--text);
-    font: var(--role-heading);
+    height: 24px;
+    color: var(--tone-ink);
+    font: var(--role-panel-title);
     white-space: nowrap;
   }
   .card .status {
@@ -2085,14 +1997,14 @@
     &:is(.active, .recovering)::before {
       transform: scaleX(1);
     }
-    padding-block: var(--gap, var(--space-3)) var(--space-1);
+    padding-block: var(--gap, var(--space-3));
     & .headline {
       margin: 0;
       font-size: var(--type-reading-lg);
       line-height: 30px;
     }
     & .strip {
-      height: clamp(86px, 30svh - 116px, 248px);
+      height: clamp(86px, 30svh - 132px, 248px);
       margin-top: var(--space-1);
     }
     & .facts {
@@ -2106,7 +2018,8 @@
     :is(.wide:not(.tablet) .record, .result-detail) .card {
       padding-inline: clamp(var(--space-2), 5cqi - 34px, var(--inset, var(--space-4)));
       & .headline {
-        font-size: clamp(var(--type-reading), 2.85cqi, var(--type-reading-lg));
+        font-size: clamp(var(--type-reading-lg), 2.9cqi, 44px);
+        line-height: 1.1;
       }
       & .headline:has(.pair) {
         flex-wrap: wrap;

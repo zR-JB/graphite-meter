@@ -58,7 +58,8 @@ export function Dial(props: {
   live: Live;
   away: Read<boolean>;
   lens: Node;
-  action: HTMLElement;
+  /** Stands under the ring until a test starts. */
+  plan: Node;
   wide: Read<boolean>;
 }): HTMLElement {
   const { app, live } = props;
@@ -90,8 +91,9 @@ export function Dial(props: {
   const stopped = computed(
     () => phase() === "aborted" && live.rateStage() !== null && live.endedIn() !== "warmup",
   );
-  const muted = computed(() => warming() || stopped());
-  const reads = computed<string>(() => (muted() ? (run.stage() ?? phase()) : phase()));
+  const reads = computed<string>(() =>
+    warming() || stopped() ? (run.stage() ?? phase()) : phase(),
+  );
   // What the needle points at: the round trip on the millisecond scale, the stage's own rate, or nothing.
   const pointing = computed<"rate" | "ms" | null>(() => {
     const now = reads();
@@ -118,17 +120,36 @@ export function Dial(props: {
       : latencyCeilingMs([completed ?? live.replies().rttMs ?? 0]);
   });
 
+  const liveStage = computed(() => (run.running() || stopped() ? run.stage() : null));
+  // While a stage opens and warms up, the finished one's reading stays until the new one has its own.
+  let last: { reading: "rate" | "ms" | null; unit: string; stage: Stage | null } | null = null;
+  const held = computed(() => warming() && reading() === null && !!last?.reading);
+  const muted = computed(() => (warming() && !held()) || stopped());
+  const view = computed(() => {
+    if (held()) return last!;
+    const shown = reading();
+    return (last = {
+      reading: shown,
+      unit: shown === "ms" ? "ms" : shown === "rate" ? unit() : "",
+      stage: liveStage() ?? (live.completedRtt() !== null ? "latency" : null),
+    });
+  });
+
   // Labels change in place with the scale or the unit; only a switch between rate and time ticks hands off.
+  let scale: { ms: boolean; labels: string[] } = { ms: false, labels: [] };
   const ticks = handoff(
     () => {
-      if (unusable() || !LABELED.includes(reads())) return [] as string[];
-      if (live.msScale()) return DIAL_LABELS.map((f) => fmtTick(scaleMs() * f));
-      return DIAL_LABELS.map((f) =>
-        fmtTick(toRateUnit(gaugeValue(f, gaugeScale()), units(), units().tier ?? 0)),
-      );
+      if (held()) return scale;
+      const ms = live.msScale();
+      const label = (f: number) =>
+        fmtTick(
+          ms ? scaleMs() * f : toRateUnit(gaugeValue(f, gaugeScale()), units(), units().tier ?? 0),
+        );
+      const shown = !unusable() && LABELED.includes(reads());
+      return (scale = { ms, labels: shown ? DIAL_LABELS.map(label) : [] });
     },
-    (labels) => (labels.length ? live.msScale.peek() : null),
-    (leaving) => (leaving.length ? HANDOFF_OUT_MS : 0),
+    ({ ms, labels }) => (labels.length ? ms : null),
+    ({ labels }) => (labels.length ? HANDOFF_OUT_MS : 0),
   );
 
   // A result hands off to the live readout and back; the unit is not part of either, so a switch relabels in place.
@@ -153,23 +174,14 @@ export function Dial(props: {
     (leaving) =>
       leaving.terminal ? RESULT_DRAIN_MS : leaving.key === "plan" ? 160 : HANDOFF_OUT_MS,
   );
-  // The stage's name and figure hand off apart: the name once per stage, the figure on its first value, so a lasting dash never blinks.
-  const liveStage = computed(() => (run.running() || stopped() ? run.stage() : null));
-  const showing = computed(() => liveStage() ?? (live.completedRtt() !== null ? "latency" : null));
+  // The name and figure hand off apart: the name once per stage, the figure on its first value, so a lasting dash never blinks.
   const stageName = handoff<Stage | null>(
-    showing,
+    () => view().stage,
     (stage) => stage,
     (leaving) => (leaving === null ? 0 : HANDOFF_OUT_MS),
   );
   const figure = handoff(
-    () => {
-      const shown = reading();
-      return {
-        reading: shown,
-        unit: shown === "ms" ? "ms" : shown === "rate" ? unit() : "",
-        stage: liveStage(),
-      };
-    },
+    view,
     (view) => (view.reading === null ? MISSING : view.stage),
     // A first value takes the dash's place at once; only a value hands off to the next.
     (leaving) => (leaving.reading === null ? 0 : HANDOFF_OUT_MS),
@@ -246,7 +258,7 @@ export function Dial(props: {
       const silent = unanswered();
       if (silent !== null)
         return { hint: DIAL.noReplies(fmtDuration(silent, 0)), tip: TIP.noReplies };
-      const known = PHASE_HINT[phase()];
+      const known = held() ? null : PHASE_HINT[phase()];
       return known ? { status: known.status, hint: known.text, tip: known.tip } : {};
     },
     (view) => `${view.status}|${view.tip ?? view.hint}`,
@@ -313,7 +325,7 @@ export function Dial(props: {
   effect(() => needleLayer.classList.toggle("muted", muted()));
   // Between runs the needle keeps the hue it last showed; a finished run's latency takes its own.
   effect(() => {
-    const stage = showing();
+    const stage = view().stage;
     if (stage) needleLayer.style.setProperty("--accent", `var(--phase-${stage})`);
   });
 
@@ -554,7 +566,7 @@ export function Dial(props: {
   dial.append(art, result, needleLayer);
 
   const labels = (
-    <Show when={() => ticks.shown().length > 1}>
+    <Show when={() => ticks.shown().labels.length > 1}>
       {() => (
         <div
           class={() => (ticks.out() ? "gauge-ticks handoff handoff-out" : "gauge-ticks handoff")}
@@ -562,7 +574,7 @@ export function Dial(props: {
         >
           {DIAL_LABELS.map((_, index) => {
             const label = (
-              <span class="gauge-tick">{() => ticks.shown()[index] ?? ""}</span>
+              <span class="gauge-tick">{() => ticks.shown().labels[index] ?? ""}</span>
             ) as HTMLElement;
             effect(() => {
               const point = layout().labels[index]!;
@@ -649,19 +661,10 @@ export function Dial(props: {
       </div>
     </div>
   ) as HTMLElement;
-  // Lift the key between the arc ends only while the opening is wide enough.
   effect(() => {
     const { center, height, faceMin, radius } = layout();
     light.style.backgroundSize = `${4 * radius}px ${4 * radius}px`;
     light.style.backgroundPosition = `50% calc(50% + ${center.y - height / 2}px)`;
-    if (live.ready()) {
-      const end = center.y + Math.SQRT1_2 * radius;
-      props.action.style.setProperty(
-        "--dock",
-        `${end - height + Math.max(-24, Math.min(16, 104 - radius))}px`,
-      );
-      props.action.style.setProperty("--radius", `${radius}px`);
-    }
     readout.style.setProperty("--gauge-center-offset", `${center.y - height / 2}px`);
     readout.style.setProperty("--face-min", `${faceMin}px`);
   });
@@ -776,6 +779,7 @@ export function Dial(props: {
       {props.lens}
       {face}
       {footer}
+      {props.plan}
     </div>
   ) as HTMLElement;
 }

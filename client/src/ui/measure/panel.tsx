@@ -1,24 +1,12 @@
 // The console body; width classes come from its measured box, as a size container would restyle every frame.
 import type { App } from "../../app/app";
-import { For, Show } from "../../lib/dom";
+import { Show } from "../../lib/dom";
 import { reducedMotion, STAGE_MS } from "../../lib/motion";
-import { animate } from "../../lib/frame";
-import { computed, effect, onCleanup, signal } from "../../lib/signal";
-import { fmtCounted, fmtLatency, MISSING } from "../../view/format";
+import { computed, effect, onCleanup } from "../../lib/signal";
+import { fmtCounted } from "../../view/format";
 import { prepareFlip } from "../flip";
+import { allServersLabel, OUTCOME } from "../../view/words";
 import { Icon } from "../kit/icon";
-import { clip, term } from "../kit/tip";
-import {
-  allServersLabel,
-  CHECK_ROUND_TRIP,
-  httpVersionLabel,
-  OUTCOME,
-  PATH,
-  READINESS,
-  serverLabel,
-  TIP,
-  transportLabel,
-} from "../../view/words";
 import { ServerScope } from "../kit/scope";
 import type { Shell } from "../shell/api";
 import { media, SHORT_SCREEN } from "../shell/layout";
@@ -64,17 +52,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
     live.latencyEnabled();
     if (!section.isConnected || away.peek()) return;
     if (desktop.peek() || (!ready.peek() && wide.peek())) {
-      const play = prepareFlip([
-        "dial",
-        "choices",
-        "plan",
-        "run",
-        "connection",
-        "duration",
-        "times",
-        "lanes",
-        "record",
-      ]);
+      const play = prepareFlip(["dial", "choices", "plan", "run", "duration", "lanes", "record"]);
       if (play) queueMicrotask(play);
     } else if (!reducedMotion.peek() && !document.hidden) {
       const entry = section.animate(
@@ -85,172 +63,45 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
     }
   });
 
-  // Prepare one plot per frame after first paint. An immediate Start bypasses the queue.
-  const prepared = signal(-2);
-  onCleanup(
-    animate(() => {
-      const count = prepared.peek() + 1;
-      const more = ready.peek() && count <= live.stages.peek().length;
-      prepared.set(more ? count : Infinity);
-      return more;
-    }),
-  );
-  const stages = () => (ready() ? live.stages().slice(0, prepared()) : live.stages());
-  const resting = computed(() => ready() || away());
-
-  const key = RunButton({ app, shell: props.shell });
   section.append(
     <div class={() => (ready() ? "instrument ready" : "instrument")}>
       <Dial
-        action={key}
         wide={wide}
         app={app}
         live={live}
         away={away}
-        lens={<Lens app={app} live={live} />}
+        lens={<Lens app={app} live={live} shell={props.shell} />}
+        plan={
+          <Show when={ready}>
+            {() => <DurationGroup app={app} custom={props.shell.customDuration} />}
+          </Show>
+        }
       />
-      <Show when={ready}>
+      <Show when={live.latencyEnabled}>
         {() => (
-          <>
-            <Connection app={app} live={live} />
-            <DurationGroup app={app} custom={props.shell.customDuration} />
-          </>
-        )}
-      </Show>
-      <Show when={() => live.latencyEnabled() && (!ready() || prepared() === Infinity)}>
-        {() => (
-          <div class="latency-panel" inert={ready} data-flip="lanes">
-            <LatencyProfile app={app} live={live} away={resting} />
+          <div class="latency-panel" data-flip="lanes">
+            <LatencyProfile app={app} live={live} away={away} />
           </div>
         )}
       </Show>
       <div class="station">
         <StageTrack wide={wide} app={app} live={live} away={away} />
-        {key}
+        <RunButton app={app} shell={props.shell} />
       </div>
-      <Show when={() => !ready() || prepared() > 0}>
-        {() => (
-          <div
-            class="record results"
-            inert={ready}
-            data-flip="record"
-            data-rates-only={() => (live.shownPlan().loadedLatency ? undefined : "")}
-          >
-            <ResultCards stages={stages} app={app} live={live} away={resting} />
-          </div>
-        )}
-      </Show>
+      <div
+        class="record results"
+        data-flip="record"
+        data-rates-only={() => (live.shownPlan().loadedLatency ? undefined : "")}
+      >
+        <ResultCards stages={live.stages} app={app} live={live} away={away} />
+      </div>
     </div>,
   );
   return section;
 }
 
-function Connection({ app, live }: { app: App; live: Live }): Node {
-  const { servers } = app;
-  const targets = live.targets;
-  const single = computed(() => (targets().length === 1 ? targets()[0] : null));
-  const title = computed(() => {
-    const server = single();
-    return server
-      ? serverLabel(server)
-      : targets().length
-        ? fmtCounted(targets().length, "server")
-        : "Server";
-  });
-  const status = computed(() => READINESS[servers.selectionState()]);
-  const compare = computed(() => targets().length > 1 && live.latencyEnabled());
-  return (
-    <section data-flip="connection" class="connection" data-tone="latency" aria-label="Connection">
-      <header>
-        <Icon name="server" tone />
-        <h3 ref={clip()}>{title}</h3>
-        <Show
-          when={compare}
-          fallback={() => (
-            <span class="state">
-              <span class="status-dot inline" data-tone={() => status().tone} />
-              {() => status().label}
-            </span>
-          )}
-        >
-          {() => (
-            <span class="state" ref={term(() => TIP.pathCheckRoundTrip)}>
-              {CHECK_ROUND_TRIP}
-            </span>
-          )}
-        </Show>
-      </header>
-      <dl>
-        <Show
-          when={single}
-          fallback={() => (
-            <For each={targets} by={(server) => server.id}>
-              {(server) => {
-                const view = computed(() => servers.views().get(server().id));
-                return (
-                  <div>
-                    <dt ref={clip()}>{() => serverLabel(server())}</dt>
-                    <dd>
-                      {() => {
-                        const state = view()?.readiness ?? "checking";
-                        const rtt =
-                          state === "verified" && compare() ? view()?.latency.path?.rttMs : null;
-                        return rtt == null ? READINESS[state].label : fmtLatency(rtt);
-                      }}
-                    </dd>
-                  </div>
-                );
-              }}
-            </For>
-          )}
-        >
-          {(server) => {
-            const view = computed(() => {
-              const selected = servers.views().get(server().id);
-              return selected?.readiness === "verified" ? selected : null;
-            });
-            const path = (role: "latency" | "throughput") => {
-              const target = view()?.[role].path?.target;
-              if (!target) return MISSING;
-              return target.transport === "fetch-stream"
-                ? httpVersionLabel(target.protocol)
-                : transportLabel(target.transport, role);
-            };
-            return (
-              <>
-                <Show when={() => live.stages().some((stage) => stage !== "latency")}>
-                  {() => (
-                    <div>
-                      <dt>{PATH.throughput}</dt>
-                      <dd>{() => path("throughput")}</dd>
-                    </div>
-                  )}
-                </Show>
-                <Show when={live.latencyEnabled}>
-                  {() => (
-                    <>
-                      <div>
-                        <dt>{PATH.latency}</dt>
-                        <dd>{() => path("latency")}</dd>
-                      </div>
-                      <div>
-                        <dt ref={term(() => TIP.pathCheckRoundTrip)}>{CHECK_ROUND_TRIP}</dt>
-                        <dd>{() => fmtLatency(view()?.latency.path?.rttMs)}</dd>
-                      </div>
-                    </>
-                  )}
-                </Show>
-              </>
-            );
-          }}
-        </Show>
-      </dl>
-    </section>
-  );
-}
-
 /** One lens over a multi-server result: every server together, or one; a running stage has only all servers' rate. */
-function Lens(props: { app: App; live: Live }): Node {
+function Lens(props: { app: App; live: Live; shell: Shell }): Node {
   const { app, live } = props;
   const { run } = app;
   const servers = live.indicated;
@@ -277,20 +128,36 @@ function Lens(props: { app: App; live: Live }): Node {
     <ServerResults result={run.result} table={run.table} units={live.rateUnits} />
   );
   return (
-    <Show when={() => !live.ready() && servers().length > 1} fallback={comparison}>
+    <Show when={() => servers().length > 1} fallback={comparison}>
       {() => (
         <div class="server-indicator">
-          <ServerScope
-            quiet
-            label={LENS}
-            servers={servers}
-            value={live.lens}
-            onChange={live.showServer}
-            aggregate={() => allServersLabel(servers().length, stayed(), measured(), true)}
-            note={note}
-            issues={issues}
-            disabled={run.running}
-          />
+          <Show
+            when={live.ready}
+            fallback={() => (
+              <ServerScope
+                quiet
+                label={LENS}
+                servers={servers}
+                value={live.lens}
+                onChange={live.showServer}
+                aggregate={() => allServersLabel(servers().length, stayed(), measured(), true)}
+                note={note}
+                issues={issues}
+                disabled={run.running}
+              />
+            )}
+          >
+            {() => (
+              <button
+                type="button"
+                class="btn btn-quiet"
+                onclick={(event) => props.shell.toggle("settings", event.currentTarget)}
+              >
+                <Icon name="server" />
+                {() => fmtCounted(servers().length, "server")}
+              </button>
+            )}
+          </Show>
           {comparison()}
         </div>
       )}

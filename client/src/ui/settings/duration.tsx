@@ -65,7 +65,7 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
             expand(false);
         };
         if (edits && preset !== "custom") choose();
-        else flip(choose, ["dial", "connection", "duration", "times", "run", "plan"]);
+        else flip(choose, ["dial", "plan", "run"]);
       }}
     />
   );
@@ -117,14 +117,11 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
 
   if (!edits)
     return (
-      <div class="quick-duration">
-        <div class="duration-choice" data-flip="duration">
-          <span ref={tip(TIP.stageTime)}>Duration</span>
-          {presets}
-        </div>
+      <div class="quick-duration" data-flip="duration">
+        {presets}
         <Show when={custom}>
           {() => (
-            <div class="quick-times" data-flip="times">
+            <div class="quick-times">
               {times()}
               {warmupRow()}
             </div>
