@@ -4,7 +4,7 @@ use super::{App, Body, CONNECTION_IDLE, Connection, EXCHANGE_BOUND, Exchange, Ht
 use crate::{
     app::{FastDownload, FastUpload},
     transport::{
-        lowat::{BlockSender, MIN_PACING_RTT_US, PacedSock, recv_trunc, tcp_path_info},
+        lowat::{BlockSender, BulkReceiver, recv_trunc},
         quickack,
     },
 };
@@ -528,78 +528,35 @@ impl Http1 {
     ) -> Option<TcpStream> {
         use graphite_meter_proto::lane::LaneEnding;
         let FastHead {
-            request,
-            close,
-            body_offset,
-            ..
+            close, body_offset, ..
         } = head;
         let initial = ((buf.len() - body_offset) as u64).min(content_length) as usize;
         upload.sink.record(initial);
         buf.drain(..body_offset + initial);
         let mut remaining = content_length - initial as u64;
-        // Sleeping between small relayed chunks inflates loaded latency on local proxies.
-        let headers = request.headers();
-        let has_proxy_header = headers.contains_key(crate::headers::X_FORWARDED_FOR)
-            || headers.contains_key(crate::headers::X_REAL_IP)
-            || headers.contains_key("forwarded");
-        let rtt = (!connection.peer.is_loopback())
-            .then(|| tcp_path_info(&socket).ok())
-            .flatten()
-            .map(|info| info.min_rtt_us)
-            .filter(|&us| !has_proxy_header || us >= MIN_PACING_RTT_US);
-        let mut paced = PacedSock::upload(socket, rtt);
-        let mut unrecorded: usize = 0;
-        let mut since_yield: u64 = 0;
+        let mut receiver = BulkReceiver::new(socket).ok()?;
         let ending = {
             let mut ended = pin!(upload.lane.ended());
-            let mut pace_sleep = pin!(tokio::time::sleep(PacedSock::PACE));
             loop {
                 if remaining == 0 {
-                    upload.sink.record(std::mem::take(&mut unrecorded));
                     break Some(upload.lane.finish());
                 }
-                match paced.recv_trunc(remaining) {
-                    Ok(0) => break None,
-                    Ok(n) => {
-                        remaining -= n as u64;
-                        unrecorded += n;
-                        if unrecorded >= UL_RECORD_BATCH {
-                            upload.sink.record(std::mem::take(&mut unrecorded));
-                            if let Some(ending) = upload.lane.due() {
-                                break Some(ending);
-                            }
-                        }
-                        since_yield += n as u64;
-                        if since_yield >= YIELD_BYTES && remaining > 0 {
-                            if let Some(ending) = upload.lane.due() {
-                                break Some(ending);
-                            }
-                            since_yield = 0;
-                            tokio::task::yield_now().await;
-                        }
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        since_yield = 0;
-                        upload.sink.record(std::mem::take(&mut unrecorded));
-                        if let Some(ending) = upload.lane.due() {
-                            break Some(ending);
-                        }
-                        let waited = tokio::select! {
-                            biased;
-                            ending = &mut ended => break Some(ending),
-                            ready = paced.wait(remaining, pace_sleep.as_mut()) => ready,
-                        };
-                        if waited.is_err() {
-                            break None;
-                        }
-                    }
-                    Err(_) => break None,
+                if let Some(ending) = upload.lane.due() {
+                    break Some(ending);
                 }
+                let received = tokio::select! {
+                    biased;
+                    ending = &mut ended => break Some(ending),
+                    received = receiver.receive(remaining) => received,
+                };
+                let Ok(Some(bytes)) = received else {
+                    break None;
+                };
+                remaining -= bytes;
+                upload.sink.record(bytes as usize);
             }
         };
-
-        upload.sink.record(unrecorded);
-        let mut socket = paced.into_tokio().ok()?;
+        let mut socket = receiver.into_tokio().ok()?;
         let answer = self.app.finish_fast_upload(upload, connection, ending)?;
         let close = close
             || ending != Some(LaneEnding::Finished)

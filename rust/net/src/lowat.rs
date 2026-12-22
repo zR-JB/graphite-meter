@@ -266,7 +266,7 @@ pub fn release_thread_scratch() {
 }
 
 fn discard(socket: &impl AsFd, remaining: u64) -> io::Result<usize> {
-    const CAP: usize = PacedSock::MAX_BATCH as usize;
+    const CAP: usize = 2 << 20;
     DISCARD.with_borrow_mut(|buf| {
         if buf.is_empty() {
             *buf = vec![0; CAP];
@@ -281,256 +281,66 @@ pub fn recv_trunc(socket: &TcpStream, remaining: u64) -> io::Result<usize> {
     socket.try_io(Interest::READABLE, || discard(socket, remaining))
 }
 
-enum PacedWait {
-    Sleep(Duration),
-    Retry,
-    Readable,
+/// Discards a bulk transfer from a plain socket. Lanes drain together on one tick, so arriving packets rarely find the
+/// process awake; a full low mark or the transfer's end wakes a lane early.
+pub struct BulkReceiver {
+    socket: TcpStream,
+    previous_lowat: libc::c_int,
+    lowat: libc::c_int,
+    tick: Pin<Box<Sleep>>,
 }
 
-enum Reader {
-    Ordinary(TcpStream),
-    Sampling {
-        socket: TcpStream,
-        started: Instant,
-        waits: u8,
-        bytes: u64,
-    },
-    Paced {
-        socket: std::net::TcpStream,
-        low_paces: u8,
-        ceiling: u64,
-        previous_lowat: Option<i32>,
-    },
-}
+impl BulkReceiver {
+    const TICK: Duration = Duration::from_millis(16);
+    const LOW: u64 = 1 << 20;
 
-impl Reader {
-    fn sample(socket: TcpStream) -> Self {
-        Self::Sampling {
+    pub fn new(socket: TcpStream) -> io::Result<Self> {
+        let lowat = getsockopt(&socket, ReadLowWater)?;
+        Ok(Self {
             socket,
-            started: Instant::now(),
-            waits: 0,
-            bytes: 0,
+            previous_lowat: lowat,
+            lowat,
+            tick: Box::pin(tokio::time::sleep(Duration::ZERO)),
+        })
+    }
+
+    fn next_tick() -> Instant {
+        static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let epoch = *EPOCH.get_or_init(Instant::now);
+        let ticks = epoch.elapsed().as_millis() / Self::TICK.as_millis() + 1;
+        epoch + Self::TICK * ticks as u32
+    }
+
+    /// Waits for the next batch and discards it; `None` is the peer's end. A quiet tick yields zero.
+    pub async fn receive(&mut self, remaining: u64) -> io::Result<Option<u64>> {
+        let lowat = remaining.min(Self::LOW) as libc::c_int;
+        if lowat != self.lowat {
+            setsockopt(&self.socket, ReadLowWater, &lowat)?;
+            self.lowat = lowat;
         }
-    }
-
-    fn tokio(&self) -> io::Result<&TcpStream> {
-        match self {
-            Self::Ordinary(tok) | Self::Sampling { socket: tok, .. } => Ok(tok),
-            Self::Paced { .. } => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "readable awaited while deregistered",
-            )),
+        self.tick.as_mut().reset(Self::next_tick());
+        tokio::select! {
+            biased;
+            ready = self.socket.readable() => {
+                ready?;
+                // Cleared before the read, so that whatever arrives after it wakes this lane again.
+                let _ = self.socket.try_io(Interest::READABLE, || {
+                    Err::<(), _>(io::ErrorKind::WouldBlock.into())
+                });
+            }
+            () = &mut self.tick => {}
         }
-    }
-
-    fn acknowledge_bursts(&mut self, enable: bool) -> io::Result<()> {
-        if let Self::Paced {
-            socket,
-            ceiling,
-            previous_lowat,
-            ..
-        } = self
-        {
-            if enable && previous_lowat.is_none() {
-                let hint = *ceiling as i32;
-                *previous_lowat = getsockopt(socket, ReadLowWater)
-                    .ok()
-                    .filter(|&prev| prev < hint && setsockopt(socket, ReadLowWater, &hint).is_ok());
-            } else if !enable && let Some(value) = previous_lowat.take() {
-                setsockopt(socket, ReadLowWater, &value)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn into_tokio(mut self) -> io::Result<TcpStream> {
-        self.acknowledge_bursts(false)?;
-        match self {
-            Self::Ordinary(tok) | Self::Sampling { socket: tok, .. } => Ok(tok),
-            Self::Paced { socket, .. } => TcpStream::from_std(socket),
-        }
-    }
-}
-
-/// Briefly detach a busy bulk reader so that every packet need not wake the reactor.
-pub struct PacedSock {
-    upload: bool,
-    rtt_us: u32,
-    burst_wakes: u8,
-    reader: Option<Reader>,
-    burst: u64,
-}
-
-impl PacedSock {
-    pub const PACE: Duration = Duration::from_millis(1);
-    const SAMPLE_WAITS: u8 = 6;
-    /// Count repeated small arrivals even when a lane only delivers a few packets per wake.
-    const SAMPLE_BYTES: u64 = 8 << 10;
-    const SAMPLE_TIME: Duration = Duration::from_millis(40);
-    const SMALL_BURST: u64 = 48 << 10;
-    const MIN_PACE_BYTES: u64 = 2 << 10;
-    const MAX_LOW_PACES: u8 = 3;
-    const PACE_CAP: u64 = 192 << 10;
-    const MAX_BATCH: u64 = 2 << 20;
-
-    pub fn download(socket: TcpStream, known_length: bool) -> Self {
-        let _ = socket2::SockRef::from(&socket).set_tcp_quickack(true);
-        let rtt = known_length
-            .then(|| tcp_path_info(&socket).ok())
-            .flatten()
-            .map(|info| info.min_rtt_us)
-            .filter(|&us| us >= MIN_PACING_RTT_US);
-        Self::new(socket, rtt, false)
-    }
-
-    pub fn upload(socket: TcpStream, min_rtt_us: Option<u32>) -> Self {
-        Self::new(socket, min_rtt_us, true)
-    }
-
-    fn new(socket: TcpStream, min_rtt_us: Option<u32>, upload: bool) -> Self {
-        let reader = if min_rtt_us.is_some() {
-            Reader::sample(socket)
-        } else {
-            Reader::Ordinary(socket)
-        };
-        Self {
-            upload,
-            burst_wakes: 0,
-            rtt_us: min_rtt_us.unwrap_or_default(),
-            reader: Some(reader),
-            burst: 0,
-        }
-    }
-
-    fn taken() -> io::Error {
-        io::Error::new(io::ErrorKind::BrokenPipe, "socket taken")
-    }
-
-    pub fn recv_trunc(&mut self, remaining: u64) -> io::Result<usize> {
-        let n = match self.reader.as_ref().ok_or_else(Self::taken)? {
-            Reader::Paced { .. }
-                if self.burst > 0 && self.burst < Self::MAX_BATCH && remaining > Self::PACE_CAP =>
-            {
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
-            Reader::Paced { socket, .. } => discard(socket, remaining)?,
-            reader => recv_trunc(reader.tokio()?, remaining)?,
-        };
-        self.burst += n as u64;
-        Ok(n)
-    }
-
-    fn delay(&self, moved: u64) -> Duration {
-        let us = if moved < Self::SMALL_BURST {
-            (self.rtt_us / 5).min(3_500)
-        } else if moved < 2 * Self::PACE_CAP {
-            (self.rtt_us / 2).min(8_000)
-        } else {
-            return Self::PACE;
-        };
-        Duration::from_micros(u64::from(us)).max(Self::PACE)
-    }
-
-    fn on_would_block(&mut self, remaining: u64) -> io::Result<PacedWait> {
-        let near = self.rtt_us < MIN_PACING_RTT_US;
-        let moved = std::mem::take(&mut self.burst);
-        // A startup burst must not solicit extra ACKs for the rest of the transfer.
-        if moved >= 4 * Self::PACE_CAP || (self.burst_wakes != 0 && moved >= Self::PACE_CAP) {
-            self.burst_wakes = Self::SAMPLE_WAITS;
-        }
-        let mut reader = self.reader.take().ok_or_else(Self::taken)?;
-        let mut wait = PacedWait::Readable;
-        let mut reader = match reader {
-            Reader::Paced {
-                ref mut low_paces,
-                ceiling,
-                ..
-            } => {
-                if moved < Self::PACE_CAP {
-                    self.burst_wakes = self.burst_wakes.saturating_sub(1);
-                }
-                *low_paces = if moved < Self::MIN_PACE_BYTES {
-                    *low_paces + 1
-                } else {
-                    0
-                };
-                if moved < ceiling && remaining > Self::PACE_CAP && *low_paces < Self::MAX_LOW_PACES
-                {
-                    wait = PacedWait::Sleep(self.delay(moved));
-                    reader
-                } else {
-                    wait = PacedWait::Retry;
-                    Reader::sample(reader.into_tokio()?)
-                }
-            }
-            Reader::Sampling {
-                socket,
-                started,
-                waits,
-                bytes,
-            } if moved != 0 => {
-                let waits = waits.saturating_add(1);
-                let bytes = bytes + moved;
-                let (limit, max_batch) = if near {
-                    (Self::SMALL_BURST, Self::MAX_BATCH / 2)
-                } else {
-                    (2 * Self::SMALL_BURST, Self::MAX_BATCH)
-                };
-                if started.elapsed() > Self::SAMPLE_TIME {
-                    Reader::sample(socket)
-                } else if waits < Self::SAMPLE_WAITS || bytes < Self::SAMPLE_BYTES {
-                    Reader::Sampling {
-                        socket,
-                        started,
-                        waits,
-                        bytes,
-                    }
-                } else if bytes / u64::from(waits) <= limit
-                    && (!near || moved <= limit)
-                    && remaining > Self::PACE_CAP
-                {
-                    let ceiling = (receive_buffer(&socket) / 4).min(max_batch);
-                    let socket = socket.into_std()?;
-                    wait = PacedWait::Sleep(self.delay(0));
-                    Reader::Paced {
-                        ceiling,
-                        previous_lowat: None,
-                        socket,
-                        low_paces: u8::from(moved < Self::MIN_PACE_BYTES),
-                    }
-                } else {
-                    Reader::sample(socket)
-                }
-            }
-            _ => reader,
-        };
-        let prompt = self.burst_wakes > 0 || (self.upload && moved >= Self::SMALL_BURST);
-        reader.acknowledge_bursts(!near && prompt)?;
-        self.reader = Some(reader);
-        Ok(wait)
-    }
-
-    pub async fn wait(&mut self, remaining: u64, mut timer: Pin<&mut Sleep>) -> io::Result<()> {
-        match self.on_would_block(remaining)? {
-            PacedWait::Sleep(wait) => {
-                timer.as_mut().reset(Instant::now() + wait);
-                timer.await;
-                Ok(())
-            }
-            PacedWait::Retry => Ok(()),
-            PacedWait::Readable => {
-                self.reader
-                    .as_ref()
-                    .ok_or_else(Self::taken)?
-                    .tokio()?
-                    .readable()
-                    .await
-            }
+        match discard(&self.socket, remaining) {
+            Ok(0) => Ok(None),
+            Ok(n) => Ok(Some(n as u64)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(Some(0)),
+            Err(error) => Err(error),
         }
     }
 
     pub fn into_tokio(self) -> io::Result<TcpStream> {
-        self.reader.ok_or_else(Self::taken)?.into_tokio()
+        setsockopt(&self.socket, ReadLowWater, &self.previous_lowat)?;
+        Ok(self.socket)
     }
 }
 
@@ -746,90 +556,34 @@ mod tests {
         (client.unwrap(), server.unwrap().0)
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn paced_reads_release_a_full_window_stalls_and_the_last_byte() {
-        for (rtt, upload) in [(2_000, false), (40_000, false), (40_000, true)] {
-            let (mut writer, reader) = loopback_pair().await;
-            socket2::SockRef::from(&reader)
-                .set_recv_buffer_size(128 << 10)
-                .unwrap();
-            writer.set_nodelay(true).unwrap();
-            setsockopt(&reader, ReadLowWater, &2).unwrap();
-            let probe = socket2::SockRef::from(&reader).try_clone().unwrap();
-            let mut paced = PacedSock::new(reader, Some(rtt), upload);
-            let payload = vec![0xAB; 2 << 20];
-            let mut burst = async |size: usize, left: u64| {
-                for chunk in payload[..size].chunks(48 << 10) {
-                    writer.write_all(chunk).await.unwrap();
-                    let mut unread = chunk.len();
-                    while unread > 0 {
-                        match paced.recv_trunc(unread as u64) {
-                            Ok(0) => panic!("unexpected EOF"),
-                            Ok(n) => unread -= n,
-                            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                                tokio::task::yield_now().await;
-                            }
-                            Err(err) => panic!("unexpected recv error: {err}"),
-                        }
-                    }
-                }
-                paced.on_would_block(left).unwrap()
-            };
-            let bulk = 2 << 20;
-            for (size, left) in [(96 << 10, bulk), (0, bulk), (1024, bulk), (3 << 10, 1)] {
-                for _ in 0..16 {
-                    burst(3 << 10, bulk).await;
-                }
-                assert_eq!(getsockopt(&probe, ReadLowWater).unwrap(), 2);
-                assert!(matches!(burst(48 << 10, bulk).await, PacedWait::Sleep(_)));
-                assert_eq!(getsockopt(&probe, ReadLowWater).unwrap() > 2, upload);
-                assert!(matches!(burst(payload.len(), bulk).await, PacedWait::Retry));
-                assert_eq!(getsockopt(&probe, ReadLowWater).unwrap(), 2);
-                let mut wait = PacedWait::Readable;
-                for _ in 0..8 {
-                    wait = burst(3 << 10, bulk).await;
-                }
-                assert!(matches!(wait, PacedWait::Sleep(_)));
-                assert!(getsockopt(&probe, ReadLowWater).unwrap() > 2);
-                if (size as u64) < PacedSock::MIN_PACE_BYTES {
-                    for _ in 1..PacedSock::MAX_LOW_PACES {
-                        assert!(matches!(burst(size, bulk).await, PacedWait::Sleep(_)));
-                    }
-                }
-                assert!(matches!(burst(size, left).await, PacedWait::Retry));
-                assert_eq!(getsockopt(&probe, ReadLowWater).unwrap(), 2);
-                assert!(matches!(burst(0, left).await, PacedWait::Readable));
+    #[tokio::test]
+    async fn a_bulk_receiver_counts_every_byte_to_its_length_and_leaves_the_rest() {
+        let (mut writer, reader) = loopback_pair().await;
+        setsockopt(&reader, ReadLowWater, &2).unwrap();
+        let mut receiver = BulkReceiver::new(reader).unwrap();
+        writer.write_all(b"few").await.unwrap();
+        assert_eq!(receiver.receive(u64::MAX).await.unwrap(), Some(3));
+        assert_eq!(receiver.receive(u64::MAX).await.unwrap(), Some(0));
+        let length = (5 << 20) + 7;
+        let send = async {
+            writer.write_all(&vec![0xAB; length]).await.unwrap();
+            writer.write_all(b"NEXT").await.unwrap();
+        };
+        let drain = async {
+            let mut remaining = length as u64;
+            while remaining > 0 {
+                remaining -= receiver.receive(remaining).await.unwrap().unwrap();
             }
-            for _ in 0..8 {
-                burst(3 << 10, bulk).await;
-            }
-            assert!(getsockopt(&probe, ReadLowWater).unwrap() > 2);
-            writer.write_all(b"ab").await.unwrap();
-            assert_eq!(paced.recv_trunc(bulk).unwrap(), 2);
-            writer.write_all(b"cd").await.unwrap();
-            assert_eq!(
-                paced.recv_trunc(bulk).unwrap_err().kind(),
-                io::ErrorKind::WouldBlock
-            );
-            let mut timer = std::pin::pin!(tokio::time::sleep(Duration::ZERO));
-            paced.wait(bulk, timer.as_mut()).await.unwrap();
-            assert_eq!(paced.recv_trunc(bulk).unwrap(), 2);
-            writer.write_all(b"xNEXT").await.unwrap();
-            loop {
-                match paced.recv_trunc(1) {
-                    Ok(1) => break,
-                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                        tokio::task::yield_now().await;
-                    }
-                    other => panic!("pipelined receive: {other:?}"),
-                }
-            }
-            let mut restored = paced.into_tokio().unwrap();
-            assert_eq!(getsockopt(&restored, ReadLowWater).unwrap(), 2);
-            let mut tail = [0; 4];
-            restored.read_exact(&mut tail).await.unwrap();
-            assert_eq!(&tail, b"NEXT");
-        }
+        };
+        tokio::join!(send, drain);
+        let mut socket = receiver.into_tokio().unwrap();
+        assert_eq!(getsockopt(&socket, ReadLowWater).unwrap(), 2);
+        let mut next = [0; 4];
+        socket.read_exact(&mut next).await.unwrap();
+        assert_eq!(&next, b"NEXT");
+        let mut receiver = BulkReceiver::new(socket).unwrap();
+        drop(writer);
+        assert_eq!(receiver.receive(u64::MAX).await.unwrap(), None);
     }
 
     #[tokio::test]

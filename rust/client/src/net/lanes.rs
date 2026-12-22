@@ -716,9 +716,7 @@ async fn direct_download(
     request: &Request,
     lane: &mut Lane<'_>,
 ) -> Result<bool, Fault> {
-    use graphite_meter_net::lowat::PacedSock;
-
-    const RECORD_BATCH: u64 = 64 << 10;
+    use graphite_meter_net::lowat::BulkReceiver;
 
     let head = client.head(request)?;
     let wire = format_h1_request(&head, None);
@@ -751,41 +749,17 @@ async fn direct_download(
     let initial = (trailing.len() as u64).min(total);
     lane.received(initial);
     let mut remaining = total - initial;
-    let mut paced = PacedSock::download(socket, length.is_some());
-    let mut unrecorded: u64 = 0;
-    let mut since_yield: u64 = 0;
-    let mut pace_sleep = std::pin::pin!(tokio::time::sleep(PacedSock::PACE));
+    let mut receiver = BulkReceiver::new(socket).map_err(|_| Fault::Lost)?;
     while remaining > 0 {
-        match paced.recv_trunc(remaining) {
-            Ok(0) if length.is_none() => break,
-            Ok(n) if n > 0 => {
-                let n = n as u64;
-                remaining -= n;
-                unrecorded += n;
-                if unrecorded >= RECORD_BATCH || length.is_none() {
-                    lane.received(std::mem::take(&mut unrecorded));
-                }
-                since_yield += n;
-                if since_yield >= YIELD_BYTES {
-                    since_yield = 0;
-                    tokio::task::yield_now().await;
-                }
+        match receiver.receive(remaining).await {
+            Ok(Some(bytes)) => {
+                remaining -= bytes;
+                lane.received(bytes);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                since_yield = 0;
-                lane.received(std::mem::take(&mut unrecorded));
-                paced
-                    .wait(remaining, pace_sleep.as_mut())
-                    .await
-                    .map_err(|_| Fault::Lost)?;
-            }
-            Ok(_) | Err(_) => {
-                lane.received(unrecorded);
-                return Err(Fault::Lost);
-            }
+            Ok(None) if length.is_none() => break,
+            Ok(None) | Err(_) => return Err(Fault::Lost),
         }
     }
-    lane.received(unrecorded);
     Ok(true)
 }
 
