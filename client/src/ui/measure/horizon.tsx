@@ -1,13 +1,15 @@
 import type { App } from "../../app/app";
 import type { Stage } from "../../engine/run/schedule";
+import { pageMs } from "../../lib/frame";
 import { reducedMotion } from "../../lib/motion";
 import { computed, effect, onCleanup, untrack, type Read } from "../../lib/signal";
 import { fmtLatencyRange, rateReading } from "../../view/format";
 import { STAGE } from "../../view/words";
 import { tip } from "../kit/tip";
 import type { DialLayout, ResultArc } from "./dial-model";
-import { COLUMN_MS, Contour, travelFrames } from "./horizon-model";
+import { COLUMN_MS, Contour, STEP } from "./horizon-model";
 import type { Live } from "./live";
+import { drift, painter } from "./paint";
 
 function stroke(data: ReturnType<Contour["rate"]>) {
   if (!data) return null;
@@ -64,6 +66,7 @@ export function Horizon(props: {
     return Boolean(current?.left || current?.right);
   });
   effect(() => layer.toggleAttribute("data-active", active()));
+  effect(() => layer.toggleAttribute("data-drifting", app.run.running()));
   const span = computed(() => Math.min(props.layout().width, 3 * props.layout().radius));
   // A small dial has no room beside it.
   const wing = computed(() =>
@@ -75,6 +78,7 @@ export function Horizon(props: {
     // Below the scale's quarter labels.
     layer.style.setProperty("--wing-top", `${props.layout().labels[1]!.y + 9}px`);
   });
+  const away = computed(() => !props.visible());
   const repaint: (() => void)[] = [];
   const themeColors = new Map<Stage, string>();
   let leftCanvas: HTMLCanvasElement | undefined;
@@ -186,38 +190,34 @@ export function Horizon(props: {
       ink = undefined;
       draw();
     });
-    let motion: Animation | undefined;
-    let previous = 0;
+    // The trace drifts one column an interval on the strips' frames, a little past its last sample.
+    let time = 0;
+    let since = 0;
+    const wake = painter(
+      (now) => {
+        const series = data.peek();
+        const moving = series && app.run.running.peek() && !reducedMotion.peek();
+        const columns = moving ? Math.min(1, (now - since) / series.interval - 1) : 0;
+        canvas.style.transform = moving ? `scaleX(${STEP ** columns})` : "";
+        return columns < 1 && !!moving;
+      },
+      away,
+      drift,
+    );
     effect(() => {
       const series = data();
-      const now = document.timeline.currentTime;
-      if (!series || !app.run.running() || reducedMotion() || now === null) {
-        motion?.cancel();
-        motion = undefined;
-        return;
+      app.run.running();
+      reducedMotion();
+      if (series && series.time !== time) {
+        const now = pageMs();
+        const next = since + series.interval;
+        // A sample on time continues the drift; any other starts it over.
+        since =
+          series.time - time === series.interval && now - since < 3 * series.interval ? next : now;
+        time = series.time;
       }
-      const { time, interval } = series;
-      const delta = time - previous;
-      previous = time;
-      if (
-        motion &&
-        delta === interval &&
-        motion.startTime !== null &&
-        motion.playState !== "finished"
-      ) {
-        motion.startTime = Number(motion.startTime) + interval;
-        return;
-      }
-      if (motion && delta === 0) return;
-      motion?.cancel();
-      motion = canvas.animate(travelFrames, {
-        duration: 3 * interval,
-        easing: "steps(18, end)",
-        fill: "both",
-      });
-      motion.startTime = Number(now) - interval;
+      wake();
     });
-    onCleanup(() => motion?.cancel());
   }
   const theme = new MutationObserver(() => {
     for (const paint of repaint) paint();

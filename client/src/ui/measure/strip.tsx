@@ -18,7 +18,7 @@ import {
 import { STAGE } from "../../view/words";
 import { latencyCeilingMs } from "../../view/scales";
 import { CARDS } from "./copy";
-import { inView, measure, painter, scrub, setAttr, svg } from "./paint";
+import { drift, inView, measure, painter, scrub, setAttr, svg } from "./paint";
 import {
   columnsFor,
   Lane,
@@ -30,6 +30,10 @@ import {
 
 const TOP_PAD = 3;
 const GAP = 10;
+/** The curve is drawn anew this often; its head and the line to it move every frame between. */
+const CURVE_MS = 100;
+/** Finished columns settle in groups of this many into the still part of the curve, so only its newest part repaints. */
+const GROUP = 16;
 
 export type Cursor = Signal<{ stage: Stage; elapsedMs: number } | null>;
 
@@ -99,7 +103,7 @@ export function StageGraph(props: StripProps): HTMLElement {
   shown(trackCursor, false);
 
   // Upload rises and download descends from the same zero so even identical rates stay distinct.
-  // Live head and cursor sit in a sibling SVG so 60 fps head motion never repaints the gradient fill.
+  // The live head and the line to it only move by transform, so a frame paints nothing.
   const plot = (<div class="plot" />) as HTMLElement;
   const plotArt = svg("svg", "art");
   plotArt.setAttribute("aria-hidden", "true");
@@ -110,58 +114,58 @@ export function StageGraph(props: StripProps): HTMLElement {
   const lanes = dirs.map((direction, index) => {
     const id = `strip-${++strips}-fill`;
     const falling = paired && direction === "down";
-    defs.append(
+    const fade = (
       <linearGradient
         id={id}
         class={index ? "second" : undefined}
+        gradientUnits="userSpaceOnUse"
         x2="0"
-        y1={falling ? 1 : 0}
-        y2={falling ? 0 : 1}
       >
         <stop offset="0" stop-opacity="0.33" />
         <stop offset="0.55" stop-opacity="0.12" />
         <stop offset="1" stop-opacity="0.01" />
-      </linearGradient>,
-    );
-    const area = svg("path", "area");
-    area.setAttribute("fill", `url(#${id})`);
+      </linearGradient>
+    ) as SVGLinearGradientElement;
+    defs.append(fade);
     const tone = index ? " second" : "";
+    const part = (end = "") => {
+      const area = svg("path", `area${end}`);
+      area.setAttribute("fill", `url(#${id})`);
+      return { area, line: svg("path", `line${end}${tone}`) };
+    };
     const circle = (name: string, radius: number) => {
       const dot = svg("circle", name + tone);
       dot.setAttribute("r", String(radius));
       shown(dot, false);
       return dot;
     };
-    const line = svg("path", `line${tone}`);
-    const lead = svg("line", `line${tone}`);
-    shown(lead, false);
     return {
       direction,
       index,
-      line,
-      area,
-      lead,
+      falling,
+      fade,
+      parts: [part(), part("-tail")] as const,
+      lead: (<div class={`lead${tone}`} hidden />) as HTMLElement,
       origin: circle("origin", 2.5),
-      head: circle("head", 3.5),
+      head: (<div class={`head${tone}`} hidden />) as HTMLElement,
       dot: circle("cursor-dot", 3.5),
       bins: new Lane(),
       drawn: -1,
-      visible: false,
-      lastTip: "",
-      lastY: "",
+      drawnAt: 0,
+      end: [0, 0] as readonly [number, number],
     };
   });
   const plotCursor = svg("line", "cursor");
   shown(plotCursor, false);
   plotArt.append(defs, axis);
-  for (const { area } of lanes) plotArt.append(area);
-  for (const { line, origin } of lanes) plotArt.append(line, origin);
-  for (const { lead, head } of lanes) liveArt.append(lead, head);
+  for (const { parts } of lanes) plotArt.append(...parts.map(({ area }) => area));
+  for (const { parts, origin } of lanes) plotArt.append(...parts.map(({ line }) => line), origin);
   liveArt.append(plotCursor);
   for (const { dot } of lanes) liveArt.append(dot);
   plot.append(
     plotArt,
     liveArt,
+    ...lanes.flatMap(({ lead, head }) => [lead, head]),
     <span class="sampling" aria-hidden="true">
       {CARDS.sampling}
     </span>,
@@ -475,8 +479,14 @@ export function StageGraph(props: StripProps): HTMLElement {
   let ys = new Float64Array(0);
   let tangents = new Float64Array(0);
 
-  function curve(plot: (typeof lanes)[number], n: number, height: number, ceiling: number) {
-    const { bins: lane, index, origin, lead } = plot;
+  function curve(
+    plot: (typeof lanes)[number],
+    n: number,
+    height: number,
+    ceiling: number,
+    growing: boolean,
+  ) {
+    const { bins: lane, index, origin } = plot;
     if (xs.length < n) {
       const room = Math.max(lane.t.length, xs.length * 2);
       xs = new Float64Array(room);
@@ -490,8 +500,16 @@ export function StageGraph(props: StripProps): HTMLElement {
     }
     monotoneTangents(xs, ys, n, tangents, lane.line);
     const floor = zero(height);
-    let path = "";
-    let wash = "";
+    const peak = plot.falling
+      ? Math.ceil(Math.max(floor, ...ys.subarray(0, n)))
+      : Math.floor(Math.min(floor, ...ys.subarray(0, n)));
+    setAttr(plot.fade, "y1", String(peak));
+    setAttr(plot.fade, "y2", String(floor));
+    // The newest column still averages and bends the curve back to the one before it.
+    const settled = growing ? Math.floor((n - 3) / GROUP) * GROUP : 0;
+    const paths = ["", ""];
+    const washes = ["", ""];
+    let into = 0;
     let first = 0;
     for (let i = 0; i < n; i++) {
       const to = `${fixed(xs[i]!)} ${fixed(ys[i]!)}`;
@@ -503,38 +521,40 @@ export function StageGraph(props: StripProps): HTMLElement {
           xs[i]! - third,
         )} ${fixed(ys[i]! - tangents[i]! * third)} ${to}`;
       }
-      path += part;
-      wash += part;
-      if (i + 1 === n || lane.line[i] !== lane.line[i + 1]) {
-        wash += `L${fixed(xs[i]!)} ${floor}L${fixed(xs[first]!)} ${floor}Z`;
-        first = i + 1;
+      paths[into] += part;
+      washes[into] += part;
+      const ends = i + 1 === n || lane.line[i] !== lane.line[i + 1];
+      const parts = settled > 0 && i === settled;
+      if (ends || parts) {
+        washes[into] += `L${fixed(xs[i]!)} ${floor}L${fixed(xs[first]!)} ${floor}Z`;
+        first = ends ? i + 1 : i;
       }
+      if (!parts) continue;
+      into = 1;
+      if (!ends) paths[1] = washes[1] = `M${to}`;
     }
-    setAttr(plot.line, "d", path);
-    setAttr(plot.area, "d", wash);
-    const hasPath = path.length > 0;
-    plot.line.classList.toggle("drawn", hasPath);
-    plot.area.classList.toggle("drawn", wash.length > 0);
+    plot.parts.forEach(({ line, area }, part) => {
+      setAttr(line, "d", paths[part]!);
+      setAttr(area, "d", washes[part]!);
+      line.classList.toggle("drawn", paths[part] !== "");
+      area.classList.toggle("drawn", washes[part] !== "");
+    });
     const delayed = n > 0 && xs[0]! > 5 && Math.abs(ys[0]! - floor) > TOP_PAD;
     shown(origin, delayed);
     if (delayed) {
       setAttr(origin, "cx", fixed(xs[0]!));
       setAttr(origin, "cy", fixed(ys[0]!));
     }
-    if (n) {
-      setAttr(lead, "x1", fixed(xs[n - 1]!));
-      setAttr(lead, "y1", fixed(ys[n - 1]!));
-    }
+    if (n) plot.end = [xs[n - 1]!, ys[n - 1]!];
   }
 
   function draw(now: number): boolean {
+    const moving = !reducedMotion.peek();
     const h = plotSize.peek().height;
     const ceiling = props.ceiling() || 1;
     const leading = head?.running() && hasData.peek() ? head : null;
     const t = leading?.time(now) ?? Infinity;
-    const snap = Math.min(2, window.devicePixelRatio || 1);
-    const quant = (v: number) => String(Math.round(v * snap) / snap);
-    const tip = leading ? quant(scale.peek().x(t)) : "";
+    const x = scale.peek().x(t);
     const current = leading ? latest.peek()?.continuityId : undefined;
     for (const plot of lanes) {
       const { bins, lead, head: dot } = plot;
@@ -542,44 +562,36 @@ export function StageGraph(props: StripProps): HTMLElement {
       while (n && bins.t[n - 1]! >= t) n--;
       const rate =
         leading && n && bins.line[n - 1] === current ? leading.rate(plot.direction, now) : null;
-      const visible = rate !== null;
-      if (dirty || plot.drawn !== n) {
+      const rests = leading && moving && now - plot.drawnAt < CURVE_MS;
+      if (dirty || (plot.drawn !== n && !rests)) {
         plot.drawn = n;
-        curve(plot, n, h, ceiling);
-        plot.lastTip = "";
-        plot.lastY = "";
+        plot.drawnAt = now;
+        curve(plot, n, h, ceiling, !!leading);
       }
-      if (visible !== plot.visible) {
-        plot.visible = visible;
-        shown(lead, visible);
-        shown(dot, visible);
-      }
+      lead.hidden = dot.hidden = rate === null;
       if (rate === null) continue;
-      const y = quant(rateY(rate, ceiling, h, plot.index));
-      if (tip !== plot.lastTip) {
-        plot.lastTip = tip;
-        setAttr(lead, "x2", tip);
-        setAttr(dot, "cx", tip);
-      }
-      if (y !== plot.lastY) {
-        plot.lastY = y;
-        setAttr(lead, "y2", y);
-        setAttr(dot, "cy", y);
-      }
+      const y = rateY(rate, ceiling, h, plot.index);
+      const [fromX, fromY] = plot.end;
+      const [dx, dy] = [x - fromX, y - fromY];
+      const length = Math.hypot(dx, dy) || 1;
+      dot.style.transform = `translate(${fixed(x)}px, ${fixed(y)}px)`;
+      lead.style.transform = `matrix(${dx}, ${dy}, ${-dy / length}, ${dx / length}, ${fromX}, ${fromY})`;
     }
     dirty = false;
-    return !!leading && !reducedMotion.peek();
+    return !!leading && moving;
   }
 
-  const wake = painter(draw, away);
+  const wake = painter(draw, away, drift);
   effect(() => {
     if (away()) return;
     const start = props.start();
     const span = props.span();
     const columns = columnsFor(scale().covered);
     const samples = props.samples();
-    for (const lane of lanes) lane.bins.fill(samples, stage, lane.direction, start, span, columns);
-    dirty = true;
+    for (const lane of lanes) {
+      lane.bins.fill(samples, stage, lane.direction, start, span, columns);
+      lane.drawn = -1;
+    }
     wake();
   });
   effect(() => {

@@ -696,14 +696,14 @@ test.chrome(
     for (let step = 1; step <= 8; step++) await page.touch("move", x, y - step * 15);
     await page.touch("end", x, y - 120);
     // A tap during the swipe's fling only stops the fling, on a phone too, so the next one waits for it to rest.
-    let lastY = Number.NaN;
     await expect
-      .poll(async () => {
-        const { y } = await center();
-        const stopped = y === lastY;
-        lastY = y;
-        return stopped;
-      })
+      .poll(() =>
+        key.evaluate(async (el: HTMLElement) => {
+          const { y } = el.getBoundingClientRect();
+          for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+          return el.getBoundingClientRect().y === y;
+        }),
+      )
       .toBe(true);
     expect(await value()).toBe(before);
     const tap = await center();

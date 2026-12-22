@@ -271,9 +271,15 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
       await new Promise((resolve) => requestAnimationFrame(resolve));
   });
   expect(await elapsed.textContent()).toBe(frozen);
-  // A rerun leaves the stopped rate behind: stopped again in Latency, the dial holds no figure.
+  // A rerun from further down the page brings its dial back and leaves the stopped rate behind:
+  // stopped again in Latency, the dial holds no figure.
+  const stage = page.locator(".measurement-stage");
+  const scrolled = () => stage.evaluate((el: HTMLElement) => el.scrollTop);
+  await stage.evaluate((el: HTMLElement) => el.scrollTo({ top: el.scrollHeight }));
+  expect(await scrolled()).toBeGreaterThan(0);
   await runButton(page, /^(Start test|Run again)$/).click();
   await expect(phase(page, "latency")).toHaveCount(1, { timeout: 10_000 });
+  await expect.poll(scrolled).toBe(0);
   await runButton(page, "Stop test").click();
   await expect(phase(page, "aborted")).toHaveCount(1);
   await expect(page.locator(".gauge-value")).toHaveText(/^\D*$/);

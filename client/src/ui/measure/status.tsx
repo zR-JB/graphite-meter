@@ -19,7 +19,10 @@ import { tip } from "../kit/tip";
 import type { Shell } from "../shell/api";
 import { causePlace } from "./cards-model";
 import { TOAST } from "./copy";
-import { Figure, painter, setText } from "./paint";
+import { drift, Figure, painter, setText } from "./paint";
+
+const seconds = (ms: number, round: (value: number) => number) =>
+  fmtDuration(round(ms / 1000) * 1000, 0);
 
 /** The status strip; each figure's cell is as wide as its longest value, so counting never moves its neighbors. */
 export function StatusBar(props: { app: App; shell: Shell }): Node {
@@ -39,24 +42,27 @@ export function StatusBar(props: { app: App; shell: Shell }): Node {
     (view) => `${view.show}:${view.recovering}`,
   );
 
-  const elapsed = new Figure("readout", 7);
-  const remaining = new Figure("readout", 7);
+  const elapsed = new Figure("readout", 6);
+  const remaining = new Figure("readout", 4);
   const moved = new Figure("readout", 7);
   const recoveringText = document.createTextNode("");
-  effect(() => moved.set(fmtBytes(run.bytes(), app.preferences.unitBase())));
+  effect(() => moved.set(fmtBytes(live.tally().run, app.preferences.unitBase())));
   const wake = painter(
     (now) => {
       // A stopped run keeps the time it showed when it stopped.
       const phase = run.phase.peek();
+      const total = run.result.peek()?.durationMs;
       if (phase !== "aborted")
-        elapsed.set(fmtDuration(run.result.peek()?.durationMs ?? live.runClock.at(now)));
-      const rest = fmtDuration(Math.max(0, live.budget.peek() - live.phaseClock.at(now)));
+        elapsed.set(
+          total == null ? seconds(live.runClock.at(now), Math.floor) : fmtDuration(total),
+        );
+      const rest = seconds(live.budget.peek() - live.phaseClock.at(now), Math.ceil);
       if (left.shown.peek().recovering) setText(recoveringText, rest);
       else remaining.set(rest);
       return live.active(now);
     },
     undefined,
-    live.beat,
+    drift,
   );
   effect(() => {
     live.moved();

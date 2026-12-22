@@ -32,7 +32,7 @@ import {
   type Values,
 } from "./lanes-model";
 import type { Live } from "./live";
-import { inView, measure, painter, scrub, setAttr } from "./paint";
+import { drift, inView, measure, painter, scrub, setAttr } from "./paint";
 
 export interface LaneInput {
   stage: Stage;
@@ -294,6 +294,7 @@ function Lane(props: {
       return moving;
     },
     props.away,
+    drift,
     props.beat,
   );
   effect(() => {

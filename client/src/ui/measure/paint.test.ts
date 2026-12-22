@@ -68,6 +68,7 @@ test("painters on a beat draw together on the frame after it moves, and every 25
       painter(
         (now) => (drawn.push(Math.round(now)), true),
         undefined,
+        undefined,
         () => beat,
       )();
   });

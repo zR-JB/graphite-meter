@@ -7,7 +7,6 @@ export const COLUMN_MS = 250;
 const BASELINE = 8;
 const COLUMNS = 24 + BASELINE;
 export const STEP = 0.9;
-export const travelFrames = [-2, -1, 0, 1].map((n) => ({ transform: `scaleX(${STEP ** n})` }));
 const inward = Array.from({ length: COLUMNS }, (_, i) => 320 * STEP ** (COLUMNS - i - 1));
 const outward = inward.map((x) => 320 - x);
 
