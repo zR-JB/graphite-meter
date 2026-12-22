@@ -55,6 +55,7 @@ pub struct TcpPathInfo {
     pub min_rtt_us: u64,
     flight_bytes: u64,
     unsent_bytes: u64,
+    out_of_order_packets: u32,
 }
 
 /// Reads the path's rate, delay, flight and backlog from `TCP_INFO`.
@@ -97,6 +98,7 @@ pub fn tcp_path_info(socket: &impl AsFd) -> io::Result<TcpPathInfo> {
         min_rtt_us: min_rtt_us.into(),
         flight_bytes: u64::from(info.tcpi_unacked) * u64::from(info.tcpi_snd_mss),
         unsent_bytes: info.tcpi_notsent_bytes.into(),
+        out_of_order_packets: info.tcpi_rcv_ooopack,
     })
 }
 
@@ -287,7 +289,7 @@ pub fn recv_trunc(socket: &TcpStream, remaining: u64) -> io::Result<usize> {
 
 enum Reading {
     /// Wakes on a tick, a full low mark or the transfer's end.
-    Batched(TcpStream, Duration),
+    Batched(TcpStream, u64),
     /// Off the reactor between ticks. A low mark would acknowledge every packet, which a fast sender pays for.
     Napping(std::net::TcpStream),
 }
@@ -301,28 +303,33 @@ pub struct BulkReceiver {
     tick: Pin<Box<Sleep>>,
     since: Instant,
     bytes: u64,
+    out_of_order_packets: u32,
+    lossy_until: Instant,
 }
 
 impl BulkReceiver {
     const TICK: Duration = Duration::from_millis(16);
-    /// A read also acknowledges, and a small window that recovers from losses waits for that.
-    const SLOW_TICK: Duration = Duration::from_millis(8);
     const NAP: Duration = Duration::from_millis(1);
-    /// A lane that moves less than `SLOW` in this time takes slow ticks, one that moves `FAST` naps.
+    /// A lane that moves `FAST` in this time naps, unless a nap could fill its window.
     const WINDOW: Duration = Duration::from_millis(50);
-    const SLOW: u64 = 48 << 10;
     const FAST: u64 = 4 << 20;
+    const NAP_MAX_BYTES_PER_MS: u64 = 1 << 20;
     const LOW: u64 = 1 << 20;
+    /// A read also acknowledges, and a window this small that recovers from losses waits for that.
+    const SLOW: u64 = 48 << 10;
+    const LOSSY: Duration = Duration::from_secs(1);
 
     pub fn new(socket: TcpStream) -> io::Result<Self> {
         let lowat = getsockopt(&socket, ReadLowWater)?;
         Ok(Self {
-            reading: Some(Reading::Batched(socket, Self::TICK)),
+            reading: Some(Reading::Batched(socket, Self::LOW)),
             previous_lowat: lowat,
             lowat,
             tick: Box::pin(tokio::time::sleep(Duration::ZERO)),
             since: Instant::now(),
             bytes: 0,
+            out_of_order_packets: 0,
+            lossy_until: Instant::now(),
         })
     }
 
@@ -337,7 +344,7 @@ impl BulkReceiver {
     pub async fn receive(&mut self, remaining: u64) -> io::Result<Option<u64>> {
         let reading = self.reading.as_ref().ok_or(io::ErrorKind::NotConnected)?;
         let lowat = match reading {
-            Reading::Batched(..) => remaining.min(Self::LOW) as libc::c_int,
+            Reading::Batched(_, low) => remaining.min(*low) as libc::c_int,
             Reading::Napping(_) => 1,
         };
         if lowat != self.lowat {
@@ -345,8 +352,11 @@ impl BulkReceiver {
             self.lowat = lowat;
         }
         let read = match reading {
-            Reading::Batched(socket, every) => {
-                self.tick.as_mut().reset(Self::next_tick(*every));
+            Reading::Batched(socket, low) => {
+                let ticks = *low > 1;
+                if ticks {
+                    self.tick.as_mut().reset(Self::next_tick(Self::TICK));
+                }
                 tokio::select! {
                     biased;
                     ready = socket.readable() => {
@@ -356,7 +366,7 @@ impl BulkReceiver {
                             Err::<(), _>(io::ErrorKind::WouldBlock.into())
                         });
                     }
-                    () = &mut self.tick => {}
+                    () = &mut self.tick, if ticks => {}
                 }
                 discard(socket, remaining)
             }
@@ -381,19 +391,30 @@ impl BulkReceiver {
 
     fn adapt(&mut self) -> io::Result<()> {
         let bytes = std::mem::take(&mut self.bytes);
+        let micros = self.since.elapsed().as_micros().max(1) as u64;
         self.since = Instant::now();
-        if bytes >= Self::FAST && matches!(self.reading, Some(Reading::Napping(_))) {
+        let nap = bytes >= Self::FAST && bytes * 1_000 / micros < Self::NAP_MAX_BYTES_PER_MS;
+        if nap && matches!(self.reading, Some(Reading::Napping(_))) {
             return Ok(());
         }
         let reading = self.reading.take().ok_or(io::ErrorKind::NotConnected)?;
         let socket = reading.into_tokio()?;
-        self.reading = Some(if bytes >= Self::FAST {
+        self.reading = Some(if nap {
             Reading::Napping(socket.into_std()?)
         } else {
-            let slow = bytes < Self::SLOW;
-            Reading::Batched(socket, if slow { Self::SLOW_TICK } else { Self::TICK })
+            let eager = bytes < Self::SLOW && self.lossy(&socket);
+            Reading::Batched(socket, if eager { 1 } else { Self::LOW })
         });
         Ok(())
+    }
+
+    fn lossy(&mut self, socket: &TcpStream) -> bool {
+        let packets = tcp_path_info(socket).map_or(0, |path| path.out_of_order_packets);
+        if packets != self.out_of_order_packets {
+            self.out_of_order_packets = packets;
+            self.lossy_until = self.since + Self::LOSSY;
+        }
+        self.since < self.lossy_until
     }
 
     pub fn into_tokio(mut self) -> io::Result<TcpStream> {
