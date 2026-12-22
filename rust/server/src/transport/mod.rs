@@ -99,8 +99,8 @@ pub(crate) fn quickack(socket: &TcpStream) {
 #[cfg(target_os = "linux")]
 pub(crate) mod lowat {
     pub(crate) use graphite_meter_net::lowat::{
-        BulkRead, MIN_PACING_RTT_US, PacedSendSock, PacedSock, READ_LOWAT_MIN as UPLOAD_READ_MIN,
-        SendOutcome, recv_trunc, tcp_path_info,
+        BlockSender, BulkRead, MIN_PACING_RTT_US, PacedSock, READ_LOWAT_MIN as UPLOAD_READ_MIN,
+        recv_trunc, tcp_path_info,
     };
 }
 

@@ -4,9 +4,7 @@ use super::{App, Body, CONNECTION_IDLE, Connection, EXCHANGE_BOUND, Exchange, Ht
 use crate::{
     app::{FastDownload, FastUpload},
     transport::{
-        lowat::{
-            MIN_PACING_RTT_US, PacedSendSock, PacedSock, SendOutcome, recv_trunc, tcp_path_info,
-        },
+        lowat::{BlockSender, MIN_PACING_RTT_US, PacedSock, recv_trunc, tcp_path_info},
         quickack,
     },
 };
@@ -342,9 +340,7 @@ async fn send_download(
     socket: TcpStream,
     download: FastDownload,
     close: bool,
-    yield_limit: u64,
 ) -> Option<TcpStream> {
-    let active = download.sendfile.enter(download.client_key);
     if download.lane.due().is_some() {
         return None;
     }
@@ -376,55 +372,33 @@ async fn send_download(
         }
     }
     let mut remaining = download.bytes;
-    let mut since_yield: u64 = 0;
-    let mut paced = PacedSendSock::download(socket, &download.sendfile.payload);
-    let mut pace_sleep = pin!(tokio::time::sleep(PacedSendSock::MIN_PACE));
-    while remaining > 0 {
-        let outcome = paced.sendfile(remaining, active.scope()).ok()?;
-        let bytes = match outcome {
-            SendOutcome::Closed | SendOutcome::Readable => return None,
-            SendOutcome::Wrote(n) | SendOutcome::WroteAndSleep { bytes: n, .. } => n,
-            SendOutcome::Writable | SendOutcome::Sleep(_) => 0,
-        };
-        if bytes > 0 {
-            remaining -= bytes as u64;
-            if let Some(transfer) = &download.transfer {
-                transfer.record(bytes);
-            }
-            since_yield += bytes as u64;
-            if matches!(outcome, SendOutcome::Wrote(_)) && since_yield < yield_limit {
-                continue;
-            }
-        }
-        if since_yield > 0 {
-            since_yield = 0;
+    let mut sender = BlockSender::new(socket, &download.sendfile.payload);
+    loop {
+        let refill = sender.refill(remaining).ok()?;
+        if refill.bytes > 0 {
+            remaining -= refill.bytes;
             download.lane.moved();
+            if let Some(transfer) = &download.transfer {
+                transfer.record(refill.bytes as usize);
+            }
         }
         if remaining == 0 {
             break;
         }
-        match outcome {
-            SendOutcome::Wrote(_) => tokio::task::yield_now().await,
-            SendOutcome::Sleep(wait) | SendOutcome::WroteAndSleep { wait, .. } => {
-                pace_sleep.as_mut().reset(Instant::now() + wait);
-                tokio::select! {
-                    biased;
-                    _ = &mut ended => return None,
-                    () = &mut pace_sleep => {}
-                }
-            }
-            SendOutcome::Writable => tokio::select! {
+        if refill.full {
+            tokio::select! {
                 biased;
                 _ = &mut ended => return None,
-                res = paced.writable() => res.ok()?,
-            },
-            SendOutcome::Closed | SendOutcome::Readable => return None,
+                ready = sender.socket().writable() => ready.ok()?,
+            }
+        } else {
+            tokio::task::yield_now().await;
         }
         if download.lane.due().is_some() {
             return None;
         }
     }
-    let socket = paced.into_tokio().ok()?;
+    let socket = sender.into_tokio().ok()?;
     let _ = download.lane.finish();
     (!close).then_some(socket)
 }
@@ -477,8 +451,7 @@ impl Http1 {
                     ) {
                         Ok(Some(download)) => {
                             buf.drain(..head.body_offset);
-                            let Some(next) =
-                                send_download(socket, download, head.close, 4 << 20).await
+                            let Some(next) = send_download(socket, download, head.close).await
                             else {
                                 return;
                             };
@@ -838,7 +811,7 @@ fn parse_chunk_size(line: &[u8]) -> Option<u64> {
 mod tests {
     use super::*;
 
-    async fn cancelled_download(at_yield: bool) {
+    async fn cancelled_download(under_way: bool) {
         use crate::{
             app::response,
             engine::{Block, Meter, download::BLOCK_BYTES},
@@ -846,7 +819,6 @@ mod tests {
             limits::{Budget, Quota},
             peer::ClientKeys,
         };
-        use graphite_meter_net::lowat::SendBlock;
         use tokio_util::sync::CancellationToken;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -866,24 +838,20 @@ mod tests {
             None,
         );
         let meter = Meter::new(true);
-        let mut sendfile = Block::new(&Budget::new(BLOCK_BYTES), Meter::default())
+        let sendfile = Block::new(&Budget::new(BLOCK_BYTES), Meter::default())
             .unwrap()
             .sendfile()
             .unwrap();
-        if at_yield {
-            Arc::get_mut(&mut sendfile).unwrap().payload = SendBlock::new(b"tile").unwrap();
-        }
-        let bytes = 64 << 10;
+        let bytes = 1 << 30;
         let download = FastDownload {
             lane,
             bytes,
-            client_key: None,
             sendfile,
             transfer: meter.open(),
             response: response::download(Body::empty(), Some(bytes)),
         };
-        let mut send = pin!(send_download(writer, download, false, 1));
-        if at_yield {
+        let mut send = pin!(send_download(writer, download, false));
+        if under_way {
             assert!(futures_util::FutureExt::now_or_never(send.as_mut()).is_none());
             let _ = meter.line(EXCHANGE_BOUND);
         }
@@ -893,16 +861,12 @@ mod tests {
         assert!(meter.line(EXCHANGE_BOUND).is_none());
         let mut wire = Vec::new();
         reader.read_to_end(&mut wire).await.unwrap();
-        assert_eq!(!wire.is_empty(), at_yield);
+        assert_eq!(!wire.is_empty(), under_way);
     }
 
     #[tokio::test]
-    async fn download_cancellation_before_the_first_write() {
+    async fn a_cancelled_download_stops_before_its_first_byte_and_under_way() {
         cancelled_download(false).await;
-    }
-
-    #[tokio::test]
-    async fn download_cancellation_after_a_yield() {
         cancelled_download(true).await;
     }
 

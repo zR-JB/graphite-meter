@@ -90,8 +90,6 @@ struct Tally {
     /// Each lane's failure while it retries without moving bytes.
     retrying: Mutex<Vec<Option<Failure>>>,
     session: watch::Sender<Option<Arc<Session>>>,
-    #[cfg(target_os = "linux")]
-    send_scope: graphite_meter_net::lowat::SendPacingScope,
 }
 
 impl Tally {
@@ -791,16 +789,6 @@ async fn direct_download(
     Ok(true)
 }
 
-#[cfg(target_os = "linux")]
-struct ActiveUpload<'a>(&'a graphite_meter_net::lowat::SendPacingScope);
-
-#[cfg(target_os = "linux")]
-impl Drop for ActiveUpload<'_> {
-    fn drop(&mut self) {
-        self.0.leave();
-    }
-}
-
 /// Direct plain HTTP/1.1 upload using Linux zero-copy `sendfile` and paced kernel queueing.
 #[cfg(target_os = "linux")]
 async fn direct_upload(
@@ -810,7 +798,7 @@ async fn direct_upload(
     block: &Bytes,
     lane: &mut Lane<'_>,
 ) -> Result<(), Fault> {
-    use graphite_meter_net::lowat::{PacedSendSock, SendBlock, SendOutcome};
+    use graphite_meter_net::lowat::{BlockSender, SendBlock};
     use tokio::io::Interest;
 
     const LATE: Fault = Fault::TimedOut("upload answer");
@@ -824,10 +812,6 @@ async fn direct_upload(
                 .flatten()
         })
         .await;
-
-    let scope = &lane.tally.send_scope;
-    scope.enter();
-    let _active = ActiveUpload(scope);
 
     let head = client.head(request)?;
     let wire = format_h1_request(&head, Some(TRANSFER_BYTES));
@@ -866,64 +850,33 @@ async fn direct_upload(
 
     let mut remaining = TRANSFER_BYTES;
     if !early_readable && matches!(head_result, Ok(Ok(()))) {
-        let mut unrecorded: u64 = 0;
-        let mut since_yield: u64 = 0;
         if let Some(block) = payload {
-            let mut paced = PacedSendSock::upload(socket, block);
-            let mut pace_sleep = std::pin::pin!(tokio::time::sleep(PacedSendSock::MIN_PACE));
+            let mut sender = BlockSender::new(socket, block);
             while remaining > 0 {
-                let Ok(outcome) = paced.sendfile(remaining, scope) else {
+                let Ok(refill) = sender.refill(remaining) else {
                     break;
                 };
-                let bytes = match outcome {
-                    SendOutcome::Closed | SendOutcome::Readable => break,
-                    SendOutcome::Wrote(n) | SendOutcome::WroteAndSleep { bytes: n, .. } => n,
-                    SendOutcome::Writable | SendOutcome::Sleep(_) => 0,
-                };
-                if bytes > 0 {
-                    let n = bytes as u64;
-                    remaining -= n;
-                    unrecorded += n;
-                    since_yield += n;
-                    if matches!(outcome, SendOutcome::Wrote(_)) && since_yield < YIELD_BYTES {
-                        continue;
+                remaining -= refill.bytes;
+                lane.sent.fetch_add(refill.bytes, Ordering::Relaxed);
+                if refill.full {
+                    let ready = sender
+                        .socket()
+                        .ready(Interest::WRITABLE | Interest::READABLE)
+                        .await;
+                    if ready.map_or(true, tokio::io::Ready::is_readable) {
+                        break;
                     }
-                }
-                if unrecorded > 0 {
-                    lane.sent
-                        .fetch_add(std::mem::take(&mut unrecorded), Ordering::Relaxed);
-                }
-                since_yield = 0;
-                if remaining == 0 {
-                    break;
-                }
-                match outcome {
-                    SendOutcome::Wrote(_) => tokio::task::yield_now().await,
-                    SendOutcome::Sleep(wait) | SendOutcome::WroteAndSleep { wait, .. } => {
-                        pace_sleep
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + wait);
-                        (&mut pace_sleep).await;
-                    }
-                    SendOutcome::Writable => {
-                        let Ok(ready) = paced.ready_write_or_read().await else {
-                            break;
-                        };
-                        if ready.is_readable() {
-                            break;
-                        }
-                    }
-                    SendOutcome::Closed | SendOutcome::Readable => break,
+                } else {
+                    tokio::task::yield_now().await;
                 }
             }
-            if unrecorded > 0 {
-                lane.sent.fetch_add(unrecorded, Ordering::Relaxed);
-            }
-            socket = match paced.into_tokio() {
+            socket = match sender.into_tokio() {
                 Ok(sock) => sock,
                 Err(_) => return Err(Fault::Lost),
             };
         } else {
+            let mut unrecorded: u64 = 0;
+            let mut since_yield: u64 = 0;
             let mut offset = 0usize;
             while remaining > 0 {
                 let len = ((block.len() - offset) as u64).min(remaining) as usize;
