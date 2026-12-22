@@ -23,6 +23,8 @@ import { selectedServers } from "../kit/scope";
 import { cardLine, shownEvidence } from "./cards-model";
 import { resultArcs } from "./dial-model";
 
+/** How often a running card's facts and the byte counts read; sooner they would only flicker. */
+const TALLY_MS = 250;
 /** A stalled sample fades the rates to zero once, over this long. */
 const STALL_FADE_MS = 800;
 /** Views keep painting this long after the last change, for glides to land. */
@@ -40,6 +42,16 @@ export function createLive(app: App) {
     movedAt = pageMs();
     moved.set(moved.peek() + 1);
   };
+
+  const tally = signal({ run: 0, stage: 0 });
+  let talliedAt = Number.NEGATIVE_INFINITY;
+  effect(() => {
+    const next = { run: run.bytes(), stage: run.stageBytes() };
+    const growing = run.running() && next.run > tally.peek().run;
+    if (growing && pageMs() - talliedAt < TALLY_MS) return;
+    talliedAt = pageMs();
+    tally.set(next);
+  });
 
   // The peaks are running maxima of what live ticks drew, warmups included, so axes never step back; a new run starts them over.
   const peaks = signal({ lane: 0, combined: 0 });
@@ -403,6 +415,8 @@ export function createLive(app: App) {
     budget: budget as Read<number>,
     runClock,
     moved: moved as Read<number>,
+    /** The bytes moved, read a few times a second; what reads beside them follows it. */
+    tally: tally as Read<{ run: number; stage: number }>,
     beat: () => (rateStage.peek() === null ? null : moved.peek()),
     /** Painting may stop once no run is live and the last change has landed. */
     active: (now: number) => run.running.peek() || now - movedAt < SETTLE_MS,

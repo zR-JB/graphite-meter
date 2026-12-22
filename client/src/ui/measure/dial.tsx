@@ -45,7 +45,7 @@ import {
 } from "./dial-model";
 import { Horizon } from "./horizon";
 import type { Live } from "./live";
-import { beatFrame, Figure, inView, measure, painter, resized, svg } from "./paint";
+import { beatFrame, drift, Figure, inView, measure, painter, resized, svg } from "./paint";
 
 /** A result leaves as its arcs drain back to zero, so the next run starts empty. */
 const RESULT_DRAIN_MS = 160;
@@ -346,7 +346,7 @@ export function Dial(props: {
   let lit = false;
   let written = Number.NaN;
   let figured = false;
-  function draw(now: number): boolean {
+  function draw(now: number): boolean | number {
     const kind = pointing.peek();
     const target =
       kind === "rate"
@@ -355,7 +355,8 @@ export function Dial(props: {
           ? Math.min(1, Math.max(0, live.rtt.at(now) / scaleMs.peek())) * SWEEP_DEG
           : null;
     const degrees = needle.angle(now, visible.peek() ? target : null);
-    if (!(Math.abs(degrees - drawn) < 0.15)) {
+    const turned = !(Math.abs(degrees - drawn) < 0.15);
+    if (turned) {
       drawn = degrees;
       const { center, radius } = layout.peek();
       for (const sector of sectors) {
@@ -385,7 +386,8 @@ export function Dial(props: {
         number.set(shown === null ? MISSING : shown === "ms" ? fmtMs(amount) : fmtSpeed(amount));
       }
     }
-    return needle.moving(now) || live.active(now);
+    // A needle at rest looks for its next move at the drift's pace.
+    return turned || (needle.moving(now) || live.active(now) ? drift.rest : false);
   }
   const wake = painter(draw, props.away);
   effect(() => {

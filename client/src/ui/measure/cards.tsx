@@ -45,7 +45,7 @@ import {
 } from "./cards-model";
 import { CARDS, FACT, GRID } from "./copy";
 import type { Live } from "./live";
-import { Figure, painter } from "./paint";
+import { drift, Figure, painter } from "./paint";
 import { StageGraph, type Cursor } from "./strip";
 
 function revealReading(target: HTMLElement) {
@@ -581,6 +581,11 @@ export function ResultCards(props: {
     const rate = dir === "down" ? sample?.down : (sample?.bridgedUp ?? sample?.up);
     return rate == null ? null : live[dir].at(now);
   };
+  const shape = computed(() => {
+    live.tally();
+    const stage = live.rateStage();
+    return untrack(() => (stage && live.stageSamples()[stage]?.shape()) || null);
+  });
   const liveEvidence = (stage: Stage): LiveEvidence => {
     if (stage === "latency") {
       const idle = live.idle();
@@ -606,8 +611,8 @@ export function ResultCards(props: {
           ? (sample.down ?? sample.bridgedUp ?? sample.up)
           : null,
       held: trace ? trace.latest.down + trace.latest.up : null,
-      bytes: run.stageBytes(),
-      shape: trace?.shape() ?? null,
+      bytes: live.tally().stage,
+      shape: live.rateStage() === stage ? shape() : null,
     };
   };
   const ceiling = computed(() => live.scales().chartBytesPerSec);
@@ -745,6 +750,7 @@ export function ResultCards(props: {
           );
         },
         props.away,
+        drift,
         live.beat,
       );
       effect(() => {

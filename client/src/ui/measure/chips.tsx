@@ -30,7 +30,7 @@ import { clip, tip } from "../kit/tip";
 import { settled, runningStage } from "./cards-model";
 import { CHIPS } from "./copy";
 import type { Live } from "./live";
-import { Figure, painter } from "./paint";
+import { drift, Figure, painter } from "./paint";
 
 export function StageTrack(props: {
   app: App;
@@ -208,7 +208,7 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
     }
     return showing.peek() && live.active(now);
   };
-  const wake = painter(draw, props.away);
+  const wake = painter(draw, props.away, drift);
   effect(() => {
     if (showing()) {
       timed();

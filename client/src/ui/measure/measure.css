@@ -284,6 +284,10 @@
     &[data-active] {
       background: none;
     }
+    /* While it drifts it lies over the dial, or the dial would be blended again every frame. */
+    &[data-drifting] {
+      z-index: 1;
+    }
     & span {
       position: absolute;
       inset: max(34%, var(--wing-top)) 0 auto auto;
@@ -315,6 +319,7 @@
       transform-origin: right;
       pointer-events: none;
       contain: strict;
+      will-change: transform;
     }
     & span:first-child canvas[data-tone="upload"],
     & span:last-child canvas:not([data-tone="upload"]) {
@@ -1132,24 +1137,15 @@
       }
     }
     .card.active .graph {
-      will-change: transform;
       & .reply:not(.reply-cursor) {
         transform-box: fill-box;
         transform-origin: bottom;
         animation: mark-in var(--dur-graph) var(--ease-out-head) backwards;
       }
-      & .head[visibility="inherit"] {
-        transform-box: fill-box;
-        transform-origin: center;
+      & .head {
         animation: pop var(--dur-graph) var(--ease-settle) backwards;
       }
-      &
-        :is(
-          .reply-over,
-          .reply-median[visibility="inherit"],
-          line.line[visibility="inherit"],
-          path.line.drawn
-        ) {
+      & :is(.reply-over, .reply-median[visibility="inherit"], .lead, path.line.drawn) {
         animation: fade-in var(--dur-graph) var(--ease-out-head) backwards;
       }
       & .area.drawn {
@@ -2207,6 +2203,10 @@
       height: clamp(24px, 3.4svh, 36px);
       background-color: color-mix(in oklab, var(--tone) 5%, transparent);
     }
+    /* Over the card's border, which would else be blended again whenever the head moves. */
+    & .plot {
+      z-index: 1;
+    }
     & .plot,
     & .track.full {
       container: plot / size;
@@ -2261,18 +2261,38 @@
     & stop {
       stop-color: var(--tone);
     }
-    & .line {
+    & :is(.line, .line-tail) {
       fill: none;
       stroke: var(--tone);
       stroke-width: 1.85;
       stroke-linejoin: round;
       stroke-linecap: round;
     }
+    /* Crisp ends, so the still part and the tail meet without a seam. */
+    & :is(.area, .area-tail) {
+      shape-rendering: crispEdges;
+    }
+    & :is(.head, .lead) {
+      position: absolute;
+      z-index: 1;
+      top: 0;
+      left: 0;
+      background: var(--tone);
+      will-change: transform;
+    }
     & .head {
-      fill: var(--tone);
-      paint-order: stroke;
-      stroke: color-mix(in srgb, var(--tone) 20%, transparent);
-      stroke-width: 5px;
+      margin: -3.5px;
+      width: 7px;
+      height: 7px;
+      border-radius: var(--r-full);
+      box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--tone) 20%, transparent);
+    }
+    /* One pixel long, stretched from the curve's end to the head. */
+    & .lead {
+      margin-top: -0.925px;
+      width: 1px;
+      height: 1.85px;
+      transform-origin: 0 50%;
     }
   }
   @container plot (max-height: 70px) {
