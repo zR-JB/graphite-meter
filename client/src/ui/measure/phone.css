@@ -253,6 +253,22 @@
       bottom: var(--space-1);
     }
   }
+  @media (max-height: 620px) {
+    .compact:not(.short) {
+      & .instrument {
+        --action-pad: var(--space-2);
+      }
+      & .gauge-footer:has(.dial-choices) {
+        min-height: 0;
+      }
+      & .dial-choices .result-value {
+        font: var(--role-figure-sm);
+        & > span {
+          display: inline;
+        }
+      }
+    }
+  }
   .compact.short .instrument {
     --action-pad: var(--space-2);
     --face-h: max(186px, 100svh - var(--topbar-h) - 36px);
