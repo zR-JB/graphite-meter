@@ -53,6 +53,12 @@ pub struct TcpPathInfo {
     total_retrans: u32,
 }
 
+impl TcpPathInfo {
+    fn bdp_bytes(&self) -> u64 {
+        self.delivery_bytes_per_sec * u64::from(self.min_rtt_us) / 1_000_000
+    }
+}
+
 /// Reads the path's rate, delay, flight and loss from `TCP_INFO`.
 ///
 /// `nix`'s `GetStruct` asserts `optlen == size_of::<libc::tcp_info>()`, which panics under
@@ -439,10 +445,10 @@ pub struct BlockSender<'a> {
 }
 
 impl<'a> BlockSender<'a> {
-    const HIGH: u64 = 1 << 20;
+    const HIGH: u64 = 1280 << 10;
     const LOW: u64 = 128 << 10;
-    /// Flight counts against the high mark up to here, so that a long queue on the path does not also cost memory.
-    const QUEUED: u64 = 1400 << 10;
+    const LEAST: u64 = 192 << 10;
+    const MOST: u64 = 3 << 20;
     const MAX_REFILL: u64 = 4 << 20;
     const OPENING: Duration = Duration::from_secs(2);
 
@@ -471,10 +477,12 @@ impl<'a> BlockSender<'a> {
         let high = match tcp_path_info(&self.socket) {
             Ok(info) => {
                 self.drain_opening(&info)?;
-                let least = (info.flight_bytes / 4).clamp(Self::LOW * 3 / 2, Self::HIGH);
-                Self::QUEUED
-                    .saturating_sub(info.flight_bytes)
-                    .clamp(least, Self::HIGH)
+                // Flight beyond the path's own capacity already holds memory; a refill still lasts ten milliseconds.
+                let excess = info.flight_bytes.saturating_sub(info.bdp_bytes() * 5 / 4);
+                Self::HIGH
+                    .saturating_sub(excess)
+                    .max(info.delivery_bytes_per_sec / 100)
+                    .clamp(Self::LEAST, Self::MOST)
             }
             Err(_) => Self::HIGH,
         };
@@ -512,7 +520,7 @@ impl<'a> BlockSender<'a> {
         if !self.paced {
             return Ok(());
         }
-        let bdp = info.delivery_bytes_per_sec * u64::from(info.min_rtt_us) / 1_000_000;
+        let bdp = info.bdp_bytes();
         let queued = info.total_retrans == 0
             && info.flight_bytes > (bdp + bdp / 2).max(384 << 10)
             && info.rtt_us > info.min_rtt_us + info.min_rtt_us / 5 + 1_000
