@@ -286,10 +286,8 @@ pub fn recv_trunc(socket: &TcpStream, remaining: u64) -> io::Result<usize> {
 }
 
 enum Reading {
-    /// Reads at once, since a read also acknowledges, and a small window that recovers from losses waits for that.
-    Eager(TcpStream),
     /// Wakes on a tick, a full low mark or the transfer's end.
-    Batched(TcpStream),
+    Batched(TcpStream, Duration),
     /// Off the reactor between ticks. A low mark would acknowledge every packet, which a fast sender pays for.
     Napping(std::net::TcpStream),
 }
@@ -307,8 +305,10 @@ pub struct BulkReceiver {
 
 impl BulkReceiver {
     const TICK: Duration = Duration::from_millis(16);
+    /// A read also acknowledges, and a small window that recovers from losses waits for that.
+    const SLOW_TICK: Duration = Duration::from_millis(8);
     const NAP: Duration = Duration::from_millis(1);
-    /// A lane that moves less than `SLOW` in this time reads eagerly, one that moves `FAST` naps.
+    /// A lane that moves less than `SLOW` in this time takes slow ticks, one that moves `FAST` naps.
     const WINDOW: Duration = Duration::from_millis(50);
     const SLOW: u64 = 48 << 10;
     const FAST: u64 = 4 << 20;
@@ -317,7 +317,7 @@ impl BulkReceiver {
     pub fn new(socket: TcpStream) -> io::Result<Self> {
         let lowat = getsockopt(&socket, ReadLowWater)?;
         Ok(Self {
-            reading: Some(Reading::Batched(socket)),
+            reading: Some(Reading::Batched(socket, Self::TICK)),
             previous_lowat: lowat,
             lowat,
             tick: Box::pin(tokio::time::sleep(Duration::ZERO)),
@@ -337,20 +337,16 @@ impl BulkReceiver {
     pub async fn receive(&mut self, remaining: u64) -> io::Result<Option<u64>> {
         let reading = self.reading.as_ref().ok_or(io::ErrorKind::NotConnected)?;
         let lowat = match reading {
-            Reading::Batched(_) => remaining.min(Self::LOW) as libc::c_int,
-            Reading::Eager(_) | Reading::Napping(_) => 1,
+            Reading::Batched(..) => remaining.min(Self::LOW) as libc::c_int,
+            Reading::Napping(_) => 1,
         };
         if lowat != self.lowat {
             setsockopt(reading, ReadLowWater, &lowat)?;
             self.lowat = lowat;
         }
         let read = match reading {
-            Reading::Eager(socket) => {
-                socket.readable().await?;
-                recv_trunc(socket, remaining)
-            }
-            Reading::Batched(socket) => {
-                self.tick.as_mut().reset(Self::next_tick(Self::TICK));
+            Reading::Batched(socket, every) => {
+                self.tick.as_mut().reset(Self::next_tick(*every));
                 tokio::select! {
                     biased;
                     ready = socket.readable() => {
@@ -393,10 +389,9 @@ impl BulkReceiver {
         let socket = reading.into_tokio()?;
         self.reading = Some(if bytes >= Self::FAST {
             Reading::Napping(socket.into_std()?)
-        } else if bytes < Self::SLOW {
-            Reading::Eager(socket)
         } else {
-            Reading::Batched(socket)
+            let slow = bytes < Self::SLOW;
+            Reading::Batched(socket, if slow { Self::SLOW_TICK } else { Self::TICK })
         });
         Ok(())
     }
@@ -412,7 +407,7 @@ impl BulkReceiver {
 impl AsFd for Reading {
     fn as_fd(&self) -> BorrowedFd<'_> {
         match self {
-            Self::Eager(socket) | Self::Batched(socket) => socket.as_fd(),
+            Self::Batched(socket, _) => socket.as_fd(),
             Self::Napping(socket) => socket.as_fd(),
         }
     }
@@ -421,7 +416,7 @@ impl AsFd for Reading {
 impl Reading {
     fn into_tokio(self) -> io::Result<TcpStream> {
         match self {
-            Self::Eager(socket) | Self::Batched(socket) => Ok(socket),
+            Self::Batched(socket, _) => Ok(socket),
             Self::Napping(socket) => TcpStream::from_std(socket),
         }
     }
