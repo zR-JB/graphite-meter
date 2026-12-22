@@ -99,10 +99,10 @@
       grid-template-columns: minmax(272px, 40%) minmax(0, 1fr);
       grid-template-areas: "dial latency" "dial duration" "dial station" "note .";
       grid-template-rows: auto auto auto auto;
-      gap: clamp(var(--space-4), 3svh, var(--space-6)) clamp(var(--space-4), 4vw, 64px);
+      gap: clamp(var(--space-4), 3svh, 48px) clamp(var(--space-4), 4vw, 88px);
       align-content: center;
       & .connection {
-        --row: clamp(var(--hit), 5svh, 52px);
+        --row: clamp(var(--hit), 5svh, 72px);
         min-height: calc(4 * var(--row));
         align-self: start;
       }
@@ -1002,7 +1002,7 @@
   @container latency (min-width: 337px) {
     .wide .lanes {
       height: 100%;
-      max-height: calc(36px + var(--lanes) * var(--lane-height, 76px));
+      max-height: calc(36px + var(--lanes) * var(--lane-height, clamp(76px, 9svh, 128px)));
       grid-template-rows: auto repeat(var(--lanes), minmax(min-content, 1fr)) auto;
     }
     .wide .lane {
@@ -2092,7 +2092,7 @@
       line-height: 30px;
     }
     & .strip {
-      height: clamp(86px, 30svh - 116px, 154px);
+      height: clamp(86px, 30svh - 116px, 248px);
       margin-top: var(--space-1);
     }
     & .facts {
