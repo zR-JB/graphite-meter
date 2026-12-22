@@ -2,86 +2,29 @@
 
 use super::{Meter, Transfer};
 use crate::limits::{Budget, Lease};
-#[cfg(target_os = "linux")]
-use crate::{lock, peer::ClientKey};
 use bytes::Bytes;
 #[cfg(target_os = "linux")]
-use graphite_meter_net::lowat::{SendBlock, SendPacingScope};
+use graphite_meter_net::lowat::{SendBlock, payload_file};
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
-use std::{
-    collections::HashMap,
-    os::fd::OwnedFd,
-    sync::{Mutex, OnceLock},
-};
+use std::{os::fd::OwnedFd, sync::OnceLock};
 use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// The block is this large, as is the largest chunk a source hands out.
 pub const BLOCK_BYTES: usize = 256 << 10;
 
-/// Read-only backing copy of the download block for zero-copy `sendfile` on plain TCP sockets.
+/// The download block as the kernel holds it, for sends on plain TCP sockets that copy nothing.
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 pub(crate) struct Sendfile {
     backing: Bytes,
+    file: OwnedFd,
     pub payload: SendBlock,
-    clients: Mutex<HashMap<ClientKey, Arc<SendPacingScope>>>,
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) struct ActiveDownload<'a> {
-    owner: &'a Sendfile,
-    key: Option<ClientKey>,
-    scope: Arc<SendPacingScope>,
-}
-
-#[cfg(target_os = "linux")]
-impl ActiveDownload<'_> {
-    pub fn scope(&self) -> &SendPacingScope {
-        &self.scope
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for ActiveDownload<'_> {
-    fn drop(&mut self) {
-        if let Some(key) = &self.key {
-            let mut clients = lock(&self.owner.clients);
-            if self.scope.leave() == 0 {
-                clients.remove(key);
-            }
-        } else {
-            self.scope.leave();
-        }
-    }
 }
 
 #[cfg(target_os = "linux")]
 impl Sendfile {
-    /// Registers an active plain-TCP download lane scoped to its owning client so unrelated
-    /// clients never share pacing state or memory budgets.
-    pub fn enter(&self, key: Option<ClientKey>) -> ActiveDownload<'_> {
-        let scope = match &key {
-            Some(client) => {
-                let mut clients = lock(&self.clients);
-                let scope = clients.entry(client.clone()).or_default().clone();
-                scope.enter();
-                scope
-            }
-            None => {
-                let scope = Arc::new(SendPacingScope::default());
-                scope.enter();
-                scope
-            }
-        };
-        ActiveDownload {
-            owner: self,
-            key,
-            scope,
-        }
-    }
-
     /// Returns the backing fd and byte offset when `slice` points into the shared download block.
     pub fn locate(&self, slice: &[u8]) -> Option<(&OwnedFd, u64)> {
         if slice.is_empty() {
@@ -89,7 +32,7 @@ impl Sendfile {
         }
         let offset = (slice.as_ptr() as usize).checked_sub(self.backing.as_ptr() as usize)?;
         (offset.checked_add(slice.len())? <= self.backing.len())
-            .then_some((&self.payload.fd, offset as u64))
+            .then_some((&self.file, offset as u64))
     }
 }
 
@@ -127,8 +70,8 @@ impl Block {
             .get_or_init(|| {
                 Some(Arc::new(Sendfile {
                     backing: self.bytes.clone(),
-                    payload: SendBlock::new(&self.bytes)?,
-                    clients: Mutex::new(HashMap::new()),
+                    file: payload_file(&self.bytes)?,
+                    payload: SendBlock::new(&self.bytes).ok()?,
                 }))
             })
             .clone()
@@ -255,44 +198,5 @@ mod tests {
         assert!(block.source(0).next(BLOCK_BYTES).is_none());
         drop((sources, block));
         assert_eq!(budget.usage().used, 0);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn overlapping_downloads_keep_their_clients_pacing_until_the_last_lane_leaves() {
-        let block = Block::new(&Budget::new(BLOCK_BYTES), Meter::default()).unwrap();
-        let file = block.sendfile().unwrap();
-        let open = |id| file.enter(Some(ClientKey::Lease(id)));
-        let first = open(1);
-        let second = open(1);
-        let other = open(2);
-        assert_eq!(first.scope().count(), 2);
-        drop(first);
-        let replacement = open(1);
-        assert_eq!(replacement.scope().count(), 2);
-        assert_eq!(second.scope().count(), 2);
-        assert_eq!(other.scope().count(), 1);
-        drop((second, replacement));
-        assert_eq!(lock(&file.clients).len(), 1);
-        drop(other);
-        assert!(lock(&file.clients).is_empty());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn sendfile_backing_tiles_block_identically() {
-        use std::os::unix::fs::FileExt;
-
-        let budget = Budget::new(BLOCK_BYTES);
-        let block = Block::new(&budget, Meter::default()).unwrap();
-        let sendfile = block.sendfile().expect("sendfile backing");
-        let file = std::fs::File::from(sendfile.payload.fd.try_clone().unwrap());
-        let size = file.metadata().unwrap().len();
-        assert!(size >= BLOCK_BYTES as u64 && size.is_multiple_of(BLOCK_BYTES as u64));
-        let mut buf = vec![0u8; BLOCK_BYTES];
-        for offset in (0..size).step_by(BLOCK_BYTES) {
-            file.read_exact_at(&mut buf, offset).unwrap();
-            assert_eq!(buf.as_slice(), block.bytes.as_ref());
-        }
     }
 }

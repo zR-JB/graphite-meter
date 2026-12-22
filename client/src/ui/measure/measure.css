@@ -865,9 +865,8 @@
     position: relative;
     padding: var(--space-3) var(--space-4);
     border-radius: var(--r-chrome);
-    background:
-      linear-gradient(var(--bloom, var(--tone-wash)), transparent 128px),
-      linear-gradient(var(--surface-1), transparent);
+    background: linear-gradient(var(--bloom, var(--tone-wash)), transparent) 0 0 / 100% 128px
+      no-repeat;
     &::after {
       content: "";
       position: absolute;

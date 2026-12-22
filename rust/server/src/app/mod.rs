@@ -19,7 +19,7 @@ use crate::{
     lane::{Lane, Work},
     limits::{Budget, Hold, Pressure, Quotas},
     lock, log,
-    peer::{ClientKey, ClientKeys, Peer},
+    peer::{ClientKeys, Peer},
     transport::{
         body::Body,
         websocket::{self, Socket},
@@ -131,7 +131,6 @@ pub(crate) struct FastUpload {
 pub(crate) struct FastDownload {
     pub(crate) lane: Lane,
     pub(crate) bytes: u64,
-    pub(crate) client_key: Option<ClientKey>,
     pub(crate) sendfile: Arc<crate::engine::download::Sendfile>,
     pub(crate) transfer: Option<Arc<crate::engine::Transfer>>,
     pub(crate) response: Response<Body>,
@@ -321,16 +320,10 @@ impl App {
         let Some(sendfile) = self.block.sendfile_ready() else {
             return Ok(None);
         };
-        let ((lane, client_key), access) = self.fast_transfer(
-            request,
-            connection,
-            Route::Download,
-            exchange,
-            |lane, peer| {
-                let key = peer.owner().and_then(|keys| keys.narrowest());
-                Ok((lane, key))
-            },
-        )?;
+        let (lane, access) =
+            self.fast_transfer(request, connection, Route::Download, exchange, |lane, _| {
+                Ok(lane)
+            })?;
         let mut response = response::download(Body::empty(), Some(bytes));
         self.finalize(&mut response, access.as_ref());
         self.log_fast(connection, request, &response);
@@ -338,7 +331,6 @@ impl App {
         Ok(Some(FastDownload {
             lane,
             bytes,
-            client_key,
             sendfile,
             transfer,
             response,

@@ -217,6 +217,30 @@ test("the page requires Trusted Types and refuses script it did not make", async
   page.errors.length = 0;
 });
 
+/** A phone's first view shows the current card's figures clear of the action pinned below them. */
+async function figuresInView(page: Page) {
+  for (const [width, height] of [
+    [320, 640],
+    [375, 553],
+    [390, 844],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect
+      .poll(() =>
+        page
+          .locator(".results .card[data-current] :is(.facts dd, .wire)")
+          .all((figures: HTMLElement[]) =>
+            figures.every((figure) => {
+              const box = figure.getBoundingClientRect();
+              const at = document.elementFromPoint(box.x + 20, box.bottom - 1);
+              return !box.height || figure.contains(at);
+            }),
+          ),
+      )
+      .toBe(true);
+  }
+}
+
 test("stopping during download freezes elapsed time, and a rerun starts afresh and completes", async (page) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, home.url, {
@@ -232,6 +256,7 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await expect(page.locator('.results .card[data-tone="download"] .headline .num')).toHaveText(
     /\d/,
   );
+  await figuresInView(page);
   const { x, y } = await runButton(page, "Stop test").hover();
   await page.click(x, y);
   await expect(phase(page, "aborted")).toHaveCount(1);
@@ -254,6 +279,7 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await expect(page.locator(".gauge-value")).toHaveText(/^\D*$/);
   const saved = await run(page);
   expect(saved.result.outcome).toBe("complete");
+  await figuresInView(page);
 });
 
 test("a stop once a stage's window closed keeps that stage, and in the last stage saves the run", async (page) => {

@@ -21,7 +21,7 @@ webpki.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix.workspace = true
-rustix = { workspace = true, features = ["event", "fs", "net", "process", "thread"] }
+rustix = { workspace = true, features = ["fs", "net", "pipe", "process", "thread"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 rustls-platform-verifier.workspace = true

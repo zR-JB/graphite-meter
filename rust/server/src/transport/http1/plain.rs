@@ -4,9 +4,7 @@ use super::{App, Body, CONNECTION_IDLE, Connection, EXCHANGE_BOUND, Exchange, Ht
 use crate::{
     app::{FastDownload, FastUpload},
     transport::{
-        lowat::{
-            MIN_PACING_RTT_US, PacedSendSock, PacedSock, SendOutcome, recv_trunc, tcp_path_info,
-        },
+        lowat::{BlockSender, BulkReceiver, recv_trunc},
         quickack,
     },
 };
@@ -343,7 +341,9 @@ async fn send_download(
     download: FastDownload,
     close: bool,
 ) -> Option<TcpStream> {
-    let active = download.sendfile.enter(download.client_key);
+    if download.lane.due().is_some() {
+        return None;
+    }
     let head_wire = encode_h1_head(&download.response, close);
     let mut head_sent = 0usize;
     let mut ended = pin!(download.lane.ended());
@@ -371,57 +371,34 @@ async fn send_download(
             Err(_) => return None,
         }
     }
-    let yield_limit = 4 << 20;
     let mut remaining = download.bytes;
-    let mut since_yield: u64 = 0;
-    let mut paced = PacedSendSock::download(socket, &download.sendfile.payload);
-    let mut pace_sleep = pin!(tokio::time::sleep(PacedSendSock::MIN_PACE));
-    while remaining > 0 {
-        let outcome = paced.sendfile(remaining, active.scope()).ok()?;
-        let bytes = match outcome {
-            SendOutcome::Closed | SendOutcome::Readable => return None,
-            SendOutcome::Wrote(n) | SendOutcome::WroteAndSleep { bytes: n, .. } => n,
-            SendOutcome::Writable | SendOutcome::Sleep(_) => 0,
-        };
-        if bytes > 0 {
-            remaining -= bytes as u64;
-            if let Some(transfer) = &download.transfer {
-                transfer.record(bytes);
-            }
-            since_yield += bytes as u64;
-            if matches!(outcome, SendOutcome::Wrote(_)) && since_yield < yield_limit {
-                continue;
-            }
-        }
-        if since_yield > 0 {
-            since_yield = 0;
+    let mut sender = BlockSender::new(socket, &download.sendfile.payload);
+    loop {
+        let refill = sender.refill(remaining).ok()?;
+        if refill.bytes > 0 {
+            remaining -= refill.bytes;
             download.lane.moved();
+            if let Some(transfer) = &download.transfer {
+                transfer.record(refill.bytes as usize);
+            }
         }
         if remaining == 0 {
             break;
         }
+        if refill.full {
+            tokio::select! {
+                biased;
+                _ = &mut ended => return None,
+                ready = sender.ready(Interest::WRITABLE) => ready.map(drop).ok()?,
+            }
+        } else {
+            tokio::task::yield_now().await;
+        }
         if download.lane.due().is_some() {
             return None;
         }
-        match outcome {
-            SendOutcome::Wrote(_) => tokio::task::yield_now().await,
-            SendOutcome::Sleep(wait) | SendOutcome::WroteAndSleep { wait, .. } => {
-                pace_sleep.as_mut().reset(Instant::now() + wait);
-                tokio::select! {
-                    biased;
-                    _ = &mut ended => return None,
-                    () = &mut pace_sleep => {}
-                }
-            }
-            SendOutcome::Writable => tokio::select! {
-                biased;
-                _ = &mut ended => return None,
-                res = paced.writable() => res.ok()?,
-            },
-            SendOutcome::Closed | SendOutcome::Readable => return None,
-        }
     }
-    let socket = paced.into_tokio().ok()?;
+    let socket = sender.into_tokio().ok()?;
     let _ = download.lane.finish();
     (!close).then_some(socket)
 }
@@ -551,78 +528,35 @@ impl Http1 {
     ) -> Option<TcpStream> {
         use graphite_meter_proto::lane::LaneEnding;
         let FastHead {
-            request,
-            close,
-            body_offset,
-            ..
+            close, body_offset, ..
         } = head;
         let initial = ((buf.len() - body_offset) as u64).min(content_length) as usize;
         upload.sink.record(initial);
         buf.drain(..body_offset + initial);
         let mut remaining = content_length - initial as u64;
-        // Sleeping between small relayed chunks inflates loaded latency on local proxies.
-        let headers = request.headers();
-        let has_proxy_header = headers.contains_key(crate::headers::X_FORWARDED_FOR)
-            || headers.contains_key(crate::headers::X_REAL_IP)
-            || headers.contains_key("forwarded");
-        let rtt = (!connection.peer.is_loopback())
-            .then(|| tcp_path_info(&socket).ok())
-            .flatten()
-            .map(|info| info.min_rtt_us)
-            .filter(|&us| !has_proxy_header || us >= MIN_PACING_RTT_US);
-        let mut paced = PacedSock::new(socket, rtt);
-        let mut unrecorded: usize = 0;
-        let mut since_yield: u64 = 0;
+        let mut receiver = BulkReceiver::new(socket).ok()?;
         let ending = {
             let mut ended = pin!(upload.lane.ended());
-            let mut pace_sleep = pin!(tokio::time::sleep(PacedSock::PACE));
             loop {
                 if remaining == 0 {
-                    upload.sink.record(std::mem::take(&mut unrecorded));
                     break Some(upload.lane.finish());
                 }
-                match paced.recv_trunc(remaining) {
-                    Ok(0) => break None,
-                    Ok(n) => {
-                        remaining -= n as u64;
-                        unrecorded += n;
-                        if unrecorded >= UL_RECORD_BATCH {
-                            upload.sink.record(std::mem::take(&mut unrecorded));
-                            if let Some(ending) = upload.lane.due() {
-                                break Some(ending);
-                            }
-                        }
-                        since_yield += n as u64;
-                        if since_yield >= YIELD_BYTES && remaining > 0 {
-                            if let Some(ending) = upload.lane.due() {
-                                break Some(ending);
-                            }
-                            since_yield = 0;
-                            tokio::task::yield_now().await;
-                        }
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        since_yield = 0;
-                        upload.sink.record(std::mem::take(&mut unrecorded));
-                        if let Some(ending) = upload.lane.due() {
-                            break Some(ending);
-                        }
-                        let waited = tokio::select! {
-                            biased;
-                            ending = &mut ended => break Some(ending),
-                            ready = paced.wait(remaining, pace_sleep.as_mut()) => ready,
-                        };
-                        if waited.is_err() {
-                            break None;
-                        }
-                    }
-                    Err(_) => break None,
+                if let Some(ending) = upload.lane.due() {
+                    break Some(ending);
                 }
+                let received = tokio::select! {
+                    biased;
+                    ending = &mut ended => break Some(ending),
+                    received = receiver.receive(remaining) => received,
+                };
+                let Ok(Some(bytes)) = received else {
+                    break None;
+                };
+                remaining -= bytes;
+                upload.sink.record(bytes as usize);
             }
         };
-
-        upload.sink.record(unrecorded);
-        let mut socket = paced.into_tokio().ok()?;
+        let mut socket = receiver.into_tokio().ok()?;
         let answer = self.app.finish_fast_upload(upload, connection, ending)?;
         let close = close
             || ending != Some(LaneEnding::Finished)
@@ -833,6 +767,65 @@ fn parse_chunk_size(line: &[u8]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn cancelled_download(under_way: bool) {
+        use crate::{
+            app::response,
+            engine::{Block, Meter, download::BLOCK_BYTES},
+            lane::Work,
+            limits::{Budget, Quota},
+            peer::ClientKeys,
+        };
+        use tokio_util::sync::CancellationToken;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut reader = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (writer, _) = listener.accept().await.unwrap();
+        writer.writable().await.unwrap();
+        let shutdown = CancellationToken::new();
+        let quota = Quota::new(1, 1);
+        let lane = Exchange::start().admit(
+            ClientKeys::Exempt,
+            quota.acquire(&ClientKeys::Exempt, 1).unwrap(),
+            EXCHANGE_BOUND,
+            &Work::default(),
+            &shutdown,
+            None,
+        );
+        let meter = Meter::new(true);
+        let sendfile = Block::new(&Budget::new(BLOCK_BYTES), Meter::default())
+            .unwrap()
+            .sendfile()
+            .unwrap();
+        let bytes = 1 << 30;
+        let download = FastDownload {
+            lane,
+            bytes,
+            sendfile,
+            transfer: meter.open(),
+            response: response::download(Body::empty(), Some(bytes)),
+        };
+        let mut send = pin!(send_download(writer, download, false));
+        if under_way {
+            assert!(futures_util::FutureExt::now_or_never(send.as_mut()).is_none());
+            let _ = meter.line(EXCHANGE_BOUND);
+        }
+        shutdown.cancel();
+        assert!(send.await.is_none());
+        assert_eq!(quota.usage().active, 0);
+        assert!(meter.line(EXCHANGE_BOUND).is_none());
+        let mut wire = Vec::new();
+        reader.read_to_end(&mut wire).await.unwrap();
+        assert_eq!(!wire.is_empty(), under_way);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_download_stops_before_its_first_byte_and_under_way() {
+        cancelled_download(false).await;
+        cancelled_download(true).await;
+    }
 
     #[test]
     fn fast_head_parser_matches_hyper_strictness() {

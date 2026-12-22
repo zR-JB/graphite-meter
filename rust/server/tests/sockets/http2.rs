@@ -45,16 +45,20 @@ impl H2 {
     }
 
     async fn connect(&self, window: u32) -> Connection {
+        self.connect_with(
+            client::Builder::new()
+                .initial_window_size(window)
+                .max_send_buffer_size(16 << 20),
+        )
+        .await
+    }
+
+    async fn connect_with(&self, builder: &client::Builder) -> Connection {
         let socket = TcpStream::connect(self.server.h2.unwrap()).await.unwrap();
         let name = ServerName::try_from("localhost").unwrap();
         let stream = self.connector.connect(name, socket).await.unwrap();
         assert_eq!(stream.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
-        let (client, connection) = client::Builder::new()
-            .initial_window_size(window)
-            .max_send_buffer_size(16 << 20)
-            .handshake(stream)
-            .await
-            .unwrap();
+        let (client, connection) = builder.handshake(stream).await.unwrap();
         Connection {
             client,
             _driver: tokio::spawn(connection),
@@ -375,6 +379,33 @@ async fn a_connection_announces_250_streams_and_64_kib_frames_and_waits_ten_seco
     let closed =
         tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut Vec::new())).await;
     assert!(closed.is_ok(), "the connection closed");
+}
+
+#[tokio::test]
+async fn downloads_preserve_the_tail_after_a_reset_with_partial_credit() {
+    let h2 = H2::start(&[]).await;
+    let path = "/download?bytes=262181";
+    let expected = h2.server.get(path).await.body;
+    assert_eq!(expected.len(), 262_181);
+    for frame in [16 << 10, 64 << 10] {
+        let mut connection = h2
+            .connect_with(
+                client::Builder::new()
+                    .max_frame_size(frame)
+                    .initial_connection_window_size(1 << 20)
+                    .initial_window_size(frame - 8),
+            )
+            .await;
+        let (answer, mut request) = connection.send("GET", ENDLESS, true).await;
+        let mut body = answer.await.unwrap().into_body();
+        assert!(!body.data().await.unwrap().unwrap().is_empty());
+        request.send_reset(Reason::CANCEL);
+        drop(body);
+        h2.server.until_active(0).await;
+        let response = connection.get("GET", path).await;
+        assert_eq!(response.status(), 200);
+        assert!(read(response.into_body()).await.unwrap() == expected);
+    }
 }
 
 #[tokio::test]
