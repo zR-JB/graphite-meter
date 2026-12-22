@@ -12,6 +12,11 @@ const TOTALS = 512;
 /** Every lane of every server reads its total at each of these steps from the window's opening. */
 export const EDGE_MS = 250;
 
+/** A lane that has read all there is lets data gather this long rather than wake for every few packets. */
+const GATHER_MS = 4;
+/** Browsers hand out no less than this at a time while more is waiting. */
+const GATHER_BYTES = 64 * 1024;
+
 /** Counts `body` through one reused 1 MiB buffer: a default reader allocates per chunk, halving a worker's multi-Gbit/s reads. */
 export async function countBytes(
   body: ReadableStream<Uint8Array>,
@@ -33,9 +38,12 @@ export async function countBytes(
   let buffer = new ArrayBuffer(READ_BYTES);
   try {
     for (;;) {
+      const asked = performance.now();
       const { value, done } = await byob.read(new Uint8Array(buffer));
       if (done) return;
       count(value.byteLength);
+      if (value.byteLength < GATHER_BYTES && performance.now() > asked)
+        await new Promise((resolve) => setTimeout(resolve, GATHER_MS));
       // A read detaches the buffer it fills and hands its memory back in the view.
       buffer = value.buffer;
     }

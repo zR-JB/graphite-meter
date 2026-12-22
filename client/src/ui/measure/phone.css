@@ -4,7 +4,7 @@
     --action-pad: var(--space-3);
     min-height: 100%;
     gap: var(--spacing);
-    --plot-h: clamp(96px, 32svh - 128px, 204px);
+    --plot-h: max(clamp(72px, 100svh - 496px, 96px), min(32svh - 128px, 204px));
     grid-template-areas: "dial" "plan" "record" "latency" "key";
     grid-template-rows: minmax(min-content, 1fr) repeat(4, auto);
     & .station {
@@ -117,7 +117,7 @@
     &[data-phase="complete"]:has(.latency-panel) {
       container-type: size;
       & .instrument .gauge-face {
-        min-height: 184px;
+        min-height: 148px;
       }
       /* A shared minimum lets the chart grow before the dial, keeping the next heading below the bar. */
       & .instrument::before {
@@ -199,7 +199,8 @@
   .compact .instrument:not(.ready) .gauge-face {
     width: 100%;
     flex: 1 1 0;
-    min-height: clamp(204px, 72vw, 308px);
+    /* What the rest of a running stage leaves above its Stop key. */
+    min-height: clamp(148px, min(72vw, 100svh - 428px), 308px);
     max-height: min(80vw, 344px);
   }
   .compact .gauge-footer:empty {

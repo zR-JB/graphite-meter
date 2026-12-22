@@ -232,6 +232,23 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await expect(page.locator('.results .card[data-tone="download"] .headline .num')).toHaveText(
     /\d/,
   );
+  for (const [width, height] of [
+    [320, 640],
+    [375, 553],
+    [390, 844],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect
+      .poll(() =>
+        page.locator(".results .card[data-current] .facts dd").all((values: HTMLElement[]) =>
+          values.map((value) => {
+            const box = value.getBoundingClientRect();
+            return value.contains(document.elementFromPoint(box.x + box.width / 2, box.bottom - 1));
+          }),
+        ),
+      )
+      .toEqual([true, true, true]);
+  }
   const { x, y } = await runButton(page, "Stop test").hover();
   await page.click(x, y);
   await expect(phase(page, "aborted")).toHaveCount(1);
