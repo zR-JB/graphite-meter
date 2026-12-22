@@ -1628,6 +1628,37 @@ impl App {
                 ..at_rest(Default::default(), Line::default())
             };
         };
+        let finished = |reading: Option<(Stage, Stage, f64)>| {
+            if let Some((stage, source, mean)) = reading {
+                return Some(Dial {
+                    arc: Some(Arc {
+                        to: gauge_fraction(mean, gauge),
+                        color: palette.trace(stage),
+                        dashed: source != stage,
+                    }),
+                    label: if source != stage {
+                        label(source).and(" only", palette.muted)
+                    } else {
+                        label(source)
+                    },
+                    value: unit.figure(mean),
+                    unit: unit.name.into(),
+                    ..at_rest(rate_ticks(), Line::default())
+                });
+            }
+            let median = idle?.p50?.as_secs_f64() * 1e3;
+            Some(Dial {
+                arc: Some(Arc {
+                    to: median / ms_scale,
+                    dashed: false,
+                    color: palette.trace(Stage::Latency),
+                }),
+                label: label(Stage::Latency),
+                value: format::latency(median),
+                unit: "ms".into(),
+                ..at_rest(ms_ticks(), Line::default())
+            })
+        };
         if self.running() && (run.stage.is_some() || run.results.is_empty()) {
             let Some(running) = &run.stage else {
                 return at_rest(rate_ticks(), muted("Verifying the selected paths"));
@@ -1647,13 +1678,14 @@ impl App {
                 })
             };
             if let Running::Warmup(_) = running {
-                let note = Line::styled("Warmup", palette.text).and("  Not counted", palette.muted);
-                let warming = at_rest(ticks, note);
-                return Dial {
+                let note = label(stage).and(" warmup", palette.muted);
+                // The finished stage's reading stays until this one has its own.
+                let dial = finished(self.readings().last()).unwrap_or_else(|| Dial {
                     track,
                     label: label(stage),
-                    ..warming
-                };
+                    ..at_rest(ticks, Line::default())
+                });
+                return Dial { note, ..dial };
             }
             if stage == Stage::Latency {
                 let latest = self.latest();
@@ -1688,41 +1720,11 @@ impl App {
                 note: Line::default(),
             };
         }
-        if let Some((stage, source, mean)) = self.readings().nth(self.live.reading) {
-            let name = if source != stage {
-                label(source).and(" only", palette.muted)
-            } else {
-                label(source)
-            };
-            return Dial {
-                arc: Some(Arc {
-                    to: gauge_fraction(mean, gauge),
-                    color: palette.trace(stage),
-                    dashed: source != stage,
-                }),
-                track: Track::Solid(border),
-                ticks: rate_ticks(),
-                label: name,
-                value: unit.figure(mean),
-                unit: unit.name.into(),
-                note: self.outcome_note(),
-            };
-        }
-        match idle.and_then(|summary| summary.p50) {
-            Some(median) => Dial {
-                arc: Some(Arc {
-                    to: median.as_secs_f64() * 1e3 / ms_scale,
-                    dashed: false,
-                    color: palette.trace(Stage::Latency),
-                }),
-                track: Track::Solid(border),
-                ticks: ms_ticks(),
-                label: label(Stage::Latency),
-                value: format::latency(median.as_secs_f64() * 1e3),
-                unit: "ms".into(),
-                note: self.outcome_note(),
-            },
-            None => at_rest(rate_ticks(), self.outcome_note()),
+        let dial = finished(self.readings().nth(self.live.reading))
+            .unwrap_or_else(|| at_rest(rate_ticks(), Line::default()));
+        Dial {
+            note: self.outcome_note(),
+            ..dial
         }
     }
 
