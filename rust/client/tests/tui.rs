@@ -749,12 +749,8 @@ fn the_ready_console_shows_the_checked_path_until_the_next_check() {
         if width >= 80 {
             assert!(view.contains("HTTP/2") && view.contains("0.4 ms"), "{view}");
             let y = rows.iter().position(|row| row.contains('▶')).unwrap();
-            let ring = rows
-                .iter()
-                .flat_map(|row| row.chars().enumerate())
-                .filter_map(|(x, ch)| matches!(ch, '\u{2801}'..='\u{28ff}').then_some(x as u16));
-            let center = (ring.clone().min().unwrap() + ring.max().unwrap()) / 2;
-            app.input(pointer(MouseEventKind::Moved, (center, y as u16)), now);
+            let x = rows[y].chars().position(|ch| ch == '▶').unwrap();
+            app.input(pointer(MouseEventKind::Moved, (x as u16, y as u16)), now);
             assert_eq!(app.hovered(), Some(Target::Key), "{view}");
         }
     }
@@ -935,7 +931,7 @@ fn a_download_rate_change_reaches_the_card_details_and_report() {
     for fact in [
         "Peak 104.0 Mbit/s",
         "Transferred 125.0 MB",
-        "Duration 10.0 s",
+        "Rate stability 95.0%",
         "Run again ~11 s enter",
         "Complete",
         drop,
@@ -1026,6 +1022,7 @@ fn result_of(stage: Stage) -> StageResult {
         rate: Some(Rate {
             mean: 12.5e6,
             peak: 13e6,
+            stability: Some(0.95),
         }),
         bytes: 125_000_000,
     };
@@ -1088,11 +1085,8 @@ fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
         .iter()
         .position(|row| row.contains("Run again"))
         .unwrap();
-    assert!(small[key].contains("Next test"), "{small:#?}");
-    assert!(
-        small[key + 1].contains('4') && small[key + 2].contains('↕'),
-        "{small:#?}"
-    );
+    assert!(small[key + 1].contains("Next test"), "{small:#?}");
+    assert!(small[key + 2].contains("4 ↕"), "{small:#?}");
     press(&mut app, KeyCode::Char('4'), end);
     for frame in frames(&mut app, end + SECOND) {
         assert!(
@@ -1201,6 +1195,7 @@ fn a_result_change_reverses_from_the_displayed_arc_and_settles_after_a_pause() {
             up.rate = Some(Rate {
                 mean: 125e6,
                 peak: 130e6,
+                stability: Some(0.95),
             });
         }
         app.event(&Event::StageFinished(result), now);
@@ -1578,7 +1573,7 @@ fn invalid_settings_stay_editable_and_only_valid_values_reach_the_run() {
     typed(&mut app, "15");
     assert!(shows(&mut app, now, "1 to 14"));
     typed(&mut app, "3");
-    let warmup = find(&mut app, now, "Warmup");
+    let warmup = find(&mut app, now, "Warmup  ");
     click(&mut app, now, warmup);
     press(&mut app, KeyCode::Enter, now);
     typed(&mut app, "5");

@@ -24,8 +24,15 @@ const WIDE: (u16, u16) = (96, 28);
 /// The browser's chart steps (`client/src/view/scales.ts`) and its latency ladder.
 const CHART_STEPS: [f64; 10] = [1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0];
 const LADDER: [f64; 3] = [1.0, 2.0, 4.0];
-const CONTROLS: u16 = 92;
-const KEY_WIDTH: u16 = 36;
+/// From this width the dial or its reading has a column beside it.
+const BESIDE: u16 = 72;
+const READOUT: u16 = 26;
+/// From this width the run key sits beside the stages.
+const STATION: u16 = 46;
+/// A lane from this width has its plot on its own row.
+const INLINE: u16 = 88;
+/// The widest time into a stage, "10.0 / 10 s".
+const CLOCK: u16 = 11;
 const CARD_LABEL: u16 = 24;
 const TRACE_OFFSET: u16 = CARD_LABEL + 2;
 pub(super) const CANNOT_START: &str = "Test cannot start";
@@ -142,13 +149,12 @@ struct Lane {
 }
 
 impl App {
+    /// Sets the browser's blocks: the dial, beside it the path or the lanes over the stages and the run key, then the cards.
     pub(super) fn console(&self, canvas: &mut Canvas, area: Rect) {
-        let centered = |width: u16, y, height| {
-            let width = width.min(area.width - 2);
-            Rect::new(area.x + (area.width - width) / 2, y, width, height)
-        };
         let ready = self.view.run.is_none() && !self.running();
-        let width = (area.width - 4).min(if ready { 128 } else { 160 });
+        let width = (area.width - 4).min(if ready { 116 } else { 160 });
+        let left = area.x + (area.width - width) / 2;
+        let block = |y, height| Rect::new(left, y, width, height);
         let (plan, loaded) = match &self.view.run {
             Some(run) if !run.plan.is_empty() => {
                 (Cow::Borrowed(run.plan.as_slice()), run.loaded_latency)
@@ -157,153 +163,192 @@ impl App {
             _ => (Cow::Owned(self.config.plan()), self.config.loaded_latency),
         };
         let lanes = self.lanes(&plan, loaded);
-        let controls = self.stage_controls();
-        let switches = controls.len() as u16;
+        let facts = if ready { self.path() } else { Vec::new() };
+        let switches = self.stage_controls().len() as u16;
         let wide = area.width >= WIDE.0 && area.height >= WIDE.1;
-        let side = if wide {
-            ready || width >= 108
-        } else {
-            width >= 70 && area.height >= if ready { 22 } else { 30 }
-        };
-        let compact_key = !ready && width >= 70 && !wide && !side;
-        let face = if wide {
-            (area.height / 2).clamp(if side { 16 } else { dial::SMALLEST.1 }, 18)
-        } else if side {
-            dial::SMALLEST.1
-        } else if !compact_key && ((ready && area.height >= 20) || area.height >= 26) {
-            8
-        } else {
-            2
-        };
-        let rows = switches.div_ceil(3);
-        let key = if area.height >= 16 { 3 } else { 1 };
-        let margin = if ready {
-            let below = if !side {
-                1 + key + 3 * rows
-            } else if wide {
-                0
-            } else {
-                8
-            };
-            (area.height - face - below) / 2
-        } else {
-            u16::from(area.height >= 35)
-        };
-        let top = area.y + margin;
-        let panel = centered(width, top, face);
-        let next = !ready && !self.running();
-        let next_label = || Line::styled("Next test", self.palette.heading);
-        let mut x = panel.x;
-        let mut bottom = panel.bottom();
+        let beside = width >= BESIDE && area.height >= if ready { 16 } else { 28 };
+        let stacked = area.height >= if ready { 20 } else { 36 };
         let reading = self.dial();
-        let keys = if !wide {
-            28
-        } else if ready {
-            ((width - dial::SMALLEST.0 - 4) / 2).min(34)
-        } else {
-            (width / 5).saturating_sub(3).max(20)
-        };
-        if side {
-            let plan = matches!(reading.track, Track::Plan(_));
-            let key_height = if wide && !plan { 3 } else { 1 };
-            let header = key_height + u16::from(next);
-            let pitch = ((face - header) / switches).min(3);
-            let start = top + (face - header - pitch * switches).div_ceil(2);
-            if plan {
-                canvas.line(
-                    x + 1,
-                    start,
-                    keys - 2,
-                    &Line::styled("Test stages", self.palette.heading),
-                );
-            } else {
-                self.run_key(canvas, Rect::new(x, start, keys, key_height));
-            }
-            let first = start + header + pitch - 2;
-            if next {
-                canvas.line(x + 1, first - 1, keys - 2, &next_label());
-            }
-            self.chips(
-                canvas,
-                Rect::new(x, first, keys, pitch * (switches - 1) + 2),
-                controls,
-                1,
-            );
-            x += keys + 2;
-        } else if compact_key {
-            self.run_key(canvas, Rect::new(x, top, keys, 1));
-            if next {
-                canvas.line(x + 1, top + 1, keys - 2, &next_label());
-            }
-            x += keys + 2;
-        }
-        let remaining = panel.right() - x;
-        let dial = if wide && (ready || !lanes.is_empty()) {
-            let size = if ready {
-                remaining - keys - 2
-            } else if side {
-                ((remaining - 6) / 2).clamp(dial::SMALLEST.0, 54)
-            } else {
-                dial::SMALLEST.0
+        let centered = |height: u16| area.y + area.height.saturating_sub(height) / 2;
+        let mut bottom = if beside {
+            let roomy = width >= 100 && area.height >= 24;
+            let face = match (ready, wide) {
+                (true, _) => {
+                    if roomy {
+                        18
+                    } else {
+                        14
+                    }
+                }
+                (_, true) => (area.height / 2).clamp(14, 18),
+                _ => 14,
             };
-            let mut table = Rect::new(x + size + 2, top, remaining - size - 2, face);
-            if ready {
-                self.connection(canvas, table);
+            let size = (dial::SMALLEST.0 + (face - 14) * 5 / 2).min(width - 34 - 2);
+            let size = if wide && !ready {
+                size.min(width - 52)
             } else {
-                let pitch = if face >= 16 { 3 } else { 2 };
-                table.y += (face - 3 - pitch * lanes.len() as u16) / 2;
+                size
+            };
+            let gap = if width - size > 56 { 4 } else { 2 };
+            let column = width - size - gap;
+            let station = Self::station_height(column, switches);
+            let rows = |pitch: u16| match () {
+                _ if ready => 1 + pitch * (facts.len() as u16 - 1),
+                _ if wide && !lanes.is_empty() => Self::lanes_height(column, pitch, lanes.len()),
+                _ => 0,
+            };
+            let pitches = if ready { 1..=2 } else { 2..=3 };
+            let least = *pitches.start();
+            let pitch = pitches
+                .rev()
+                .find(|&pitch| rows(pitch) + 1 + station <= face)
+                .unwrap_or(least);
+            let panel = rows(pitch);
+            let total = panel + u16::from(panel > 0) + station;
+            let height = face.max(total);
+            let top = if ready {
+                centered(height)
+            } else {
+                area.y + u16::from(area.height >= 35)
+            };
+            self.gauge(
+                canvas,
+                Rect::new(left, top + (height - face) / 2, size, face),
+                reading,
+            );
+            let x = left + size + gap;
+            let y = top + (height - total) / 2;
+            let table = Rect::new(x, y, column, panel);
+            if ready {
+                self.connection(canvas, table, &facts, pitch);
+            } else if panel > 0 {
                 self.lanes_area(canvas, table, &lanes, pitch);
             }
-            size
-        } else {
-            remaining
-        };
-        let centered_dial = if dial > dial::SMALLEST.0 && face >= dial::SMALLEST.1 {
-            dial - u16::from(dial.is_multiple_of(2))
-        } else {
-            dial
-        };
-        self.gauge(canvas, Rect::new(x, top, centered_dial, face), reading);
-        if ready {
-            if !side {
-                let y = bottom + 1;
-                self.run_key(canvas, centered(KEY_WIDTH, y, key));
-                let deck = centered(CONTROLS, y + key + 1, 3 * rows - 1);
-                self.chips(canvas, deck, controls, switches / rows);
-            } else if !wide {
-                self.connection(canvas, centered(48, bottom + 1, 6));
+            self.station(
+                canvas,
+                Rect::new(x, top + (height + total) / 2 - station, column, station),
+            );
+            top + height
+        } else if stacked {
+            let (face, station) = (dial::SMALLEST.1, Self::station_height(width, switches));
+            let path = facts.len() as u16;
+            let whole = face + 1 + station;
+            let path = if ready && area.height > whole + path {
+                path
+            } else {
+                0
+            };
+            let top = if ready {
+                centered(whole + path + u16::from(path > 0))
+            } else {
+                area.y
+            };
+            self.gauge(canvas, block(top, face), reading);
+            self.station(canvas, block(top + face + 1, station));
+            if path > 0 {
+                self.connection(canvas, block(top + whole + 1, path), &facts, 1);
             }
+            top + whole
+        } else if ready || area.height >= 18 {
+            let row = width >= BESIDE;
+            let height = if row { 1 + switches.max(3) } else { 6 };
+            let path = facts.len() as u16;
+            let path = if ready && area.height > height + path {
+                path
+            } else {
+                0
+            };
+            let top = if ready {
+                centered(height + path + u16::from(path > 0))
+            } else {
+                area.y
+                    + u16::from(
+                        area.height > height + 2 + 4 * plan.len() as u16 + lanes.len() as u16,
+                    )
+            };
+            let note = reading.note.clone();
+            if row {
+                self.gauge(canvas, Rect::new(left, top, READOUT, 4), reading);
+                let x = left + READOUT + 2;
+                self.station(canvas, Rect::new(x, top, width - READOUT - 2, height));
+                canvas.line(left, top + 4, READOUT, &note);
+            } else {
+                let key = 24;
+                self.gauge(canvas, Rect::new(left, top, width - key - 2, 4), reading);
+                self.run_key(canvas, Rect::new(left + width - key, top + 1, key, 3));
+                canvas.line(left, top + 4, width, &note);
+                self.chips(canvas, block(top + 5, 1));
+            }
+            if path > 0 {
+                self.connection(canvas, block(top + height + 1, path), &facts, 1);
+            }
+            top + height
+        } else {
+            let key = 22;
+            let note = reading.note.clone();
+            self.gauge(canvas, Rect::new(left, area.y, width - key - 2, 1), reading);
+            self.run_key(canvas, Rect::new(left + width - key, area.y, key, 1));
+            if note.width() > 0 {
+                canvas.line(left, area.y + 1, width, &note);
+            } else if !self.running() {
+                canvas.line(left, area.y + 1, width, &self.stages_label());
+            }
+            self.chips(canvas, block(area.y + 2, 1));
+            area.y + 3
+        };
+        if ready {
             return;
         }
-        if !side {
-            if !compact_key {
-                self.run_key(canvas, centered(KEY_WIDTH, bottom, 1));
-                if next {
-                    canvas.line(panel.x, bottom, (width - KEY_WIDTH) / 2, &next_label());
-                }
-                bottom += 1;
-            }
-            self.chips(canvas, centered(width, bottom, 2), controls, switches);
-            bottom += 2;
-        }
         let count = plan.len() as u16;
-        let table = 1 + lanes.len() as u16 + u16::from(self.offers(Action::Latency));
-        let mut room = area.bottom() - bottom;
-        if !wide && !lanes.is_empty() && room > table + count * 2 + margin {
-            self.lanes_area(
-                canvas,
-                centered(width, area.bottom() - table, table),
-                &lanes,
-                1,
-            );
-            room -= table + 1;
+        let margin = u16::from(area.height >= 35);
+        let mut end = area.bottom() - margin;
+        let table =
+            Self::lanes_height(width, 1, lanes.len()) + u16::from(self.offers(Action::Latency));
+        if !(beside && wide) && !lanes.is_empty() && end - bottom > table + 1 + count * 2 {
+            self.lanes_area(canvas, block(end - table, table), &lanes, 1);
+            end -= table + 1;
         }
-        let gap = u16::from(wide || room > count * 2);
-        self.cards(
+        bottom += u16::from(end - bottom > count * 2);
+        self.cards(canvas, block(bottom, end - bottom), &plan, wide);
+    }
+
+    fn stages_label(&self) -> Line {
+        let label = if self.view.run.is_some() && !self.running() {
+            "Next test"
+        } else {
+            "Test stages"
+        };
+        Line::styled(label, self.palette.heading)
+    }
+
+    fn station_height(width: u16, switches: u16) -> u16 {
+        1 + switches + if width >= STATION { 0 } else { 4 }
+    }
+
+    /// The stages as a list with the run key beside it, or under it in a narrow column.
+    fn station(&self, canvas: &mut Canvas, area: Rect) {
+        let controls = self.stage_controls();
+        let rows = controls.len() as u16;
+        let beside = area.width >= STATION;
+        let key = if beside {
+            if area.width >= 60 { 28 } else { 20 }
+        } else {
+            area.width
+        };
+        let list = if beside {
+            area.width - key - 2
+        } else {
+            area.width
+        };
+        canvas.line(area.x, area.y, list, &self.stages_label());
+        for (row, &stage) in (1..).zip(controls) {
+            self.chip(canvas, Rect::new(area.x, area.y + row, list, 1), stage);
+        }
+        let top = if beside { 1 } else { rows + 2 };
+        let height = if beside { rows } else { 3 };
+        self.run_key(
             canvas,
-            centered(width, bottom + gap, room - gap - margin),
-            &plan,
-            wide,
+            Rect::new(area.right() - key, area.y + top, key, height),
         );
     }
 
@@ -412,28 +457,16 @@ impl App {
         }
     }
 
-    fn chips(&self, canvas: &mut Canvas, area: Rect, controls: &[Stage], columns: u16) {
-        let gap = if columns == 2 || area.width >= WIDE.0 - 4 {
-            2
-        } else {
-            1
-        };
-        let edge = |i| area.x + (area.width + gap) * i / columns;
-        let rows = (controls.len() as u16).div_ceil(columns);
-        let pitch = (area.height - 2) / (rows - 1).max(1);
-        for &stage in controls {
-            let i = stage.index() as u16;
-            let column = i % columns;
-            let x = edge(column);
-            let y = area.y + pitch * (i / columns);
-            self.chip(
-                canvas,
-                Rect::new(x, y, edge(column + 1) - x - gap, 2),
-                stage,
-            );
+    fn chips(&self, canvas: &mut Canvas, area: Rect) {
+        let controls = self.stage_controls();
+        let edge = |i: usize| area.x + (area.width + 1) * i as u16 / controls.len() as u16;
+        for (i, &stage) in controls.iter().enumerate() {
+            let chip = Rect::new(edge(i), area.y, edge(i + 1) - edge(i) - 1, 1);
+            self.chip(canvas, chip, stage);
         }
     }
 
+    /// A stage's key, name, planned time and switch; during a run its progress takes the place of the keys.
     fn chip(&self, canvas: &mut Canvas, area: Rect, stage: Stage) {
         let palette = &self.palette;
         let planned = self.switch_duration(stage);
@@ -446,61 +479,58 @@ impl App {
         };
         let hovered = editable && self.hover == Some(Target::Chip(stage));
         let tile = match state {
-            State::Measuring | State::Warmup => palette.wash(stage, 0.08, palette.canvas()),
+            State::Measuring | State::Warmup => palette.wash(stage, 0.10, palette.canvas()),
             _ if hovered => palette.hover,
-            _ if editable => palette.surface,
-            _ => palette.canvas(),
+            _ => palette.surface,
         };
-        if tile != palette.canvas() {
-            canvas.fill(area, tile);
-        }
-        let pad = u16::from(area.width >= 16);
-        let inner = area.width - 2 * pad;
-        let x = area.x + pad;
-        let (text, style) = self.chip_status(stage, state, planned, inner);
-        let status = Line::styled(text, style);
-        let need = status.width() as u16 + 1;
-        let (room, end, row) = if need + 8 > inner {
-            (
-                inner - 2 * u16::from(editable),
-                inner.saturating_sub(need),
-                area.y,
-            )
-        } else {
-            (inner - need, inner, area.y + 1)
+        canvas.fill(area, tile);
+        let roomy = area.width >= 18;
+        let digit = (stage.index() + 1).to_string();
+        let key = match (editable, roomy) {
+            (true, true) => self.cap(&digit, "", hovered),
+            (true, false) => Line::styled(format!("{digit} "), palette.heading),
+            _ => Line::styled(if roomy { " " } else { "" }, Style::default()),
         };
-        canvas.right(x, row, inner, &status);
-        let mark = Line::styled(
-            icon(stage),
-            if on {
-                palette.stage(stage)
+        let from = canvas.line(area.x, area.y, area.width, &key);
+        let end = area.right() - u16::from(roomy);
+        let (text, style) = self.chip_status(stage, state, planned, area.width);
+        let mut status = Line::styled(text, style);
+        if editable {
+            let switch = self.checkbox(on);
+            status = if roomy {
+                status
+                    .and(if area.width >= 24 { "  " } else { " " }, Style::default())
+                    .with(switch)
             } else {
-                palette.muted
-            },
-        );
-        let name = stage_name(
-            mark,
-            stage,
-            room,
-            if on { palette.text } else { palette.muted },
-        );
-        canvas.line(x, area.y + 1, room, &name);
+                switch
+            };
+        }
+        let status_width = status.width() as u16;
+        canvas.right(from, area.y, end - from, &status);
+        let (tone, ink) = if on {
+            (palette.stage(stage), palette.text)
+        } else {
+            (palette.muted, palette.muted)
+        };
+        let room = (end - from).saturating_sub(status_width + 1);
+        let name = stage_name(Line::styled(icon(stage), tone), stage, room, ink);
+        canvas.line(from, area.y, room, &name);
         if editable {
             canvas.hit(area, Target::Chip(stage));
-            let key = (stage.index() + 1).to_string();
-            let cap = if end < 3 {
-                Line::styled(key, palette.heading)
-            } else {
-                self.cap(&key, "", hovered)
-            };
-            canvas.line(x, area.y, end, &cap);
-            let check = area.y + u16::from(row == area.y);
-            canvas.right(x, check, inner, &self.checkbox(on));
+            return;
+        }
+        let named = self
+            .stage_controls()
+            .iter()
+            .map(|&stage| text::width(format::label(stage)));
+        let bar = from + 2 + named.max().unwrap_or(0) as u16 + 2;
+        let length = end.saturating_sub(bar + CLOCK + 2);
+        if length < 4 {
             return;
         }
         let hue = palette.trace(stage);
-        let track = mix(palette.border.fg.unwrap_or(hue), tile, 0.75);
-        let (share, bar) = match state {
+        let track = mix(palette.border.fg.unwrap_or(hue), tile, 0.5);
+        let (share, ink) = match state {
             State::Measuring => (
                 self.elapsed().as_secs_f64() / planned.map_or(1.0, |planned| planned.as_secs_f64()),
                 hue,
@@ -512,19 +542,19 @@ impl App {
             State::Ended(StageStatus::Stopped) => (self.reached(stage), hue),
             _ => (0.0, hue),
         };
+        let halves = (share.clamp(0.0, 1.0) * f64::from(length) * 2.0).round() as u16;
         let mut rule = Line::default();
-        let halves = (share.clamp(0.0, 1.0) * f64::from(end) * 2.0).round() as u16;
-        for cell in 0..end {
+        for cell in 0..length {
             match () {
                 _ if state == State::Ended(StageStatus::Partial) && cell % 3 == 2 => {
                     rule.push(' ', Style::default());
                 }
-                _ if 2 * cell + 2 <= halves => rule.push('━', Style::fg(bar)),
-                _ if 2 * cell + 1 == halves => rule.push('╸', Style::fg(bar)),
+                _ if 2 * cell + 2 <= halves => rule.push('━', Style::fg(ink)),
+                _ if 2 * cell + 1 == halves => rule.push('╸', Style::fg(ink)),
                 _ => rule.push('─', Style::fg(track)),
             }
         }
-        canvas.line(x, area.y, inner, &rule);
+        canvas.line(bar, area.y, length, &rule);
     }
 
     /// The chip's end: the planned time, the time into it, a check, or its state.
@@ -561,64 +591,75 @@ impl App {
         }
     }
 
-    fn connection(&self, canvas: &mut Canvas, area: Rect) {
-        let palette = &self.palette;
+    /// The checked server and its paths, or before a check the settings the test would run with.
+    fn path(&self) -> Vec<(String, String)> {
         let checked =
             self.view.check == Check::Ready && !self.checking() && self.config.url.is_some();
         let mut facts = Vec::new();
+        let mut fact = |name: &str, value: String| facts.push((name.to_owned(), value));
         if checked
             && let [server] = self.view.servers.as_ref()
             && let Ok(paths) = &server.path
         {
-            facts.push((
-                "Test server",
-                format::server(&server.name, &server.location),
-            ));
-            facts.push((
-                "Throughput",
-                format::protocol(Some(paths.throughput.protocol)).into(),
-            ));
-            facts.push(("IP family", format!("IPv{}", paths.ip_family.version())));
+            fact(
+                &format::server(&server.name, &server.location),
+                "Ready".into(),
+            );
+            let protocol = format::protocol(Some(paths.throughput.protocol));
+            fact("Throughput path", protocol.into());
+            if let Some(path) = &paths.latency {
+                fact(
+                    "Latency path",
+                    format::latency_transport(path.transport).into(),
+                );
+            }
+            fact("IP family", format!("IPv{}", paths.ip_family.version()));
             if let Some(rtt) = paths.idle_rtt {
-                facts.push(("Path check RTT", round_trip(rtt)));
+                fact("Initial round trip", round_trip(rtt));
             }
         } else {
             if checked {
-                facts.push((
-                    "Servers ready",
-                    format!("{} of {}", self.ready_count(), self.view.servers.len()),
-                ));
+                let (ready, all) = (self.ready_count(), self.view.servers.len());
+                fact("Test servers", format!("{ready} of {all} ready"));
+            } else {
+                fact("Test settings", String::new());
             }
             if self.config.stages.contains(&Stage::Latency) {
-                facts.push(("Idle probe", format::probe_interval(self.config.ping)));
+                fact("Idle probe", format::probe_interval(self.config.ping));
             }
             if self.config.probes_transfers() {
-                facts.push((
+                fact(
                     "Load probe",
                     format::probe_interval(self.config.loaded_ping),
-                ));
+                );
             }
         }
-        facts.push(("Warmup per stage", format::stage_time(self.config.warmup)));
-        let pitch = if area.height >= 12 { 2 } else { 1 };
-        let mut y = area.y + (area.height - 1 - pitch * facts.len() as u16) / 2;
-        let title = if checked {
-            "Connection"
-        } else {
-            "Test settings"
-        };
-        canvas.line(area.x, y, area.width, &Line::styled(title, palette.heading));
-        for (name, value) in facts {
-            y += pitch;
-            let label = Line::styled(name, palette.muted);
-            let room = usize::from(area.width) - label.width() - 2;
-            canvas.line(area.x, y, area.width, &label);
-            canvas.right(
-                area.x,
-                y,
-                area.width,
-                &Line::styled(value, palette.text).fit(room),
-            );
+        fact("Warmup per stage", format::stage_time(self.config.warmup));
+        facts
+    }
+
+    fn connection(&self, canvas: &mut Canvas, area: Rect, facts: &[(String, String)], pitch: u16) {
+        let palette = &self.palette;
+        for (row, (name, value)) in facts.iter().enumerate() {
+            let y = area.y + row as u16 * pitch;
+            let (label, tone) = if row == 0 {
+                (palette.heading, palette.ok)
+            } else {
+                (palette.muted, palette.text)
+            };
+            let value = Line::styled(value, tone);
+            let room = usize::from(area.width).saturating_sub(value.width() + 2);
+            canvas.line(area.x, y, area.width, &Line::styled(name, label).fit(room));
+            canvas.right(area.x, y, area.width, &value);
+        }
+    }
+
+    fn lanes_height(width: u16, pitch: u16, lanes: usize) -> u16 {
+        let rows = pitch * lanes as u16;
+        match pitch {
+            1 => rows + 1,
+            _ if width >= INLINE => rows + 2,
+            _ => rows + 3,
         }
     }
 
@@ -642,7 +683,19 @@ impl App {
         const FIGURE: u16 = 10;
         let palette = &self.palette;
         let hue = palette.stage(Stage::Latency);
-        let head = Line::styled(icon(Stage::Latency), hue).and(" Latency", palette.heading);
+        let jitter = area.width >= 4 * FIGURE + 8;
+        let figures = if jitter { 4 } else { 3 } * FIGURE;
+        let stacked = pitch > 1 && area.width < INLINE;
+        let label = match area.width.saturating_sub(figures) {
+            room if stacked => room,
+            room => LABEL.min(room),
+        };
+        let title = if pitch > 1 || label > 18 {
+            " Latency by stage"
+        } else {
+            " Latency"
+        };
+        let head = Line::styled(icon(Stage::Latency), hue).and(title, palette.heading);
         canvas.line(area.x, area.y, area.width, &head);
         let switch = self.offers(Action::Latency);
         if switch {
@@ -657,17 +710,11 @@ impl App {
             canvas.right(area.x, area.y, area.width, &to);
             canvas.hit(Rect::new(area.x, area.y, area.width, 1), target);
         }
-        let stacked = pitch > 1;
-        let header = area.y + u16::from(stacked || switch);
-        let jitter = area.width >= 4 * FIGURE + 8;
-        let label = LABEL.min(
-            area.width
-                .saturating_sub(if jitter { 4 } else { 3 } * FIGURE),
-        );
+        let header = area.y + u16::from(pitch > 1 || switch);
         let plot_x = if stacked {
             area.x
         } else {
-            area.x + label + if jitter { 4 } else { 3 } * FIGURE + 3
+            area.x + label + figures + 3
         };
         let scale = lane_scale(lanes);
         let overflow = lanes.iter().any(|lane| {
@@ -677,6 +724,9 @@ impl App {
         });
         let margin = if overflow { 7 } else { 2 };
         let plot_width = area.right().saturating_sub(plot_x + margin.max(3));
+        if pitch > 1 {
+            canvas.line(area.x, header, label, &Line::styled("Stage", palette.muted));
+        }
         let heads = ["Median", "Added", "Jitter", "Timeouts"]
             .into_iter()
             .filter(|head| jitter || *head != "Jitter");
@@ -722,7 +772,7 @@ impl App {
             let missing = || Line::styled(MISSING, palette.muted);
             let median = summary.and_then(|summary| summary.p50);
             let added = match (lane.stage, added(median, idle)) {
-                (Stage::Latency, ..) => Line::default(),
+                (Stage::Latency, ..) => Line::styled("Baseline", palette.muted),
                 (stage, Some(delta)) => {
                     Line::styled(format!("{} ms", format::added(delta)), palette.stage(stage))
                 }
@@ -887,7 +937,7 @@ impl App {
             _ => 22,
         };
         let width = area.width - if facts > 0 { facts + 3 } else { 0 };
-        let plot = width.saturating_sub(TRACE_OFFSET);
+        let plot = width.saturating_sub(TRACE_OFFSET + 2);
         let mut seconds = plan.iter().map(|(_, duration)| duration.as_secs_f64());
         let end = seconds.clone().fold(0.0, f64::max);
         let shared = gap > 0
@@ -974,15 +1024,14 @@ impl App {
                     "›"
                 };
                 canvas.line(
-                    area.x - 1,
+                    area.x - u16::from(side.is_some()),
                     heading,
                     1,
                     &Line::styled(arrow, palette.stage(stage)),
                 );
             }
         }
-        let room = area
-            .width
+        let room = (area.width - if side.is_some() { 0 } else { 2 })
             .min(CARD_LABEL)
             .saturating_sub(text::width(status) as u16 + 1);
         let title = if state == State::Pending {
@@ -990,9 +1039,12 @@ impl App {
         } else {
             palette.text
         };
-        let name = stage_name(mark, stage, room, title)
-            .and(" ", Style::default())
-            .and(status, style);
+        let name = if stage == Stage::Latency && room >= 14 {
+            mark.and(" Idle latency", title)
+        } else {
+            stage_name(mark, stage, room, title)
+        };
+        let name = name.and(" ", Style::default()).and(status, style);
         let width = area.width;
         let [value, line] = if state == State::Pending {
             Default::default()
@@ -1008,20 +1060,20 @@ impl App {
                 return;
             }
             canvas.line(area.x, y + 1, width, &value);
+            let x = area.x + CARD_LABEL.max(value.width() as u16) + 2;
             let long = if area.height >= 3 {
                 canvas.line(area.x, y + 2, width, &line);
                 line.width() > usize::from(CARD_LABEL)
             } else if line.width() > 0
-                && value.width() + line.width() + 2 <= usize::from(width)
+                && line.width() <= usize::from(area.right().saturating_sub(x))
                 && !(stage == Stage::Bidirectional && state == State::Ended(StageStatus::Complete))
             {
-                canvas.right(area.x, y + 1, width, &line);
+                canvas.line(x, y + 1, width - (x - area.x), &line);
                 true
             } else {
                 false
             };
-            let x = area.x + CARD_LABEL.max(value.width() as u16) + 2;
-            let end = area.right();
+            let end = area.right() - 2;
             if end > x + 7 {
                 let height = if long {
                     y + area.height.min(3) - 1 - area.y
@@ -1048,6 +1100,8 @@ impl App {
                 canvas.fill(Rect::new(area.x, area.y + 1 + i as u16, width, 1), wash);
             }
             canvas.line(area.x, area.y, width, &rule);
+            let area = Rect::new(area.x + 1, area.y, width - 2, area.height);
+            let width = area.width;
             canvas.line(area.x, heading, width, &name);
             canvas.line(area.x, area.y + 2, width, &value);
             canvas.line(area.x, area.y + 3, width, &line);
@@ -1090,9 +1144,7 @@ impl App {
                     match label {
                         "Range" => (label, value.replace(" to ", "–")),
                         "Transferred" => ("Bytes", value),
-                        "↓ Transferred" => ("↓ Bytes", value),
-                        "↑ Transferred" => ("↑ Bytes", value),
-                        "Duration" => ("Time", value),
+                        "Rate stability" | "Latency stability" => ("Stability", value),
                         _ => (label, value),
                     }
                 } else {
@@ -1152,7 +1204,8 @@ impl App {
         let value = if stage.directions().is_empty() {
             let summary = self.population(stage);
             if let Some(jitter) = summary.and_then(|s| s.jitter) {
-                quiet = Line::styled(format!("Jitter {}", round_trip(jitter)), palette.muted);
+                quiet =
+                    Line::styled("Jitter ", palette.muted).and(round_trip(jitter), palette.text);
             }
             let median = summary.and_then(|summary| summary.p50);
             let shown = median.or_else(|| self.latest().filter(|_| state == State::Measuring));
@@ -1205,19 +1258,20 @@ impl App {
             if let Some(wire) =
                 wire::wire_rate(result, &self.view.servers).filter(|wire| *wire >= mean * 1.005)
             {
-                quiet = Line::styled(
-                    format!("Wire {} {}", unit.figure(wire), unit.name),
-                    palette.muted,
-                );
-                let overhead = format!("  +{}", format::percent(wire / mean - 1.0));
-                if quiet.width() > usize::from(width) {
-                    quiet = Line::styled("Wire ", palette.muted).and(
-                        format!("+{}", format::percent(wire / mean - 1.0)),
-                        palette.text,
-                    );
-                } else if quiet.width() + overhead.len() <= usize::from(width) {
-                    quiet = quiet.and(overhead, palette.muted);
-                }
+                let rate = format!("{} {}", unit.figure(wire), unit.name);
+                let overhead = format::percent(wire / mean - 1.0);
+                let long = Line::styled("Est. wire rate ", palette.muted)
+                    .and(&rate, palette.text)
+                    .and(format!("  {overhead} overhead"), palette.muted);
+                let short = Line::styled("Wire ", palette.muted)
+                    .and(&rate, palette.text)
+                    .and(format!("  +{overhead}"), palette.muted);
+                let least =
+                    Line::styled("Wire ", palette.muted).and(format!("+{overhead}"), palette.text);
+                quiet = [long, short]
+                    .into_iter()
+                    .find(|line| line.width() <= usize::from(width))
+                    .unwrap_or(least);
             }
         }
         let ended = matches!(state, State::Ended(_));
@@ -1294,11 +1348,11 @@ impl App {
                 return Vec::new();
             };
             let mut facts = Vec::with_capacity(4);
+            if let Some(stability) = summary.stability() {
+                facts.push(("Latency stability", format::percent(stability)));
+            }
             if let Some(spread) = summary.spread {
                 facts.push(("Range", format::latency_range(spread.min, spread.max)));
-            }
-            if let Some(p95) = summary.p95 {
-                facts.push(("P95", round_trip(p95)));
             }
             let timeouts = summary.timeout_ratio();
             if summary.replies > 0 || timeouts.is_some() {
@@ -1312,25 +1366,29 @@ impl App {
         let Some(result) = result.filter(|result| !result.measured.is_zero()) else {
             return Vec::new();
         };
+        let own = || {
+            let throughput = stage.directions().iter();
+            throughput.filter_map(|&direction| result.throughput[direction])
+        };
         let mut facts = Vec::with_capacity(3);
-        for &direction in stage.directions() {
-            let Some(throughput) = result.throughput[direction] else {
-                continue;
-            };
-            let label = if stage == Stage::Bidirectional {
-                match direction {
-                    Direction::Down => "↓ Transferred",
-                    Direction::Up => "↑ Transferred",
-                }
-            } else {
-                if let Some(rate) = throughput.rate.filter(|rate| rate.peak > 0.0) {
-                    facts.push(("Peak", format!("{} {}", unit.figure(rate.peak), unit.name)));
-                }
-                "Transferred"
-            };
-            facts.push((label, format::bytes(throughput.bytes)));
+        let rates: Vec<_> = own().filter_map(|throughput| throughput.rate).collect();
+        let speed = |rate| format!("{} {}", unit.figure(rate), unit.name);
+        if let ([rate], Stage::Download | Stage::Upload) = (rates.as_slice(), stage) {
+            facts.push(("Peak", speed(rate.peak)));
         }
-        facts.push(("Duration", format::duration(result.measured)));
+        let complete = self.stage_state(stage) == State::Ended(StageStatus::Complete);
+        let least = rates
+            .iter()
+            .map(|rate| rate.stability)
+            .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        if let Some(Some(stability)) = least.filter(|_| complete) {
+            facts.push(("Rate stability", format::percent(stability)));
+        }
+        if rates.len() == 2 {
+            facts.push(("Down + up", speed(result.throughput.mean())));
+        }
+        let bytes = own().map(|throughput| throughput.bytes).sum();
+        facts.push(("Transferred", format::bytes(bytes)));
         facts
     }
 
@@ -1500,9 +1558,7 @@ impl App {
         } else {
             self.live.hide_needle();
         }
-        if let Some(key) = dial::draw(canvas, area, &self.palette, &dial, &self.ring) {
-            self.run_key(canvas, key);
-        }
+        dial::draw(canvas, area, &self.palette, &dial, &self.ring);
     }
 
     /// What the dial shows: the live stage while one measures, the result once the run ends, at rest otherwise.
@@ -1569,10 +1625,7 @@ impl App {
                 label: Line::styled("Estimated time", palette.heading),
                 value: value.into(),
                 unit: unit.into(),
-                ..at_rest(
-                    Default::default(),
-                    muted(&format!("1–{}  Toggle stages", self.stage_controls().len())),
-                )
+                ..at_rest(Default::default(), Line::default())
             };
         };
         if self.running() && (run.stage.is_some() || run.results.is_empty()) {

@@ -21,11 +21,11 @@ contribute to the final figures.
 | Paired server timing | Mean raw RTT and mean server handling time over identical pairs. | One [valid pair](#paired-server-timing). |
 | Wire rate | Estimated Ethernet rate including protocol overhead. | An estimate adding at least 0.5 %. |
 
-The browser also reports the following measures.
+Both clients report stability. Only the browser reports quiet time.
 
 - **Rate stability** is `100 × (1 − CV)` for 250 ms rates in the headline window, including zeros. CV is
   population standard deviation divided by mean. The minimum is 0 %, also used with fewer than two buckets.
-  Downloads use each lane's cumulative count at every bucket edge from the window's start.
+  Browser downloads use each lane's cumulative count at every bucket edge from the window's start.
 - **Quiet time** sums complete 250 ms download buckets with no bytes across any lane, or upload steps without
   progress timed by the shortest receiver clock. From 2 s the dial shows the continuous pause and results
   show accumulated time. Older records may omit this field.

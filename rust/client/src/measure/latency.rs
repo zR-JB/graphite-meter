@@ -136,6 +136,12 @@ impl Latency {
 }
 
 impl Summary {
+    /// Jitter against the median, from 0 to 1.
+    pub fn stability(&self) -> Option<f64> {
+        let median = self.p50?.max(Duration::from_millis(1));
+        Some((1.0 - self.jitter?.div_duration_f64(median)).max(0.0))
+    }
+
     pub fn timeout_ratio(&self) -> Option<f64> {
         let resolved = self.replies + self.timeouts;
         (resolved > 0).then(|| self.timeouts as f64 / resolved as f64)

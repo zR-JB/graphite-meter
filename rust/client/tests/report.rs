@@ -48,6 +48,7 @@ fn server(name: &str, left: bool, down: Option<f64>, median_ms: u64) -> ServerRe
         rate: Some(Rate {
             mean,
             peak: mean * 1.5,
+            stability: None,
         }),
         bytes: 0,
     });
@@ -110,6 +111,7 @@ fn partial_download() -> View {
         rate: Some(Rate {
             mean: 1.25e7,
             peak: 1.5e7,
+            stability: None,
         }),
         bytes: 125_000_000,
     };
@@ -338,6 +340,7 @@ fn download(
     let rate = rate.then_some(Rate {
         mean: 1.25e7,
         peak: 1.5e7,
+        stability: None,
     });
     let throughput = (!measured.is_zero()).then_some(Throughput {
         rate,

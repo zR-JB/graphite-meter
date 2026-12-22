@@ -822,6 +822,7 @@ impl App {
                 for (label, value) in facts {
                     sheet.detail(label, value);
                 }
+                sheet.detail("Duration", format::duration(result.measured));
             }
         }
         sheet.heading("Build");
