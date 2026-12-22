@@ -150,7 +150,7 @@ def download(url: str, limit: int = 16 * 1024 * 1024, timeout: float = 30, retri
         retry_after = error.headers.get("Retry-After", "") if isinstance(error, urllib.error.HTTPError) else ""
         if isinstance(error, urllib.error.HTTPError):
             error.close()
-        delay = min(int(retry_after), 30) if retry_after.isascii() and retry_after.isdecimal() else 2
+        delay = min(int(retry_after), 30) if retry_after.isascii() and retry_after.isdecimal() else 15 // retries
         time.sleep(delay)
         return download(url, limit, timeout, retries - 1)
 
