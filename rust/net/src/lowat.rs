@@ -506,7 +506,7 @@ impl<'a> BlockSender<'a> {
     const HIGH: u64 = 1280 << 10;
     const LOW: u64 = 128 << 10;
     const LEAST: u64 = 192 << 10;
-    const MOST: u64 = 3 << 20;
+    const MOST: u64 = 2 << 20;
     const MAX_REFILL: u64 = 4 << 20;
     const OPENING: Duration = Duration::from_secs(2);
     const MAX_RETRY: Duration = Duration::from_millis(20);
@@ -538,13 +538,13 @@ impl<'a> BlockSender<'a> {
         let mut retry_at = None;
         if let Ok(info) = tcp_path_info(&self.socket) {
             self.pace(&info)?;
-            // Flight beyond the path's own capacity already holds memory; a refill still lasts ten milliseconds.
+            // Flight beyond the path's own capacity already holds memory; a refill still lasts five milliseconds.
             let excess = info
                 .flight_bytes
                 .saturating_sub(info.delivery_bytes_per_sec * info.min_rtt_us * 5 / 4_000_000);
             high = high
                 .saturating_sub(excess)
-                .max(info.delivery_bytes_per_sec / 100)
+                .max(info.delivery_bytes_per_sec / 200)
                 .clamp(Self::LEAST, Self::MOST);
             // A full send buffer reports room only once a third has left, too late for a long fast path.
             if info.unsent_bytes == 0 && info.flight_bytes > Self::HIGH {
