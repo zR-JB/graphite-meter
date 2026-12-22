@@ -416,6 +416,8 @@ fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
 #[derive(Debug)]
 pub struct SendBlock {
     payload: OwnedFd,
+    /// Whether the user's pipe memory had room for the whole payload; every send costs more calls without it.
+    pub whole: bool,
     duplicates: Mutex<Vec<Duplicate>>,
 }
 
@@ -454,6 +456,7 @@ impl SendBlock {
         }
         Ok(Self {
             payload: read,
+            whole: held >= Self::BYTES,
             duplicates: Mutex::default(),
         })
     }
