@@ -5,6 +5,7 @@ use crate::{
     admission::{self, Grant},
     config::{ENGINE_VERSION, Listener, ListenerKind},
     exchange::Exchange,
+    headers::{X_FORWARDED_FOR, X_FORWARDED_HOST, X_FORWARDED_PROTO},
     log::{Level, RateLimited},
     peer::Peer,
     transport::body::Body,
@@ -58,7 +59,7 @@ impl App {
     }
 
     /// Who this server is and the targets it offers, based on the host the request named.
-    pub(super) fn preflight<B>(&self, request: &Request<B>) -> Preflight {
+    pub(super) fn preflight<B>(&self, request: &Request<B>, endpoint: Endpoint) -> Preflight {
         let host = request_host(request);
         let mut offered = Capabilities {
             upload_checkpoint: true,
@@ -74,7 +75,11 @@ impl App {
             .filter(|listener| listener.advertised)
         {
             let public = listener.public_origin.clone();
-            let base = BaseUrl::Origin(public.unwrap_or_else(|| native(listener, &host)));
+            let base = BaseUrl::Origin(
+                public
+                    .or_else(|| reached(listener, endpoint, request))
+                    .unwrap_or_else(|| native(listener, &host)),
+            );
             fetch_stream(&mut offered, &base, listener.kind.protocol());
             match listener.kind {
                 ListenerKind::H1 | ListenerKind::H1Tls => websocket(&mut offered, &base),
@@ -188,10 +193,10 @@ impl App {
     }
 
     /// The server catalog, `self` approving the origins of its own targets.
-    pub(super) fn catalog<B>(&self, request: &Request<B>) -> Response<Body> {
+    pub(super) fn catalog<B>(&self, request: &Request<B>, endpoint: Endpoint) -> Response<Body> {
         let mut catalog = self.config.catalog.clone();
         let own = &mut catalog.servers[0].additional_origins;
-        for base in self.preflight(request).base_urls() {
+        for base in self.preflight(request, endpoint).base_urls() {
             if let BaseUrl::Origin(origin) = base
                 && !own.contains(origin)
             {
@@ -286,6 +291,24 @@ impl App {
 /// The host a request names in its URI or Host header, `localhost` without one.
 fn request_host<B>(request: &Request<B>) -> String {
     authority(request).map_or_else(|| "localhost".into(), |authority| authority.host().into())
+}
+
+/// The address that reached the listener `endpoint` accepts for, whose port a container may have remapped.
+/// A proxy's address is the proxy's.
+fn reached<B>(listener: &Listener, endpoint: Endpoint, request: &Request<B>) -> Option<Origin> {
+    let accepted = match endpoint {
+        Endpoint::H1 => ListenerKind::H1,
+        Endpoint::H1Tls => ListenerKind::H1Tls,
+        Endpoint::H2 | Endpoint::H3Companion | Endpoint::Quic => return None,
+    };
+    let proxied = [X_FORWARDED_FOR, X_FORWARDED_PROTO, X_FORWARDED_HOST]
+        .iter()
+        .any(|name| request.headers().contains_key(name));
+    if listener.kind != accepted || proxied {
+        return None;
+    }
+    let scheme = listener.kind.scheme().name();
+    Origin::parse(&format!("{scheme}://{}", authority(request)?)).ok()
 }
 
 /// A listener's own origin on `host` with its scheme and port; `localhost` when `host` forms none.

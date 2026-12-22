@@ -118,6 +118,7 @@ impl Report<'_> {
         let mut rows = Vec::new();
         for &(stage, _) in &self.run.plan {
             let hue = palette.stage(stage);
+            let status = self.run.status(stage);
             for &direction in stage.directions() {
                 let named = Line::styled(arrow(direction), hue)
                     .and(" ", Style::default())
@@ -136,6 +137,12 @@ impl Report<'_> {
                         ),
                     )) => {
                         let mut facts = throughput_facts(throughput, result.measured, direction);
+                        let steady = rate
+                            .stability
+                            .filter(|_| status == Some(StageStatus::Complete));
+                        facts.extend(
+                            steady.map(|share| format!("stability {}", format::percent(share))),
+                        );
                         let changes = self.run.changes(stage, direction);
                         facts.extend(changes.map(|change| text::lowered(&change)));
                         (Line::styled(format::rate(rate.mean), hue.bold()), facts)
@@ -146,8 +153,7 @@ impl Report<'_> {
                         Vec::new(),
                     ),
                 };
-                let partly = (self.run.status(stage) == Some(StageStatus::Partial))
-                    .then(|| partial.to_owned());
+                let partly = (status == Some(StageStatus::Partial)).then(|| partial.to_owned());
                 rows.push((named, value, [partly.into_iter().collect(), facts].concat()));
             }
         }

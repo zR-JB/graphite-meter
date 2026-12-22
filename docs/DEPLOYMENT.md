@@ -15,8 +15,7 @@ docker run -d --name graphite-meter --restart unless-stopped -p 7246:7246 ghcr.i
 ```
 
 Open <http://localhost:7246> or `http://SERVER_IP:7246`. The default is HTTP/1.1 and WebSocket without
-sign-in. Discovery advertises the listener port. To change it, use `-e GM_H1_ADDR=:8080 -p 8080:8080`.
-Mapping `8080:7246` alone leaves clients looking for port 7246.
+sign-in. For another port change the first number, as in `-p 8080:7246`.
 
 ## Without Docker
 
@@ -188,9 +187,10 @@ GM_H3_PUBLIC_ORIGIN=https://meter.example.com:7249
 
 `/preflight` advertises enabled native listeners by protocol and negotiated origins (usually proxies).
 Use `GM_ADVERTISED_NATIVE_ENDPOINTS` to select native listeners and `GM_H*_PUBLIC_ORIGIN` to override
-their public address. Match each scheme. For negotiated origins set `GM_PUBLIC_ORIGINS` for both roles
-or the [role-specific variables](REFERENCE.md#settings). `self` means the discovery origin.
-Only a latency-only origin can overlap a native endpoint. Use HTTPS paths from HTTPS pages.
+their public address. Without one, the HTTP/1.1 listener that answers `/preflight` is advertised at the
+address the client used, unless a proxy forwarded the request. Match each scheme. For negotiated origins set
+`GM_PUBLIC_ORIGINS` for both roles or the [role-specific variables](REFERENCE.md#settings). `self` means the
+discovery origin. Only a latency-only origin can overlap a native endpoint. Use HTTPS paths from HTTPS pages.
 
 Browser uploads use the discovery origin for checkpoints and finalization. Progress runs over
 `/ws/progress` when discovery confirmed HTTP/1.1 and offered WebSocket on that origin, otherwise
@@ -372,7 +372,8 @@ Rootless networking may cap throughput. `Network=host` removes network isolation
 | Symptom | Check |
 | --- | --- |
 | Page unreachable | Use the server IP and allow TCP 7246. |
-| Page loads but tests fail | Match listener and published ports, scheme and certificate hostname. |
+| Page loads but tests fail | Match scheme, published native listener ports and certificate hostname. |
+| A terminal test on the server's own machine stalls | Rootless Podman's port forwarder gives one busy connection all its time. Run the server with `--network=host`. |
 | WebTransport unavailable | Check HTTPS, browser support, certificate trust, HTTP/3 advertisement and TCP/UDP reachability. |
 | WebTransport paused after eight failed handshakes | Check UDP filtering, then wait up to 5 min or reload. |
 | Private peer unavailable | Check HTTPS, local-network permission and IPv6 naming in the [catalog](#server-catalog). |
