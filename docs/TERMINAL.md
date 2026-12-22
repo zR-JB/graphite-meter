@@ -22,17 +22,17 @@ Run these in a directory of your choice, with `arm64` for `amd64` if needed. Eac
 Linux
 
 ```sh
-curl -fLO https://github.com/zR-JB/graphite-meter/releases/download/v0.14.14/graphite-meter-client_0.14.14_linux_amd64.tar.gz
-tar -xzf graphite-meter-client_0.14.14_linux_amd64.tar.gz
-./graphite-meter-client_0.14.14_linux_amd64/graphite-meter-client --url http://192.168.1.20:7246
+curl -fLO https://github.com/zR-JB/graphite-meter/releases/download/v0.15.0/graphite-meter-client_0.15.0_linux_amd64.tar.gz
+tar -xzf graphite-meter-client_0.15.0_linux_amd64.tar.gz
+./graphite-meter-client_0.15.0_linux_amd64/graphite-meter-client --url http://192.168.1.20:7246
 ```
 
 Windows PowerShell
 
 ```powershell
-curl.exe -fLO https://github.com/zR-JB/graphite-meter/releases/download/v0.14.14/graphite-meter-client_0.14.14_windows_amd64.zip
-Expand-Archive graphite-meter-client_0.14.14_windows_amd64.zip -DestinationPath .
-.\graphite-meter-client_0.14.14_windows_amd64\graphite-meter-client.exe --url http://192.168.1.20:7246
+curl.exe -fLO https://github.com/zR-JB/graphite-meter/releases/download/v0.15.0/graphite-meter-client_0.15.0_windows_amd64.zip
+Expand-Archive graphite-meter-client_0.15.0_windows_amd64.zip -DestinationPath .
+.\graphite-meter-client_0.15.0_windows_amd64\graphite-meter-client.exe --url http://192.168.1.20:7246
 ```
 
 For a [Windows server](DEPLOYMENT.md#on-windows) use Docker Desktop or WSL2. See
