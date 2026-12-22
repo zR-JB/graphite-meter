@@ -142,7 +142,15 @@ impl Server {
         #[cfg(target_os = "linux")]
         {
             let preload = app.clone();
-            let _ = tokio::task::spawn_blocking(move || preload.download_sendfile()).await;
+            let block = tokio::task::spawn_blocking(move || preload.download_sendfile()).await;
+            if matches!(block, Ok(Some(block)) if !block.payload.whole) {
+                log!(
+                    Warn,
+                    "server",
+                    "plain HTTP downloads will cost more CPU: other programs of this user hold its pipe memory \
+                     (fs.pipe-user-pages-soft)"
+                );
+            }
         }
         if oidc_only {
             app.auth()
