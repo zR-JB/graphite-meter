@@ -11,7 +11,7 @@ use rustix::{
 use std::{
     future::Future,
     io,
-    os::fd::{AsFd, OwnedFd},
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
     pin::Pin,
     sync::Mutex,
     task::Context,
@@ -55,6 +55,7 @@ pub struct TcpPathInfo {
     pub min_rtt_us: u64,
     flight_bytes: u64,
     unsent_bytes: u64,
+    out_of_order_packets: u32,
 }
 
 /// Reads the path's rate, delay, flight and backlog from `TCP_INFO`.
@@ -97,6 +98,7 @@ pub fn tcp_path_info(socket: &impl AsFd) -> io::Result<TcpPathInfo> {
         min_rtt_us: min_rtt_us.into(),
         flight_bytes: u64::from(info.tcpi_unacked) * u64::from(info.tcpi_snd_mss),
         unsent_bytes: info.tcpi_notsent_bytes.into(),
+        out_of_order_packets: info.tcpi_rcv_ooopack,
     })
 }
 
@@ -285,40 +287,49 @@ pub fn recv_trunc(socket: &TcpStream, remaining: u64) -> io::Result<usize> {
     socket.try_io(Interest::READABLE, || discard(socket, remaining))
 }
 
+enum Reading {
+    /// Wakes on a tick, a full low mark or the transfer's end.
+    Batched(TcpStream, u64),
+    /// Off the reactor between ticks. A low mark would acknowledge every packet, which a fast sender pays for.
+    Napping(std::net::TcpStream),
+}
+
 /// Discards a bulk transfer from a plain socket. Lanes drain together on one tick, so arriving packets rarely find the
-/// process awake; a full low mark or the transfer's end wakes a lane early. A slow lane reads at once, since a read also
-/// acknowledges, and a small window that recovers from losses waits for that.
+/// process awake.
 pub struct BulkReceiver {
-    socket: TcpStream,
+    reading: Option<Reading>,
     previous_lowat: libc::c_int,
     lowat: libc::c_int,
     tick: Pin<Box<Sleep>>,
-    every: Duration,
-    slow: bool,
     since: Instant,
     bytes: u64,
+    out_of_order_packets: u32,
+    lossy_until: Instant,
 }
 
 impl BulkReceiver {
     const TICK: Duration = Duration::from_millis(16);
-    /// A faster lane outruns the cache and its low mark within a full tick.
-    const FAST_TICK: Duration = Duration::from_millis(4);
-    const FAST_BYTES_PER_SEC: u64 = 32 << 20;
-    const SLOW_BYTES_PER_SEC: u64 = 1 << 20;
-    const RATE_WINDOW: Duration = Duration::from_millis(50);
+    const NAP: Duration = Duration::from_millis(1);
+    /// A lane that moves `FAST` in this time naps, unless a nap could fill its window.
+    const WINDOW: Duration = Duration::from_millis(50);
+    const FAST: u64 = 4 << 20;
+    const NAP_MAX_BYTES_PER_MS: u64 = 1 << 20;
     const LOW: u64 = 1 << 20;
+    /// A read also acknowledges, and a window this small that recovers from losses waits for that.
+    const SLOW: u64 = 48 << 10;
+    const LOSSY: Duration = Duration::from_secs(1);
 
     pub fn new(socket: TcpStream) -> io::Result<Self> {
         let lowat = getsockopt(&socket, ReadLowWater)?;
         Ok(Self {
-            socket,
+            reading: Some(Reading::Batched(socket, Self::LOW)),
             previous_lowat: lowat,
             lowat,
             tick: Box::pin(tokio::time::sleep(Duration::ZERO)),
-            every: Self::TICK,
-            slow: false,
             since: Instant::now(),
             bytes: 0,
+            out_of_order_packets: 0,
+            lossy_until: Instant::now(),
         })
     }
 
@@ -331,53 +342,104 @@ impl BulkReceiver {
 
     /// Waits for the next batch and discards it; `None` is the peer's end. A quiet tick yields zero.
     pub async fn receive(&mut self, remaining: u64) -> io::Result<Option<u64>> {
-        let lowat = if self.slow {
-            1
-        } else {
-            remaining.min(Self::LOW)
-        } as libc::c_int;
+        let reading = self.reading.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        let lowat = match reading {
+            Reading::Batched(_, low) => remaining.min(*low) as libc::c_int,
+            Reading::Napping(_) => 1,
+        };
         if lowat != self.lowat {
-            setsockopt(&self.socket, ReadLowWater, &lowat)?;
+            setsockopt(reading, ReadLowWater, &lowat)?;
             self.lowat = lowat;
         }
-        self.tick.as_mut().reset(Self::next_tick(self.every));
-        tokio::select! {
-            biased;
-            ready = self.socket.readable() => {
-                ready?;
-                // Cleared before the read, so that whatever arrives after it wakes this lane again.
-                let _ = self.socket.try_io(Interest::READABLE, || {
-                    Err::<(), _>(io::ErrorKind::WouldBlock.into())
-                });
-            }
-            () = &mut self.tick => {}
-        }
-        match discard(&self.socket, remaining) {
-            Ok(0) => Ok(None),
-            Ok(n) => {
-                self.bytes += n as u64;
-                let since = self.since.elapsed();
-                if since >= Self::RATE_WINDOW {
-                    let rate = self.bytes * 1_000_000 / since.as_micros() as u64;
-                    self.slow = rate < Self::SLOW_BYTES_PER_SEC;
-                    self.every = if rate > Self::FAST_BYTES_PER_SEC {
-                        Self::FAST_TICK
-                    } else {
-                        Self::TICK
-                    };
-                    self.since = Instant::now();
-                    self.bytes = 0;
+        let read = match reading {
+            Reading::Batched(socket, low) => {
+                let ticks = *low > 1;
+                if ticks {
+                    self.tick.as_mut().reset(Self::next_tick(Self::TICK));
                 }
-                Ok(Some(n as u64))
+                tokio::select! {
+                    biased;
+                    ready = socket.readable() => {
+                        ready?;
+                        // Cleared before the read, so that whatever arrives after it wakes this lane again.
+                        let _ = socket.try_io(Interest::READABLE, || {
+                            Err::<(), _>(io::ErrorKind::WouldBlock.into())
+                        });
+                    }
+                    () = &mut self.tick, if ticks => {}
+                }
+                discard(socket, remaining)
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(Some(0)),
-            Err(error) => Err(error),
+            Reading::Napping(socket) => {
+                self.tick.as_mut().reset(Self::next_tick(Self::NAP));
+                self.tick.as_mut().await;
+                discard(socket, remaining)
+            }
+        };
+        let read = match read {
+            Ok(0) => return Ok(None),
+            Ok(n) => n as u64,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+            Err(error) => return Err(error),
+        };
+        self.bytes += read;
+        if self.bytes >= Self::FAST || self.since.elapsed() >= Self::WINDOW {
+            self.adapt()?;
         }
+        Ok(Some(read))
     }
 
-    pub fn into_tokio(self) -> io::Result<TcpStream> {
-        setsockopt(&self.socket, ReadLowWater, &self.previous_lowat)?;
-        Ok(self.socket)
+    fn adapt(&mut self) -> io::Result<()> {
+        let bytes = std::mem::take(&mut self.bytes);
+        let micros = self.since.elapsed().as_micros().max(1) as u64;
+        self.since = Instant::now();
+        let nap = bytes >= Self::FAST && bytes * 1_000 / micros < Self::NAP_MAX_BYTES_PER_MS;
+        if nap && matches!(self.reading, Some(Reading::Napping(_))) {
+            return Ok(());
+        }
+        let reading = self.reading.take().ok_or(io::ErrorKind::NotConnected)?;
+        let socket = reading.into_tokio()?;
+        self.reading = Some(if nap {
+            Reading::Napping(socket.into_std()?)
+        } else {
+            let eager = bytes < Self::SLOW && self.lossy(&socket);
+            Reading::Batched(socket, if eager { 1 } else { Self::LOW })
+        });
+        Ok(())
+    }
+
+    fn lossy(&mut self, socket: &TcpStream) -> bool {
+        let packets = tcp_path_info(socket).map_or(0, |path| path.out_of_order_packets);
+        if packets != self.out_of_order_packets {
+            self.out_of_order_packets = packets;
+            self.lossy_until = self.since + Self::LOSSY;
+        }
+        self.since < self.lossy_until
+    }
+
+    pub fn into_tokio(mut self) -> io::Result<TcpStream> {
+        let reading = self.reading.take().ok_or(io::ErrorKind::NotConnected)?;
+        let socket = reading.into_tokio()?;
+        setsockopt(&socket, ReadLowWater, &self.previous_lowat)?;
+        Ok(socket)
+    }
+}
+
+impl AsFd for Reading {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        match self {
+            Self::Batched(socket, _) => socket.as_fd(),
+            Self::Napping(socket) => socket.as_fd(),
+        }
+    }
+}
+
+impl Reading {
+    fn into_tokio(self) -> io::Result<TcpStream> {
+        match self {
+            Self::Batched(socket, _) => Ok(socket),
+            Self::Napping(socket) => TcpStream::from_std(socket),
+        }
     }
 }
 
