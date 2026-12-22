@@ -47,6 +47,13 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
     list.toggle("compact", !wide());
   });
 
+  // A page scrolled on the start screen or a result would run with its dial cut off.
+  effect(() => {
+    if (run.running())
+      section
+        .closest(".measurement-stage")
+        ?.scrollTo({ top: 0, behavior: reducedMotion.peek() ? "instant" : "smooth" });
+  });
   effect(() => {
     ready();
     live.latencyEnabled();
