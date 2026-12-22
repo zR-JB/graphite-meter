@@ -78,6 +78,7 @@ export function Horizon(props: {
     // Below the scale's quarter labels.
     layer.style.setProperty("--wing-top", `${props.layout().labels[1]!.y + 9}px`);
   });
+  const away = computed(() => !props.visible());
   const repaint: (() => void)[] = [];
   const themeColors = new Map<Stage, string>();
   let leftCanvas: HTMLCanvasElement | undefined;
@@ -200,7 +201,7 @@ export function Horizon(props: {
         canvas.style.transform = moving ? `scaleX(${STEP ** columns})` : "";
         return columns < 1 && !!moving;
       },
-      undefined,
+      away,
       drift,
     );
     effect(() => {
