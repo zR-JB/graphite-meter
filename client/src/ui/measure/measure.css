@@ -1940,6 +1940,9 @@
     position-area: block-end span-all;
     position-try-order: most-height;
     justify-self: anchor-center;
+    @supports (position-area: block-end) {
+      margin-inline: var(--space-2);
+    }
     @media (max-width: 760px) {
       justify-self: center;
     }

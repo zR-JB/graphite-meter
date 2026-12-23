@@ -63,6 +63,11 @@ test("four servers share one run and keep separate receiver windows", async (pag
   const dialog = page.getByRole("dialog", { name: "Server results" });
   await expect(dialog.getByRole("button", { name: "Close server results" })).toBeFocused();
   await expect(dialog.locator("tbody tr")).toHaveCount(4);
+  const clearance = await dialog.evaluate((panel: HTMLElement) => {
+    const { left, right } = panel.getBoundingClientRect();
+    return Math.min(left, innerWidth - right);
+  });
+  expect(clearance).toBeGreaterThan(0);
   for (const server of saved.result.multiServer.servers) {
     const row = dialog.locator("tbody tr", { hasText: server.server.name });
     await expect(row.locator("td").nth(0)).toHaveText(fmtMs(server.latency!.reportedMs));
