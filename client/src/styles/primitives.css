@@ -828,8 +828,14 @@
       flip-block,
       flip-inline,
       flip-block flip-inline,
+      --beneath,
+      --beneath flip-block,
       --centered;
     position-visibility: anchors-visible;
+  }
+  @position-try --beneath {
+    position-area: block-end span-all;
+    justify-self: center;
   }
   @position-try --centered {
     position-area: span-all;

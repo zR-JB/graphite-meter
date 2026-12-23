@@ -1941,6 +1941,7 @@
     width: min(720px, calc(100vw - var(--space-5)));
     max-height: min(480px, calc(100% - var(--space-4)));
     position-area: block-end span-all;
+    position-try-fallbacks: flip-block;
     position-try-order: most-height;
     justify-self: anchor-center;
     @media (max-width: 760px) {
