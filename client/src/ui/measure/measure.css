@@ -469,6 +469,7 @@
     color: var(--text);
     font: var(--role-figure-sm);
     & > span {
+      white-space: nowrap;
       font: var(--role-caption);
       color: var(--text-soft);
     }

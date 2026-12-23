@@ -247,7 +247,7 @@
     }
   }
   @media (max-height: 620px) {
-    .compact .card:is(.active, .complete)[data-tone="bidirectional"] .graph {
+    .compact .card:is(.active, .complete) .graph {
       gap: var(--space-1);
     }
     .compact:not(.short) {
@@ -280,25 +280,9 @@
     grid-template-rows: auto auto auto;
     &:has(.run-button.running) {
       --face-h: max(158px, 100svh - var(--topbar-h) - var(--statusbar-h) - 94px);
+      --card-h: var(--face-h);
       & .stage-track {
         align-self: end;
-      }
-      & .record .card[data-current] {
-        display: flex;
-        flex-direction: column;
-        height: var(--face-h);
-        padding-bottom: var(--space-1);
-        gap: 2px;
-        & .strip {
-          flex: 1 1 0;
-          align-self: stretch;
-          height: auto;
-          min-height: 36px;
-          margin-top: 0;
-        }
-        &[data-tone="bidirectional"] .strip {
-          min-height: 64px;
-        }
       }
       & .run-button {
         align-self: end;
@@ -327,6 +311,47 @@
     }
     & .quick-duration button {
       padding-inline: 2px;
+    }
+  }
+  .compact.short:is([data-phase="complete"], :has(.run-button.running))
+    .record
+    .card[data-current] {
+    display: flex;
+    flex-direction: column;
+    height: var(--card-h);
+    padding-bottom: var(--space-1);
+    gap: 2px;
+    & .strip {
+      flex: 1 1 0;
+      align-self: stretch;
+      height: auto;
+      min-height: 36px;
+      margin-top: 0;
+    }
+    &[data-tone="bidirectional"] .strip {
+      min-height: 64px;
+    }
+  }
+  .measurement-stage:has(.compact.short[data-phase="complete"]) {
+    padding-top: var(--space-1);
+  }
+  .compact.short[data-phase="complete"] .instrument {
+    --key-height: 44px;
+    --action-pad: var(--space-1);
+    --card-h: max(188px, 100svh - var(--topbar-h) - var(--statusbar-h) - var(--key-height) - 12px);
+    row-gap: 0;
+    & .record .card {
+      min-height: fit-content;
+      padding-top: var(--space-1);
+      & .wire {
+        margin-top: 0;
+      }
+      & .facts {
+        margin-top: 2px;
+      }
+      &[data-tone="latency"] .strip {
+        margin-top: var(--space-1);
+      }
     }
   }
   .compact.short .instrument.ready {
@@ -481,6 +506,28 @@
     }
   }
   @container results (max-width: 350px) {
+    @media (max-height: 560px) {
+      .compact:not(.short) .record .card.complete {
+        align-content: start;
+        padding-top: var(--space-1);
+        & .strip {
+          height: calc(var(--plot-h) - 6px);
+          margin-top: 0;
+        }
+        & .facts {
+          margin-top: 2px;
+        }
+        & .wire {
+          margin-top: 0;
+        }
+      }
+    }
+    .compact .record .card.complete .wire {
+      &,
+      & .label {
+        font-size: var(--type-xs);
+      }
+    }
     .compact:not(.short) .record .card.active[data-tone="latency"] .strip {
       height: calc(var(--plot-h) - 12px);
     }
