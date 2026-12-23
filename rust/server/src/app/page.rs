@@ -88,13 +88,11 @@ impl App {
             }
             sources.extend(server.additional_origins.iter().flat_map(with_socket));
         }
-        for target in &preflight.capabilities.throughput {
-            if let BaseUrl::Origin(origin) = &target.base_url {
-                sources.push(origin.to_string());
-            }
-        }
-        for target in &preflight.capabilities.latency {
-            if let BaseUrl::Origin(origin) = &target.base_url {
+        let offered = &preflight.capabilities;
+        let throughput = offered.throughput.iter().map(|target| &target.base_url);
+        let latency = offered.latency.iter().map(|target| &target.base_url);
+        for base_url in throughput.chain(latency) {
+            if let BaseUrl::Origin(origin) = base_url {
                 sources.extend(with_socket(origin));
             }
         }

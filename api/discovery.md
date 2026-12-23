@@ -104,7 +104,8 @@ exact `additionalOrigins` entry, which discovery cannot extend. Mixed-content an
 `maxStageMs` in preflight capabilities is the longest stage a client may plan against that server (1000 to
 86400000); a run uses the smallest among its servers and refuses a longer plan by naming the server.
 `uploadCheckpoint: true` in preflight advertises [receiver checkpoints](upload.md); the browser requires it of every
-server, the terminal client for a run with an upload stage.
+server, the terminal client for a run with an upload stage. `uploadSocket: true` advertises the
+[upload socket](upload.md); a server before 0.15.1 does not say.
 
 ## Browser measurement authorization
 

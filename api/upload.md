@@ -29,6 +29,13 @@ rejected, and counter records always carry explicit `bytes` and `nanos`. See als
    `Graphite-Meter-Auth: required` and `Graphite-Meter-Refusal: revoked`; one
    that reaches the operation lifetime is closed without an answer. Its bytes
    count in every case.
+   `/ws/upload?id=...` takes the same bytes over a WebSocket, with the socket credentials of
+   [`/ws/ping`](wire.md): the payload of binary frames counts, in messages of any size, fragments and all, and
+   nothing is answered. The lane ends with the peer's close or with its [bounds](wire.md#lane-endings), and
+   finalizing the upload cuts the connection without a close, so that what a slow peer still holds is never sent.
+   An unmasked, text or reserved frame closes it with `1002`, and pings go unanswered. A refusal is the HTTP
+   answer to the upgrade. The browser client uses it for HTTP/1.1 uploads on [long paths](../docs/MEASUREMENTS.md)
+   where `uploadSocket` is advertised, and sends POSTs on a lane whose socket does not open.
 4. `DELETE /upload/progress?id=...` finalizes the aggregate. The progress feed
    emits `complete` after active data lanes have drained, then closes.
 

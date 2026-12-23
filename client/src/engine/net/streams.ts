@@ -80,6 +80,15 @@ export const feedSocket = (discovery: PlanServer["discovery"]): boolean =>
     .get(discovery.origin)
     ?.targets.some(({ transport }) => transport === "websocket");
 
+/** A round trip from which one idle per POST costs more than sockets do at several Gbit/s on a short path. */
+const LONG_PATH_MS = 5;
+/** HTTP/1.1 upload data rides WebSockets where the server takes them, unless the path is known to be short. */
+export const laneSocket = (
+  offered: boolean,
+  protocol: HttpProtocol,
+  rttMs: number | null,
+): boolean => offered && !isMultiplexed(protocol) && (rttMs ?? LONG_PATH_MS) >= LONG_PATH_MS;
+
 // Fill smaller requests first. A tie leaves spare slots to earlier servers and directions.
 function cap(lanes: Lanes[], available: number, by: "pool" | "lease"): void {
   const waiting = lanes.sort((a, b) => b.planned - a.planned);

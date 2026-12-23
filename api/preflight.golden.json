@@ -5,6 +5,7 @@
   "generation": "test-generation",
   "capabilities": {
     "uploadCheckpoint": true,
+    "uploadSocket": true,
     "maxStageMs": 300000,
     "throughput": [
       {

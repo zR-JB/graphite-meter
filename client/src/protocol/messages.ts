@@ -67,6 +67,8 @@ export type LaneCommand =
   | {
       type: "upload";
       url: string;
+      /** The upload's WebSocket where server and browser have one; a lane whose socket does not open sends POSTs. */
+      socket: string | null;
       request: RequestRecipe;
       streams: number;
       /** This lane's share of the stage's POST budget. */

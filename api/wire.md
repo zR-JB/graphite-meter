@@ -3,7 +3,8 @@
 This spec governs the message-based channels: the WebSocket latency bus (`/ws/ping`), the WebSocket progress feed
 (`/ws/progress`, see [below](#progress-socket)) and the WebTransport
 datagram bus (`/wt/ping`), plus the WebTransport session routes, defined by their CONNECT URL (see [WebTransport
-routes](#webtransport-routes)). Transfer streams carry raw payload bytes; upload sessions also open a
+routes](#webtransport-routes)). `/ws/upload` carries [upload bytes](upload.md) in binary frames and shares only the
+credentials and lane endings below. Transfer streams carry raw payload bytes; upload sessions also open a
 receiver-progress stream. The plain request/response HTTP endpoints (`/servers`, `/preflight`, `/probe`,
 `/lease`, `/download`, `/upload`, `/upload/progress`, `/upload/checkpoint`) are not covered here, except
 where `/download` shares a query rule below: they use normal HTTP (query params, status codes, streaming bodies).
@@ -123,7 +124,7 @@ Every lane shares one 30 s idle bound. WebSocket buses and WebTransport sessions
 traffic (a datagram flood or a WebTransport upload's feed is the server's own, so a `/wt/download?datagrams=`
 session the peer never speaks on closes too, while a `/ws/progress` socket counts its feed, heartbeats included); an
 HTTP upload that stops sending is answered `408` ([upload](upload.md)); an HTTP download the peer stops draining is
-closed. The terminal client derives its 15 s fixed-cadence ceiling from this bound. A client treats a bound-driven
+closed. Finalizing an upload cuts its `/ws/upload` sockets without a close frame. The terminal client derives its 15 s fixed-cadence ceiling from this bound. A client treats a bound-driven
 close as a reconnect, not a stage failure, and redials with the same upload `id`: the server keeps one aggregate per
 id, so the counters carry across.
 
