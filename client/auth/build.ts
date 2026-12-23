@@ -32,6 +32,8 @@ const SHARED = [
   ".btn-primary:hover" + enabled,
   ".brand",
   ".brand-glyph",
+  ".float",
+  ".data-surface",
   ".notice",
   ".sr-only",
   "[data-tone]",

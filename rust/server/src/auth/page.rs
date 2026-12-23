@@ -177,7 +177,7 @@ impl Cli<'_> {
                         "Approve browser client",
                         format!(
                             "<p>Approve only a site you opened yourself. The site below can then run tests as you \
-                             until you sign out or this sign-in expires.</p><p class=\"origin\"><strong>{}</strong>\
+                             until you sign out or this sign-in expires.</p><p class=\"origin data-surface\"><strong>{}</strong>\
                              </p><p>Confirm that this code matches the code on that site.</p>",
                             escape(origin)
                         ),
@@ -193,7 +193,7 @@ impl Cli<'_> {
                     ),
                 };
                 let main = format!(
-                    "<h1>{title}</h1>{intro}<code class=\"code\">{}</code><form method=\"post\" action=\"{}\">\
+                    "<h1>{title}</h1>{intro}<code class=\"code data-surface\">{}</code><form method=\"post\" action=\"{}\">\
                      <input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"challenge\" \
                      value=\"{}\"><button type=\"submit\" class=\"btn btn-primary\">Approve this client</button></form>",
                     escape(code),
@@ -254,7 +254,7 @@ fn page(title: &str, head: &str, class: &str, main: &str, forms: bool) -> String
          {THEME_COLORS}<script>{THEME}</script>\
          <style>{STYLES}</style></head><body><header class=\"topbar\">{BRAND}\
          <button class=\"btn\" type=\"button\" data-theme-key hidden></button></header>\
-         <main class=\"{class}\">{main}</main>{pending}</body></html>"
+         <main class=\"{class} float\">{main}</main>{pending}</body></html>"
     )
 }
 
