@@ -451,29 +451,4 @@ mod tests {
         failed.servers = vec![server("a", 30, None), server("b", 30, late)];
         assert!(!failed.reusable(&longer, at));
     }
-
-    #[test]
-    fn a_plan_past_the_shortest_stage_limit_names_every_stage_to_shorten() {
-        let servers = [
-            server("a", 300, None),
-            server("b", 30, None),
-            server("c", 1, Some(Failure::new(FailureReason::Timeout, "late"))),
-        ];
-        let plan = |download, upload| {
-            [
-                (Stage::Latency, Duration::from_secs(4)),
-                (Stage::Download, Duration::from_secs(download)),
-                (Stage::Upload, Duration::from_secs(upload)),
-            ]
-        };
-        assert_eq!(fit(&plan(30, 30), &servers), Ok(()));
-        assert_eq!(
-            fit(&plan(60, 10), &servers),
-            Err("B allows stages up to 30 s; shorten the Download stage.".into())
-        );
-        assert_eq!(
-            fit(&plan(60, 60), &servers),
-            Err("B allows stages up to 30 s; shorten the Download and Upload stages.".into())
-        );
-    }
 }

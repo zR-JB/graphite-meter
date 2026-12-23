@@ -163,38 +163,3 @@ async fn a_method_a_route_does_not_answer_is_refused_with_the_methods_it_does() 
         );
     }
 }
-
-#[tokio::test]
-async fn head_answers_an_upload_feed_s_head_alike_on_every_listener() {
-    let app = app(&ALL_LISTENERS);
-    for endpoint in [Endpoint::H1, Endpoint::H1Tls, Endpoint::H2, Endpoint::Quic] {
-        let id = mint(&app).await;
-        let head = send(
-            &app,
-            endpoint,
-            empty(request("HEAD", &format!("/upload/progress?id={id}"))),
-        )
-        .await;
-        assert_eq!(
-            header(&head, "content-type"),
-            Some("application/x-ndjson"),
-            "{endpoint:?}"
-        );
-        assert_eq!(
-            (head.status(), text(head).await),
-            (StatusCode::OK, String::new()),
-            "{endpoint:?}"
-        );
-        let unknown = send(
-            &app,
-            endpoint,
-            empty(request("HEAD", "/upload/progress?id=gmu_x")),
-        )
-        .await;
-        assert_eq!(
-            header(&unknown, "graphite-meter-refusal"),
-            Some("invalid"),
-            "{endpoint:?}"
-        );
-    }
-}

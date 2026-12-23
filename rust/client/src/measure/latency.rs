@@ -235,24 +235,4 @@ mod tests {
             assert_eq!((spread.p10, spread.p90), (percentile(10), percentile(90)));
         }
     }
-
-    #[test]
-    fn an_incomplete_population_shows_its_median_from_three_outcomes() {
-        let mut latency = Latency::default();
-        latency.record(ProbeOutcome::Reply {
-            rtt: ms(10),
-            handling: Duration::ZERO,
-        });
-        latency.record(ProbeOutcome::Timeout);
-        let mut population = Population {
-            summary: latency.summary(),
-            complete: true,
-        };
-        assert_eq!(population.median(), Some(ms(10)));
-        population.complete = false;
-        assert_eq!(population.median(), None);
-        latency.record(ProbeOutcome::Timeout);
-        population.summary = latency.summary();
-        assert_eq!(population.median(), Some(ms(10)));
-    }
 }

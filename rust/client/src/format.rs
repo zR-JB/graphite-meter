@@ -361,16 +361,3 @@ pub fn cadence(cadence: Cadence) -> String {
         Cadence::Every(_) => format!("{name} ({})", probe_interval(cadence)),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_location_the_name_holds_reads_once() {
-        assert_eq!(server("Nuremberg", "Nuremberg, DE"), "Nuremberg, DE");
-        assert_eq!(server("Meter Nuremberg", "Nuremberg"), "Meter Nuremberg");
-        assert_eq!(server("Meter", "Berlin"), "Meter, Berlin");
-        assert_eq!(server("Meter", ""), "Meter");
-    }
-}

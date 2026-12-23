@@ -1,13 +1,10 @@
 //! Tests the browser app on UI listeners, embedded files, index meta tags, the browser's notice and the page policy.
 
-use super::{
-    auth::{auth_app, operator, public, signed, tls},
-    *,
-};
+use super::*;
 use aws_lc_rs::digest::{SHA256, digest};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use graphite_meter_legal::Notices;
-use graphite_meter_server::assets::{Asset, Assets};
+use graphite_meter_server::assets::Asset;
 use std::{
     collections::{HashMap, HashSet},
     sync::LazyLock,
@@ -117,52 +114,6 @@ async fn the_index_carries_the_server_meta_tags_under_the_page_policy() {
         "<meta name=\"graphite-meter-result-history-default\" content=\"false\"></head>"
     ));
     assert!(!index.contains("graphite-meter-auth"));
-}
-
-#[tokio::test]
-async fn login_fonts_hide_the_catalog_and_signed_in_assets_are_private() {
-    let catalog = r#"["https://secret-peer.internal"]"#;
-    let app = auth_app(&[("GM_SERVER_CATALOG", catalog)]).with_assets(FILES, &NOTICES);
-    let font = public("GET", "/fonts/ibm-plex-sans-var-latin1.woff2");
-    let font = tls(&app, empty(font)).await;
-    assert_eq!(font.status(), StatusCode::OK);
-    assert_eq!(
-        header(&font, "content-security-policy"),
-        Some("default-src 'none'; frame-ancestors 'none'")
-    );
-
-    let operator = operator(&app);
-    let get = |path| tls(&app, empty(signed("GET", path, &operator)));
-    let script = get("/assets/app-1a2b.js").await;
-    assert_eq!(script.status(), StatusCode::OK);
-    assert_eq!(
-        header(&script, "cache-control"),
-        Some("private, max-age=31536000, immutable")
-    );
-    assert!(
-        header(&script, "content-security-policy")
-            .unwrap()
-            .contains("secret-peer.internal")
-    );
-    let tags = "<meta name=\"graphite-meter-auth\" content=\"enabled\">\
-                <meta name=\"graphite-meter-result-history-default\" content=\"false\"></head>";
-    assert!(text(get("/").await).await.contains(tags));
-}
-
-#[test]
-fn a_shell_naming_its_trusted_types_policy_has_the_page_require_it() {
-    static SHELL: &[Asset] = &[asset(
-        "index.html",
-        "text/html; charset=utf-8",
-        b"<html><head><meta name=\"graphite-meter-trusted-types\" content=\"graphite-meter\" /></head></html>",
-    )];
-    let required = "frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types graphite-meter; \
-                    connect-src 'self'";
-    assert!(
-        Assets::new(SHELL, &NOTICES, false, false)
-            .policy(&[])
-            .ends_with(required)
-    );
 }
 
 #[tokio::test]

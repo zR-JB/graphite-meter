@@ -60,7 +60,7 @@ function moves(
 
 type FocusMove = { to: "title" | "invoker"; panel: Panel } | { to: "wanted" | "workspace" } | null;
 
-export function focusMove(facts: {
+function focusMove(facts: {
   before: Route;
   after: Route;
   /** The panels visible now; the route before names those that were open, whatever the layout showed. */

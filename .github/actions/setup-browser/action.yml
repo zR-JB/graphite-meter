@@ -26,6 +26,16 @@ runs:
       uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
       with:
         chrome-version: ${{ inputs.version }}
+    - name: Cache Firefox
+      if: inputs.browser == 'firefox' && github.ref == 'refs/heads/main'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with: &firefox
+        path: ${{ runner.temp }}/firefox
+        key: firefox-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-${{ inputs.firefox-sha256 }}
+    - name: Restore cached Firefox
+      if: inputs.browser == 'firefox' && github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with: *firefox
     - id: firefox
       name: Install Firefox
       if: inputs.browser == 'firefox'

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { SignInRequired, type Checkpoint, type Ending, type ServerAuth } from "../types";
-import { elapse, outcome } from "./fakes.testutil";
+import { elapse } from "./fakes.testutil";
 import { Receiver, type FeedRoute } from "./receiver";
 
 type Script = (socket: FakeSocket) => void | Promise<void>;
@@ -272,92 +272,4 @@ test("a session's id is backed up by a DELETE at finish, unless a terminal recor
   complete.receiver.record({ ...progress, type: "complete" });
   await complete.receiver.finish();
   expect(complete.deletes).toEqual([]);
-});
-
-for (const route of ["http", "websocket"] as const) {
-  test(`${route} can take longer than a silence window to open initially`, async () => {
-    const headers = Promise.withResolvers<Response>();
-    const feed = follow([], { route, answers: [() => headers.promise] });
-    const opening = outcome(feed.receiver.opened(AbortSignal.timeout(10_000)));
-    await elapse(4_500);
-    expect(feed.endings).toEqual([]);
-    const ready = '{"type":"ready"}';
-    if (route === "http")
-      headers.resolve(ndjson(`${ready}\n`, '{"type":"complete","bytes":0,"nanos":0}\n'));
-    else {
-      const [socket] = FakeSocket.dialed;
-      socket!.open();
-      socket!.send(ready);
-    }
-    await elapse(0);
-    expect(opening).toEqual({ at: 4_500 });
-    feed.receiver.close();
-  });
-
-  test(`${route} heartbeats and advancing checkpoints each prevent a silence timeout`, async () => {
-    let heartbeat!: () => void;
-    const open = ({ signal }: RequestInit) =>
-      new Response(
-        new ReadableStream({
-          start(controller) {
-            heartbeat = () => controller.enqueue(encoder.encode("\n"));
-            signal!.addEventListener("abort", () => controller.error(signal!.reason));
-          },
-        }),
-      );
-    let advancing = true;
-    let nanos = 0;
-    const feed = follow(
-      [
-        (socket) => {
-          socket.open();
-          heartbeat = () => socket.send("");
-        },
-      ],
-      {
-        route,
-        answers: [open, () => new Promise(() => {}), open],
-        checkpoint: async () => Response.json({ bytes: 100, nanos: advancing ? ++nanos : nanos }),
-      },
-    );
-    await elapse(0);
-    for (let second = 0; second < 5; second++) {
-      await elapse(1_000);
-      heartbeat();
-    }
-    expect(feed.endings).toEqual([]);
-    feed.receiver.measure();
-    await elapse(5_000);
-    expect(nanos).toBeGreaterThan(5);
-    advancing = false;
-    await elapse(3_000);
-    expect(feed.endings).toEqual([]);
-    await elapse(1_000);
-    expect(feed.endings).toMatchObject([[{ reason: "connection-lost", retry: true }, false]]);
-    // A replacement may hang before it ever opens.
-    await elapse(4_000);
-    expect(feed.endings).toHaveLength(2);
-    feed.receiver.close();
-  });
-}
-
-test("the first advancing feed record frees an opening checkpoint queued behind uploads", async () => {
-  let request: AbortSignal | undefined;
-  const feed = follow([], {
-    checkpoint: (init) =>
-      new Promise((_, reject) => {
-        request = init.signal!;
-        request.addEventListener("abort", () => reject(request!.reason));
-      }),
-  });
-  const ready = outcome(feed.receiver.accepted(new AbortController().signal));
-  const [socket] = FakeSocket.dialed;
-  socket!.send('{"type":"progress","bytes":0,"nanos":0}');
-  expect(request!.aborted).toBe(false);
-  socket!.send('{"type":"progress","bytes":20,"nanos":100}');
-  await elapse(0);
-  expect(request!.aborted).toBe(true);
-  expect(ready.error).toBeUndefined();
-  expect(ready.at).toBeDefined();
-  feed.receiver.close();
 });

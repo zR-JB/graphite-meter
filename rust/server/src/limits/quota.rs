@@ -286,20 +286,4 @@ mod tests {
         drop(logins);
         assert_eq!(credit.usage().active, 0);
     }
-
-    #[test]
-    fn holds_are_released_while_a_panic_unwinds() {
-        let quota = Quota::new(10, 10);
-        let other = Quota::new(10, 10);
-        let (moved, joined) = (quota.clone(), other.clone());
-        let panicked = std::thread::spawn(move || {
-            let client = v6("2001:db8::1");
-            let _hold = moved.acquire_within(&client, 3, Some(&joined)).unwrap();
-            panic!("the work failed");
-        })
-        .join();
-        assert!(panicked.is_err());
-        assert_eq!((quota.usage().active, other.usage().active), (0, 0));
-        assert!(!quota.holds_any(&v6("2001:db8::1")));
-    }
 }

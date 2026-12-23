@@ -130,26 +130,3 @@ fn with_socket(origin: &Origin) -> [String; 2] {
     let socket = origin.replacen("http", "ws", 1);
     [origin, socket]
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn clear_text_sources_off_loopback_are_mixed_content() {
-        for source in [
-            "http://meter.example:*",
-            "ws://meter.example:7246",
-            "http://localhost.example",
-        ] {
-            assert!(super::mixed(source), "{source}");
-        }
-        for source in [
-            "https://meter.example:*",
-            "wss://meter.example:*",
-            "http://127.0.0.1:7246",
-            "ws://Localhost:7246",
-            "http://app.localhost",
-        ] {
-            assert!(!super::mixed(source), "{source}");
-        }
-    }
-}

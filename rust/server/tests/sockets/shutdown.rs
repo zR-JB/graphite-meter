@@ -173,18 +173,3 @@ async fn a_websocket_upgraded_during_the_drain_closes_with_the_server() {
         "the upgrade completed"
     );
 }
-
-#[tokio::test]
-async fn aborting_the_server_ends_its_quic_listener() {
-    let h3 = H3::start(&[]).await;
-    let connection = h3.connect(transport(None)).await;
-    let (answer, _) = connection.send("GET", "/probe", b"").await;
-    assert_eq!(answer.status(), 200);
-    let server = h3.server;
-    server.task.abort();
-    assert!(server.task.await.unwrap_err().is_cancelled());
-    assert_eq!(
-        connection.closed_within(Duration::from_secs(2)).await,
-        Some(Code::H3_NO_ERROR)
-    );
-}

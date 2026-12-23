@@ -14,39 +14,23 @@ mise run pipeline-test     # ty type check, control-plane, API schema and legal 
 `Gate` requires all selected jobs. Main runs every job. On pull requests,
 [the path filters](../../.github/ci-paths.yml) select work across the entire diff.
 
-- Docs alone run Checks. Drafts with code add Rust checks. Drafts cannot pass Gate.
-- Ready code changes build the server and run both browsers. Changes confined to styles, view
-  helpers, Details and History skip shaped links.
-- Browser-only changes skip native target, Windows and delayed-link checks.
-- Ordinary Rust source, tests and browser changes skip image and archive packaging, the Windows
-  arm64 archive smoke test and staging. Build, dependency and workflow changes outside `client/` run all four.
+| Job | Runs | On pull requests |
+|---|---|---|
+| Checks | workflow policy, tooling tests, Gitleaks, `client-ci`, `rust-check`, PGO training's transfers (`pgo.py --check`) | always; documentation alone skips client and Rust |
+| Client tests on Windows | the client and net crates' tests | code outside `client/` |
+| Browser E2E | `e2e-server`, then `e2e`, once per browser | code |
+| Release packages | the fork pins; every image and archive of a release with the ci profile (no LTO or PGO), run, staged and verified | build, dependency, packaging and workflow changes |
 
-| Job | Runs |
-|---|---|
-| Checks | workflow policy, tooling tests, Gitleaks, the browser client's checks |
-| Rust checks | `rust-check`, then release PGO training's transfers with its debug builds (`pgo.py --check`) |
-| Delayed-link download gate | `delayed-downloads` |
-| Rust target checks | `check_git_sources --verify`, `rust-check-targets` |
-| Rust checks on Windows | the client, net and legal crates' tests |
-| E2E server | the image's amd64 server alone, so the browser tests need not wait for both images |
-| Build server image | `build-image.sh` with the ci profile (no LTO or PGO), one architecture after the other, each its own OCI archive; both images verified with `scripts/verify-container.sh`, the arm64 one under QEMU |
-| Build client | one runner per TUI platform builds its archive in the pinned builder with the ci profile, as a release request does; the amd64 client runs out of its archive |
-| Run client on Windows arm64 | the Windows arm64 client out of its archive, on GitHub's arm64 Windows runner |
-| Release staging | `assets.py stage`, which joins the two OCI archives into the image, and `assets.py check` on the image, the server archives and the client archives, as a release does |
-| Browser E2E | One job per browser for application tests followed by isolated performance tests. Chrome also checks HTTP/3, WebTransport and session close codes. When selected, a separate runner for each browser shapes loopback for network tests. |
+`mise run ci` runs the checks, secret scan and browser tests locally.
 
-`mise run ci` covers checks, secret scanning, targets, delayed downloads and browser tests.
-Windows, image, archive and staging jobs run on GitHub.
+A failed browser or Rust test runs once more and reports as flaky if it then passes. New pushes cancel
+superseded PR runs. Main keeps its active run and only the newest pending run. Rerun only the head of main to
+avoid displacing it. Only main writes caches, and Cargo caches hold dependencies only.
 
-New pushes cancel superseded PR runs. Main keeps its active run and only the newest pending run.
-Rerun only the head of main to avoid displacing it. Only main writes caches. Cargo and E2E server
-builds reuse targets across lockfile changes. Mise caches use `mise.lock` and the selected tools.
-Cross-compiler packages are cached per Ubuntu image.
-
-Setup verifies the pinned Rust channel manifest. RustSec and browser registry checks also run daily
-in Advisories. Use `mise run browser-bump` to refresh stable browser pins. Scheduled Tuesday and
-manual runs test both betas in a separate concurrency group. Only the pinned main push can authorize
-a release.
+Setup verifies the pinned Rust channel manifest. Advisories checks the live RustSec and browser registry
+databases daily and when a lockfile changes, outside `Gate`. Use `mise run browser-bump` to refresh stable
+browser pins. Scheduled Tuesday and manual runs test both betas in a separate concurrency group. Only the
+pinned main push can authorize a release.
 
 ## Releases
 
@@ -135,9 +119,7 @@ source was built but does not authenticate it. Build arguments carry no secrets 
 security and policy rules. `zizmor` (`.github/zizmor.yml`) requires full-SHA action pins, non-persisted checkout
 credentials and no dangerous triggers other than the reviewed `workflow_run`. `workflow_policy.py` holds the project's
 own trust rules, and `test_workflow_policy.py` breaks a copy of the repository once per rule: pinned runner images,
-secrets only in the approved publish job, release identity only from the run context, no development build anywhere
-CI or a release reaches (`--development` or `scripts.build`), a code owner for every dependency manifest, lockfile,
-toolchain pin, Cargo configuration and build script, and a Dependabot entry for every `Cargo.lock` and `bun.lock`.
+secrets only in the approved publish job and release identity only from the run context.
 
 When adding an external action, review it and its composite dependencies, allow it in repository settings, pin the SHA
 with a version comment for Dependabot and run the checks above.
@@ -145,8 +127,8 @@ with a version comment for Dependabot and run the checks above.
 ## Pre-commit
 
 The hook refuses commits to `main` and whitespace errors, and scans the index with the pinned Gitleaks.
-`precommit.py` selects the mise checks for the staged paths, counting both sides of a rename: `api/`, `mise.toml`
-and `mise.lock` select the full `check`; `.github/`, `.githooks/`, `scripts/`, `container/` and `legal/` select
-`workflow-check` and `pipeline-test`; `client/` and the sign-in assets it generates (`rust/server/src/auth/assets/`)
-select `client-ci`. CI runs the Rust checks. The checks run on the exact staged tree in a disposable worktree, which
+`precommit.py` selects the mise checks for the staged paths, counting both sides of a rename: `.github/`,
+`.githooks/`, `scripts/`, `container/` and `legal/` select `workflow-check` and `pipeline-test`; `client/` and the
+sign-in assets it generates (`rust/server/src/auth/assets/`) select `client-ci`; `api/` and the mise files select all
+three. They run at once. CI runs the Rust checks. The checks run on the exact staged tree in a disposable worktree, which
 installs the client's frozen dependencies only for the client's checks.

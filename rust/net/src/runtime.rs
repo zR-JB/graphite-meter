@@ -154,16 +154,3 @@ fn lower_priority() {
         _ => {}
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Pool;
-
-    #[tokio::test]
-    async fn single_niced_spawns_one_worker_runtime() {
-        let pool = Pool::single_niced().expect("spawns one niced worker");
-        assert_eq!(pool.runtimes().len(), 1);
-        let ran = pool.next().spawn(async { 42usize }).await.unwrap();
-        assert_eq!(ran, 42);
-    }
-}

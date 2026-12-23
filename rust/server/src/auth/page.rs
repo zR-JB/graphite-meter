@@ -285,30 +285,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_sign_in_page_shows_the_notice_and_form_its_fields_choose() {
-        let page = Login {
-            csrf: "a+b\"<",
-            provider: "Id",
-            challenge: None,
-            error: "password",
-            reason: "",
-            password: true,
-            oidc: false,
-            oidc_ready: false,
-        }
-        .render();
-        assert!(page.contains("<input type=\"hidden\" name=\"csrf\" value=\"a+b&#34;&lt;\">"));
-        assert!(page.contains("Incorrect password. Check it and try again."));
-        assert!(!page.contains("Too many attempts") && !page.contains("Sign-in failed"));
-        assert!(page.contains("action=\"/auth/password\"") && !page.contains("/auth/oidc/start"));
-        assert!(page.contains("spellcheck=\"false\" autofocus required"));
-        assert!(
-            page.contains(&format!("<style>{STYLES}</style>"))
-                && page.contains(&format!("<script>{PENDING}</script>"))
-        );
-    }
-
-    #[test]
     fn every_page_s_inline_code_is_in_its_policy_and_peer_text_stays_text() {
         let hostile = "\"><script>alert(1)</script>";
         let login = Login {

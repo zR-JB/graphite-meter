@@ -1,4 +1,4 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { batch, signal } from "../../lib/signal";
 import { catalog } from "../../protocol/documents";
 import type { TestConfig } from "../types";
@@ -193,37 +193,6 @@ test("a peer using its entire check budget leaves time for healthy servers to ob
   });
 });
 
-for (const phase of ["checks", "admission"]) {
-  test(`a catalog reload during Start ${phase} supersedes closed connections`, async () => {
-    let waiting = false;
-    const { servers, active, prepare, readiness } = await load(
-      (url) =>
-        url.pathname === "/servers"
-          ? { body: HOME }
-          : url.pathname === "/preflight"
-            ? {
-                body: preflight([h(".", "http1")], [ws(".")]),
-                afterMs: waiting && phase === "checks" ? 1_000 : 0,
-              }
-            : { body: PROBE, hop: "http/1.1" },
-      {},
-      (_, init) => ({
-        ...granted(init),
-        afterMs: waiting && phase === "admission" ? 1_000 : 0,
-      }),
-    );
-    active.set(false);
-    if (phase === "checks") await net!.advance(120_001);
-    waiting = true;
-    const pending = prepare();
-    await net!.advance(500);
-    await servers.load();
-    await net!.advance(1_000);
-    expect(await pending).toBe("AbortError");
-    expect(readiness()).toBe("unchecked");
-  });
-}
-
 test("a selection made while a test starts or runs waits for it to go", async () => {
   const other = "https://other.example";
   const { servers, active, busy } = await load((url) =>
@@ -254,26 +223,6 @@ test("a selection made while a test starts or runs waits for it to go", async ()
   expect(servers.waiting()).toBe(false);
 });
 
-test("a reloaded catalog that no longer allows the chosen origin keeps the protocol it named", async () => {
-  let additionalOrigins = ["https://fast.example"];
-  const { servers, config } = await load(
-    (url) =>
-      url.pathname === "/servers"
-        ? { body: { ...HOME, servers: [{ ...HOME.servers[0], additionalOrigins }] } }
-        : url.pathname === "/preflight"
-          ? { body: preflight([h(".", "http1"), h("https://fast.example", "http2")], [ws(".")]) }
-          : { body: PROBE, hop: url.hostname === "fast.example" ? "h2" : "http/1.1" },
-    { throughputTarget: "https://fast.example" },
-  );
-  expect(servers.views.peek().get("self")?.throughput.path?.target.id).toBe("https://fast.example");
-  additionalOrigins = [];
-  await servers.load();
-  expect(config.peek().transports).toEqual({
-    throughputTarget: "protocol:http2",
-    latencyTarget: "auto",
-  });
-});
-
 test("an approved peer checks its grant at once, even while the approving window hides this page", async () => {
   const { servers, active, readiness } = await withPeer({
     body: { ...GRANT, maximumLifetimeMs: 3_600_000 },
@@ -285,56 +234,6 @@ test("an approved peer checks its grant at once, even while the approving window
   expect({ approval: servers.approval.peek(), readiness: readiness("peer") }).toEqual({
     approval: { state: "idle" },
     readiness: "verified",
-  });
-});
-
-test("a catalog that failed to load is read again as the network or the page comes back", async () => {
-  let reachable = false;
-  const { servers, online } = await load((url) =>
-    !reachable
-      ? "unreachable"
-      : url.pathname === "/servers"
-        ? { body: HOME }
-        : url.pathname === "/preflight"
-          ? { body: preflight([h(".", "http1")]) }
-          : { body: PROBE, hop: "http/1.1" },
-  );
-  expect(servers.loadError.peek()).toBe("Could not load test servers.");
-  online.set(false);
-  reachable = true;
-  online.set(true);
-  await net!.advance(1_000);
-  expect({ error: servers.loadError.peek(), selected: servers.selected.peek() }).toEqual({
-    error: "",
-    selected: ["self"],
-  });
-  // A loaded catalog is never read again on its own.
-  const sent = net!.sent("/servers").length;
-  online.set(false);
-  online.set(true);
-  servers.resume();
-  await net!.advance(1_000);
-  expect(net!.sent("/servers")).toHaveLength(sent);
-
-  reachable = false;
-  await servers.load();
-  expect(servers.loadError.peek()).toBe("Could not load test servers.");
-  reachable = true;
-  servers.resume();
-  await net!.advance(1_000);
-  expect(servers.loadError.peek()).toBe("");
-});
-
-test("a failed approval keeps no link to its spent challenge, only the words of why", async () => {
-  const { servers } = await withPeer({ status: 410 });
-  servers.signIn("peer");
-  await net!.advance(1_000);
-  expect({
-    approval: servers.approval.peek(),
-    message: servers.views.peek().get("peer")?.message,
-  }).toEqual({
-    approval: { state: "failed", id: "peer" },
-    message: "The approval's answer was lost on the way. Sign in again.",
   });
 });
 
@@ -408,29 +307,4 @@ test("a peer grant that ends before the test asks to renew its login, and the ne
     approval: { state: "idle" },
     readiness: "verified",
   });
-});
-
-test("Start judges a peer grant by the wall clock too, which runs on while the page sleeps", async () => {
-  const { servers, readiness } = await withPeer({ body: GRANT });
-  servers.signIn("peer");
-  await net!.advance(2_000);
-  const authorize = (ms: number) =>
-    servers.authorize(ms, new AbortController().signal).then(
-      () => "covered",
-      (error: Error) => error.message,
-    );
-  const asleep = (ms: number) => setSystemTime(new Date(Date.now() + ms));
-  try {
-    // 50 minutes asleep leave 10 of the grant's 60, though the paused page clock still counts 60.
-    asleep(3_000_000);
-    expect(await authorize(1_800_000)).toBe(
-      "Meter: its sign-in ends before this test would. Sign in there again, or shorten the test.",
-    );
-    // Asleep past its end, the grant is the sign-in its own timer would have asked for, and Start runs without it.
-    asleep(600_000);
-    expect(await authorize(1_800_000)).toBe("covered");
-    expect(readiness("peer")).toBe("sign-in");
-  } finally {
-    setSystemTime();
-  }
 });

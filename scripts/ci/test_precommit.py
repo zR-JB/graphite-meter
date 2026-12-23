@@ -12,6 +12,7 @@ class PlanTests(unittest.TestCase):
             (("client/src/main.tsx",), ("client-ci",)),
             (("rust/server/src/auth/assets/login.tmpl",), ("client-ci",)),
             (("container/Dockerfile", "client/e2e/webview.ts"), ("workflow-check", "pipeline-test", "client-ci")),
+            (("mise.toml",), ("workflow-check", "pipeline-test", "client-ci")),
             (("rust/server/src/main.rs",), ()),
         ):
             with self.subTest(paths=paths):

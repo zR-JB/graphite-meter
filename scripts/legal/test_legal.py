@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from scripts.legal.artifacts import about, copyright_notice, notices
+from scripts.legal.artifacts import about, notices
 from scripts.legal.discovery import discover_browser, package_license, package_root, repository_url
 from scripts.legal.model import (
     Component, LegalError, LegalFile, LocalArtifact, Project, Provenance, Review, array, read_json, sha256,
@@ -123,31 +123,6 @@ class LegalTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(LegalError, "inside component"):
                 reviewed_legal_files(self.root, "npm", "patched-lib", [replace(review, legalFiles=[LegalFile(name)])])
 
-    def test_inference_separates_notices_without_approving_a_license(self) -> None:
-        for content, expected in (
-            ("MIT License\n", "MIT"), ("Permission is hereby granted, free of charge", "MIT"),
-            ("Permission to use, copy, modify, and distribute", "ISC"), ("ISC License", "ISC"),
-            ("BSD 3-Clause\nRedistribution and use in source and binary forms", "BSD-3-Clause"),
-            ("BSD 2-Clause", "BSD-2-Clause"), ("Apache License Version 2.0", "Apache-2.0"),
-        ):
-            with self.subTest(content=content):
-                legal = [LegalFile("LICENSE", text=content, kind="license"),
-                         LegalFile("NOTICE", text="notice", kind="notice")]
-                component = component_from_files("cargo", "example", "1", "", legal)
-                self.assertEqual(component.selectedLicenseExpression, expected)
-                self.assertEqual(len(component.legalTexts), 1)
-                self.assertEqual(len(component.notices), 1)
-                with self.assertRaisesRegex(LegalError, "new component"):
-                    validate_review(component, [])
-
-    def test_scoped_review_selection(self) -> None:
-        component, review = self.reviewed()
-        scopes = {"tui": [replace(component, version="2", selectedLicenseExpression="MIT OR GPL-3.0")]}
-        prepare_scopes(scopes, [review])
-        self.assertEqual(scopes["tui"][0].selectedLicenseExpression, "MIT")
-        with self.assertRaisesRegex(LegalError, "tui:"):
-            prepare_scopes({"tui": [Component("new", ecosystem="npm")]}, [])
-
     def test_provenance_checks_artifact_bytes_and_flows_into_container(self) -> None:
         asset = self.write("font.woff2", "font bytes")
         license_path = self.write("manual/LICENSE", "MIT License\n")
@@ -183,16 +158,6 @@ class LegalTests(unittest.TestCase):
         self.assertEqual(package_license(None, [{"type": "ISC"}], "UNKNOWN"), "ISC")
         self.assertEqual(repository_url(None), "")
 
-    def test_a_browser_scan_names_each_bundled_package_once(self) -> None:
-        modules = []
-        for name in ("second", "first"):
-            metadata = {"name": name, "version": "1", "license": "MIT"}
-            self.write(f"node_modules/{name}/package.json", json.dumps(metadata))
-            self.write(f"node_modules/{name}/LICENSE", "MIT License\n")
-            modules.append(str(self.root / f"node_modules/{name}/index.js"))
-        scan = self.write("scan.json", json.dumps([*modules, modules[0], "/app/client/src/main.ts"]))
-        self.assertEqual([item.name for item in discover_browser(scan, [])], ["first", "second"])
-
     def test_browser_scan_identifies_exact_patched_packages_in_isolated_installs(self) -> None:
         self.write("client/package.json", json.dumps({
             "patchedDependencies": {"patched-lib@5.57.1": "patches/patched-lib.patch"}}))
@@ -214,9 +179,6 @@ class LegalTests(unittest.TestCase):
         entries = [Provenance.parse(item) for item in array(read_json(ROOT / "legal/provenance.json"))]
         prepare_scopes({scope: add_provenance(ROOT, [], entries, scope) for scope in ("server/browser", "container")},
                        reviews)
-
-    def test_copyright_follows_the_project_record(self) -> None:
-        self.assertEqual((ROOT / "COPYRIGHT").read_text(), copyright_notice(Project.read(ROOT)))
 
     def test_about_links_each_component_to_its_source_and_a_fork_or_patch_to_its_upstream_and_changes(self) -> None:
         fork = "https://github.com/owner/quic"

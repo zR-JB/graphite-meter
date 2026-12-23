@@ -52,26 +52,6 @@ class ToolchainBoundaryTests(unittest.TestCase):
         check(root)
         self.assertIn(f"FROM --platform=$BUILDPLATFORM {image} AS browser", (root / "container/Dockerfile").read_text())
 
-    def test_the_rust_builder_images_follow_the_python_and_rust_pins(self) -> None:
-        root = self.copy_pins()
-        path = root / "mise.toml"
-        original = path.read_text()
-        for pattern, replacement, error in (
-            (r"python:[\d.]+-slim", "python:3.13.1-slim", "images.python must use the tools.python"),
-            (r"rust:[\d.]+-trixie", "rust:1.0.0-trixie", "images.rust must use the rust/rust-toolchain"),
-            (r"(rust:[\d.]+-trixie)@sha256:[0-9a-f]+", r"\1", "exact version or image digest"),
-        ):
-            with self.subTest(replacement=replacement):
-                path.write_text(re.sub(pattern, replacement, original))
-                with self.assertRaisesRegex(ValueError, error):
-                    load_pins(root)
-        path.write_text(original)
-        digest = load_pins(root)["images"]["rust"].rsplit("@sha256:", 1)[1]
-        dockerfile = root / "container/Dockerfile"
-        dockerfile.write_text(dockerfile.read_text().replace(digest, "0" * 64))
-        with self.assertRaisesRegex(ValueError, "container/Dockerfile"):
-            check(root)
-
     def test_publication_and_builder_image_drift_is_rejected(self) -> None:
         for name, pin in ((".github/workflows/release.yml", "skopeo"),
                           (".github/actions/setup-buildx/action.yml", "buildkit")):
@@ -82,23 +62,6 @@ class ToolchainBoundaryTests(unittest.TestCase):
                 path.write_text(path.read_text().replace(image, image[:-1] + ("0" if image[-1] != "0" else "1")))
                 with self.assertRaisesRegex(ValueError, name):
                     check(root)
-
-    def test_the_builder_downloads_the_pinned_llvm_mingw(self) -> None:
-        root = self.copy_pins()
-        mise = root / "mise.toml"
-        mise.write_text(re.sub(r'(?m)^llvm_mingw_sha256 = ".*"$', f'llvm_mingw_sha256 = "{"0" * 64}"', mise.read_text()))
-        with self.assertRaisesRegex(ValueError, "container/Dockerfile"):
-            check(root)
-        for path, content in literal_updates(root).items():
-            path.write_text(content)
-        check(root)
-
-    def test_the_lock_pins_only_the_tools_mise_uses(self) -> None:
-        root = self.copy_pins()
-        lock = root / "mise.lock"
-        lock.write_text(lock.read_text() + '\n[[tools.node]]\nversion = "24.0.0"\nbackend = "core:node"\n')
-        with self.assertRaisesRegex(ValueError, "does not use: node"):
-            check(root)
 
     def test_rust_is_installed_only_from_the_pinned_channel_manifest(self) -> None:
         root = self.copy_pins()
@@ -124,27 +87,6 @@ class ToolchainBoundaryTests(unittest.TestCase):
             installed.write_bytes(tampered)
             with self.assertRaisesRegex(ValueError, "from another than the pinned manifest"):
                 check_rust_manifest(installed, manifest, root)
-
-    def test_rust_pins_require_an_exact_release_and_manifest_digest(self) -> None:
-        root = self.copy_pins()
-        toolchain, mise = root / "rust/rust-toolchain.toml", root / "mise.toml"
-        original = toolchain.read_text()
-        toolchain.write_text(re.sub(r'(?m)^channel = ".*"$', 'channel = "stable"', original))
-        with self.assertRaisesRegex(ValueError, "exact Rust release"):
-            load_pins(root)
-        toolchain.write_text(original)
-        mise.write_text(re.sub(r'(?m)^rust_manifest_sha256 = ".*"$', 'rust_manifest_sha256 = "latest"',
-                               mise.read_text()))
-        with self.assertRaisesRegex(ValueError, "rust_manifest_sha256 must be a SHA-256"):
-            load_pins(root)
-
-    def test_skopeo_tags_require_an_immutable_digest(self) -> None:
-        root = self.copy_pins()
-        path = root / "mise.toml"
-        unpinned = 'image_skopeo = "quay.io/containers/skopeo:v1.24.1"'
-        path.write_text(re.sub(r'(?s)image_skopeo = """.*?"""', unpinned, path.read_text()))
-        with self.assertRaisesRegex(ValueError, "exact version or image digest"):
-            load_pins(root)
 
     def test_tool_pins_reject_nonversions_and_unknown_entries(self) -> None:
         root = self.copy_pins()

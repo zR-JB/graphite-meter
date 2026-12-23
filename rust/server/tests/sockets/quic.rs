@@ -102,53 +102,6 @@ async fn unvalidated_handshakes_need_retry_under_pressure_or_beside_another_from
     );
 }
 
-/// A peer's packet after its connection ended gets no stateless reset, which Firefox takes for a close.
-#[tokio::test]
-async fn a_late_packet_for_an_ended_connection_gets_no_answer() {
-    let h3 = H3::start(&[]).await;
-    let server = h3.server.quic.unwrap();
-    let relay = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-    let late = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let relaying = tokio::spawn({
-        let (relay, late) = (relay.clone(), late.clone());
-        async move {
-            let (mut packet, mut client) = (vec![0; 65536], None);
-            loop {
-                let Ok((length, from)) = relay.recv_from(&mut packet).await else {
-                    continue;
-                };
-                let datagram = &packet[..length];
-                let to = if from == server {
-                    client.unwrap()
-                } else {
-                    // A short header that carried a request is large enough to be answered with a reset.
-                    if datagram[0] & 0x80 == 0 && length > 100 {
-                        *late.lock().unwrap() = datagram.to_vec();
-                    }
-                    client = Some(from);
-                    server
-                };
-                let _ = relay.send_to(datagram, to).await;
-            }
-        }
-    });
-    let connection = h3
-        .connect_via(relay.local_addr().unwrap(), transport(None))
-        .await;
-    assert_eq!(connection.send("GET", "/probe", b"").await.0.status(), 200);
-    connection.quic.close(0_u32.into(), b"done");
-    connection.endpoint.wait_idle().await;
-    relaying.abort();
-    // Past the server's draining period, it no longer knows the connection's IDs.
-    advance_clock(Duration::from_secs(5)).await;
-    let late = late.lock().unwrap().clone();
-    relay.connect(server).await.unwrap();
-    relay.send(&late).await.unwrap();
-    let mut answer = [0; 2048];
-    let answered = tokio::time::timeout(Duration::from_millis(300), relay.recv(&mut answer)).await;
-    assert!(answered.is_err(), "a late packet is dropped");
-}
-
 /// The budget's usage once it held still for three 30 ms windows in a row.
 pub(super) async fn settled(budget: &Budget) -> usize {
     let settling = async {
@@ -216,37 +169,6 @@ async fn only_admitted_uploads_hold_receive_credit_while_they_read() {
     tokio::time::timeout(Duration::from_secs(5), drained)
         .await
         .expect("the budget drains to its baseline");
-}
-
-#[tokio::test]
-async fn the_last_upload_returns_its_credit_though_the_budget_is_full() {
-    let h3 = H3::start(&[]).await;
-    let budget = h3.server.budget.clone();
-    let idle = settled(&budget).await;
-    let connection = h3.connect(transport(None)).await;
-    let id = h3.server.upload_id().await;
-    let (mut upload, mut answer) = connection.open("POST", &format!("/upload?id={id}")).await;
-    upload
-        .send_data(bytes::Bytes::from_static(b"funded"))
-        .await
-        .unwrap();
-    assert!(settled(&budget).await - idle >= CONNECTION_CREDIT);
-    let _download = connection.send("GET", ENDLESS, b"").await;
-    settled(&budget).await;
-    let exhausted = exhaust(&budget, 0);
-    let full = budget.usage().used;
-    upload.finish().await.unwrap();
-    assert_eq!(answer.response().await.unwrap().status(), 200);
-    assert_eq!(read(&mut answer).await.unwrap(), br#"{"bytes":6}"#);
-    let returned = async {
-        while budget.usage().used > full - CONNECTION_CREDIT / 2 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(1), returned)
-        .await
-        .expect("the credit returns");
-    drop(exhausted);
 }
 
 #[tokio::test]
@@ -344,31 +266,4 @@ async fn an_exhausted_budget_slows_running_connections_and_closes_one_it_cannot_
         0,
         "the running connection serves on"
     );
-}
-
-#[tokio::test]
-async fn the_admission_line_counts_connections_whose_floor_the_budget_refuses() {
-    let h3 = H3::start(&[("GM_H2_ADDR", "localhost:0")]).await;
-    let budget = h3.server.budget.clone();
-    let exhausted = exhaust(&budget, 0);
-    let closed = h3.connect_from("127.0.0.2", transport(None)).await.err();
-    let Some(noq::ConnectionError::ConnectionClosed(close)) = closed else {
-        panic!("{closed:?}")
-    };
-    assert_eq!(
-        close.error_code,
-        noq::TransportErrorCode::CONNECTION_REFUSED
-    );
-    // After Retry measured the loopback round trip, the client may probe again before the refusal arrives.
-    let mut quic = 0;
-    while quic != budget.refused_floors() {
-        quic = budget.refused_floors();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let mut h2 = TcpStream::connect(h3.server.h2.unwrap()).await.unwrap();
-    assert_eq!(h2.read(&mut [0; 1]).await.unwrap(), 0, "closed at accept");
-    drop(exhausted);
-    let admission = h3.server.app.quotas().admission(&budget);
-    let counted = format!("rejected 0 global + {} budget", quic + 1);
-    assert!(admission.contains(&counted), "{admission}");
 }

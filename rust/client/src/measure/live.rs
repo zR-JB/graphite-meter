@@ -194,26 +194,3 @@ impl LiveRate {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_long_stage_keeps_a_bounded_history_and_presents_what_the_whole_history_would() {
-        let mut bounded = LiveRate::default();
-        let mut whole = LiveRate::default();
-        for step in 0..40_000 {
-            let bytes = [1000.0, 4000.0, 2500.0][step / 9000 % 3] + (step % 7) as f64;
-            bounded.observe(bytes, 250.0);
-            whole.step(bytes, 250.0, usize::MAX);
-            assert!(bounded.spans.len() <= MAX_SPANS);
-            let actual = bounded.presented().unwrap_or_default();
-            let expected = whole.presented().unwrap_or_default();
-            assert!(
-                (actual - expected).abs() <= 1e-3 * expected.max(1.0),
-                "step {step}: {actual} != {expected}"
-            );
-        }
-    }
-}

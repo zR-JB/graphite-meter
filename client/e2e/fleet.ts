@@ -199,14 +199,6 @@ export function countWorkers(handshakes = false) {
   };
 }
 
-export async function countSaves(page: Page) {
-  await page.evaluate(() => {
-    Object.assign(window, { saves: 0 });
-    new BroadcastChannel("graphite-meter-history").onmessage = () => (window as any).saves++;
-  });
-  return () => page.evaluate<number>(() => (window as any).saves);
-}
-
 export const runButton = (page: Page, name: string | RegExp) => page.button(name);
 
 export const phase = (page: Page, name: string) => page.locator(`#console[data-phase="${name}"]`);

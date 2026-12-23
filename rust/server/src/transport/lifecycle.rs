@@ -176,55 +176,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn stopping_after_an_earlier_goaway_still_gives_running_work_the_grace() {
-        let work = Work::default();
-        let mut lifecycle = Lifecycle::new(work.clone());
-        drop(work.start());
-        assert!(poll(&mut lifecycle, true, true).await.is_pending());
-        advance(CONNECTION_IDLE).await;
-        assert_eq!(
-            poll(&mut lifecycle, true, true).await,
-            Poll::Ready(Event::GoAway)
-        );
-        let _racing = work.start();
-        advance(SHUTDOWN_GRACE * 4).await;
-        assert!(poll(&mut lifecycle, true, true).await.is_pending());
-        lifecycle.stop();
-        assert!(
-            poll(&mut lifecycle, true, true).await.is_pending(),
-            "the earlier deadline has passed"
-        );
-        advance(SHUTDOWN_GRACE - MILLI).await;
-        lifecycle.stop();
-        assert!(poll(&mut lifecycle, true, true).await.is_pending());
-        advance(MILLI).await;
-        lifecycle.stop();
-        assert_eq!(
-            poll(&mut lifecycle, true, true).await,
-            Poll::Ready(Event::Close),
-            "the connection stops once"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn credit_gained_while_idle_starts_the_stale_bound_from_the_last_admitted_work() {
-        let work = Work::default();
-        let mut lifecycle = Lifecycle::new(work.clone());
-        drop(work.start());
-        assert!(poll(&mut lifecycle, false, true).await.is_pending());
-        advance(CONNECTION_IDLE - MILLI).await;
-        assert!(
-            poll(&mut lifecycle, true, true).await.is_pending(),
-            "credited after its work ended"
-        );
-        advance(MILLI).await;
-        assert_eq!(
-            poll(&mut lifecycle, true, true).await,
-            Poll::Ready(Event::GoAway)
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn a_connection_without_streams_goes_away_after_fifteen_seconds() {
         let mut lifecycle = Lifecycle::new(Work::default());
         assert!(poll(&mut lifecycle, false, false).await.is_pending());

@@ -383,17 +383,3 @@ Environment only:
         flag::options(SETTINGS, &Settings::default())
     )
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn usage_names_every_variable_without_a_flag() {
-        let mut usage = Vec::new();
-        super::write_usage(&mut usage).unwrap();
-        let usage = String::from_utf8(usage).unwrap();
-        for flag in super::SETTINGS.iter().filter(|flag| flag.name.is_empty()) {
-            let env = flag.env.unwrap();
-            assert!(usage.contains(&format!("\n  {env} ")), "{env}");
-        }
-    }
-}

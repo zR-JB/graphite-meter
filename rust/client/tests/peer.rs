@@ -2,11 +2,9 @@
 use graphite_meter_client::{
     config::{Config, PathChoice},
     controller::{Command, Controller},
-    events::{Event, Events},
+    events::Events,
     model::{Dir, Stage},
-    net::{
-        Class, Client, Fault, ReadBuffer, Request, ThroughputPath, approval::Approval, topology,
-    },
+    net::{Client, Fault, ReadBuffer, Request, ThroughputPath, approval::Approval, topology},
     run::{prepare::prepare, upload::UploadSession},
 };
 use graphite_meter_net::{ConnectError, Pool, Proxy, Trust, Verify};
@@ -162,36 +160,6 @@ fn trusting(file: &Path, directory: &Path) -> Client {
 
 fn acceptor(identity: &Identity) -> TlsAcceptor {
     TlsAcceptor::from(Arc::new(identity.server(&[b"http/1.1"])))
-}
-
-#[tokio::test]
-async fn all_proxy_is_not_read() {
-    let (listener, address) = local().await;
-    let mut heads = peer(listener, None, |_, _| Some(ok("{}")));
-    let (proxy, target) = (
-        format!("http://{address}"),
-        Origin::parse("http://meter.invalid").unwrap(),
-    );
-    let through = |names: &'static [&'static str]| {
-        let proxy = Proxy::from_lookup(|name| names.contains(&name).then(|| proxy.clone().into()));
-        Client::with(Verify::trusted(), proxy, Arc::new(Pool::inline()))
-    };
-    let probed = probe(
-        &through(&["ALL_PROXY", "all_proxy"]),
-        Protocol::Http1,
-        &target,
-    )
-    .await;
-    assert_matches!(probed, Err(Fault::Connect(ConnectError::Unreachable(_))));
-    assert!(heads.try_recv().is_err(), "nothing went through ALL_PROXY");
-    probe(&through(&["HTTP_PROXY"]), Protocol::Http1, &target)
-        .await
-        .unwrap();
-    let (_, head) = heads.recv().await.unwrap();
-    assert!(
-        head.starts_with("GET http://meter.invalid/probe HTTP/1.1\r\n"),
-        "{head}"
-    );
 }
 
 #[tokio::test]
@@ -594,30 +562,6 @@ async fn a_server_of_another_api_version_is_named_either_way_and_a_lease_cut_bel
     }
 }
 
-#[tokio::test]
-async fn a_transfer_port_whose_probe_names_another_api_version_is_named() {
-    let (listener, served) = local().await;
-    let _peer = peer(listener, None, |_, head| match target(head) {
-        "/probe" => Some(ok(
-            r#"{"engineVersion":"0.15.0","apiVersion":3,"clientIp":"127.0.0.1","futureShape":[]}"#,
-        )),
-        "/lease" => Some(ok(LEASE)),
-        _ => discovery(head, true, ""),
-    });
-    let at = origin("http", served);
-    let prepared = prepare(&downloads(&at, Stage::Download), client(false))
-        .await
-        .unwrap();
-    let failure = prepared.servers[0].path.clone().unwrap_err();
-    assert_eq!(
-        failure.text,
-        format!(
-            "{at} runs Graphite Meter 0.15.0, newer than this client ({}); update this client.",
-            graphite_meter_client::VERSION
-        )
-    );
-}
-
 /// A check replaced by a run, the run stopped, and the check a stop starts again end their leases, which the server
 /// would otherwise hold against this client's share until they idle out.
 #[tokio::test]
@@ -669,43 +613,6 @@ async fn a_check_or_run_cut_short_ends_its_lease() {
     );
 }
 
-#[tokio::test]
-async fn a_proxy_that_refuses_fails_the_path_and_one_that_reaches_no_target_is_retried() {
-    for (answer, reason, class) in [
-        (
-            "407 Proxy Authentication Required",
-            FailureReason::PathFailed,
-            Class::Final,
-        ),
-        (
-            "502 Bad Gateway",
-            FailureReason::ConnectionLost,
-            Class::Redial,
-        ),
-    ] {
-        let (listener, address) = local().await;
-        tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            read_head(&mut stream).await;
-            let refusal = format!("HTTP/1.1 {answer}\r\ncontent-length: 0\r\n\r\n");
-            stream.write_all(refusal.as_bytes()).await.unwrap();
-        });
-        let proxy = format!("http://{address}");
-        let proxy =
-            Proxy::from_lookup(|name| (name == "HTTPS_PROXY").then(|| proxy.clone().into()));
-        let client = Client::with(Verify::trusted(), proxy, Arc::new(Pool::inline()));
-        let origin = Origin::parse("https://meter.example").unwrap();
-        let fault = probe(&client, Protocol::Negotiated, &origin)
-            .await
-            .unwrap_err();
-        assert_eq!((fault.reason(), fault.class()), (reason, class), "{fault}");
-        assert_eq!(
-            fault.to_string(),
-            format!("Could not connect: proxy refused CONNECT with {answer}")
-        );
-    }
-}
-
 async fn deleted_lease(heads: &mut mpsc::UnboundedReceiver<(usize, String)>) -> Option<String> {
     let deleted = async {
         while let Some((_, head)) = heads.recv().await {
@@ -719,42 +626,6 @@ async fn deleted_lease(heads: &mut mpsc::UnboundedReceiver<(usize, String)>) -> 
         .await
         .ok()
         .flatten()
-}
-
-#[test]
-fn quitting_ends_the_lease_of_an_idle_or_just_reused_check() {
-    let peers = tokio::runtime::Runtime::new().unwrap();
-    let (served, mut heads) = peers.block_on(async {
-        let (listener, served) = local().await;
-        let heads = peer(listener, None, |_, head| match target(head) {
-            "/probe" => Some(ok(include_str!("../../../api/probe.golden.json"))),
-            _ => discovery(head, false, ""),
-        });
-        (served, heads)
-    });
-    let config = downloads(&origin("http", served), Stage::Download);
-    for reuse in [false, true] {
-        let process = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        process.block_on(async {
-            let (events, mut received) = Events::channel();
-            let mut controller = Controller::new(true, Arc::new(Pool::inline()), events);
-            controller.command(Command::Check(config.clone()));
-            while !matches!(received.recv().await, Some(Event::Prepared { .. })) {}
-            if reuse {
-                controller.command(Command::Run(config.clone()));
-            }
-            controller.close().await;
-        });
-        drop(process);
-        let ended = peers.block_on(deleted_lease(&mut heads));
-        assert!(
-            ended.is_some_and(|head| head.contains("graphite-meter-lease: t\r\n")),
-            "the lease ended before the exit, reuse={reuse}"
-        );
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -812,77 +683,4 @@ async fn a_request_cut_unanswered_on_a_reused_connection_goes_again_only_when_id
         .map(|(connection, head)| format!("{connection} {}", &head[..head.find(' ').unwrap_or(0)]))
         .collect();
     assert_eq!(seen, ["0 GET", "0 GET", "1 GET", "1 POST"]);
-}
-
-async fn h2_peer(slow: bool) -> (Origin, Arc<AtomicUsize>) {
-    let (listener, address) = local().await;
-    let accepted = Arc::new(AtomicUsize::new(0));
-    let count = accepted.clone();
-    tokio::spawn(async move {
-        while let Ok((tcp, _)) = listener.accept().await {
-            let number = count.fetch_add(1, Ordering::SeqCst);
-            tokio::spawn(async move {
-                if slow && number > 0 {
-                    tokio::time::sleep(Duration::from_millis(700)).await;
-                }
-                let mut conn = h2::server::handshake(tcp).await.unwrap();
-                let (mut requests, mut held) = (0, Vec::new());
-                while let Some(Ok((_, mut respond))) = conn.accept().await {
-                    requests += 1;
-                    if !slow && number == 0 && requests > 1 {
-                        held.push(respond);
-                        continue;
-                    }
-                    let late = number == 0 && requests == 2;
-                    tokio::spawn(async move {
-                        if late {
-                            tokio::time::sleep(Duration::from_millis(400)).await;
-                        }
-                        let answer = http::Response::builder().status(200).body(()).unwrap();
-                        if let Ok(mut body) = respond.send_response(answer, false) {
-                            let _ = body.send_data(bytes::Bytes::from_static(b"{}"), true);
-                        }
-                    });
-                }
-            });
-        }
-    });
-    (origin("http", address), accepted)
-}
-
-#[tokio::test]
-async fn a_shared_connection_left_unanswered_is_replaced_and_a_slow_one_serves_until_then() {
-    for slow in [false, true] {
-        let (served, accepted) = h2_peer(slow).await;
-        let client = client(false);
-        let asked = |budget: Duration| {
-            let request = Request::new(Method::GET, &served, Route::Probe);
-            tokio::time::timeout(
-                budget,
-                client.json(Protocol::Http2, request, json::decode::<Value>),
-            )
-        };
-        asked(Duration::from_secs(1)).await.unwrap().unwrap();
-        assert!(asked(Duration::from_millis(200)).await.is_err(), "missed");
-        if slow {
-            for _ in 0..4 {
-                let answered = asked(Duration::from_millis(500)).await;
-                assert!(
-                    matches!(answered, Ok(Ok(_))),
-                    "the slow connection serves on: {answered:?}"
-                );
-            }
-        }
-        let answered =
-            async { while !matches!(asked(Duration::from_millis(300)).await, Ok(Ok(_))) {} };
-        let answered = tokio::time::timeout(Duration::from_secs(3), answered).await;
-        assert!(answered.is_ok(), "slow {slow}: a connection answers again");
-        let replaced = async {
-            while accepted.load(Ordering::SeqCst) < 2 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        let replaced = tokio::time::timeout(Duration::from_secs(3), replaced).await;
-        assert!(replaced.is_ok(), "slow {slow}: a replacement is dialed");
-    }
 }

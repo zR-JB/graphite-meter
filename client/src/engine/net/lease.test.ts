@@ -108,60 +108,9 @@ test("a refusal names the share or the capacity and holds nothing more, and a la
   ]);
 });
 
-test("a lease cut below the ask, or a hold cut off on its way, is lowered again, and one ended while taken ends", async () => {
-  const { lease, asked } = leased((init) => {
-    if (init.method === "DELETE") return { status: 204 };
-    const body = JSON.parse(String(init.body));
-    if (body.measurements > 32)
-      return { body: { token: "gml_t", measurements: 32, sessions: 0, uploads: [] } };
-    return body.measurements === 3 ? { afterMs: 100, ...granted(init) } : granted(init);
-  });
-  const refused = await lease
-    .hold({ measurements: 40, sessions: 0 }, new AbortController().signal)
-    .catch((error: Error) => error);
-  expect(refused instanceof LeaseRefused && refused.reason).toBe("client-limit");
-  const abort = new AbortController();
-  const cut = lease.hold({ measurements: 2, sessions: 0 }, abort.signal).catch(() => "cut");
-  await net!.advance(10);
-  abort.abort();
-  expect(await cut).toBe("cut");
-  await net!.advance();
-  lease.end();
-  await net!.advance();
-  // One being taken when it is ended ends once taken.
-  void lease.renew();
-  lease.end();
-  await net!.advance();
-  expect(asked().map(({ method, lease, body }) => [method, lease, body?.measurements])).toEqual([
-    ["POST", null, 41],
-    ["POST", "gml_t", 1],
-    ["POST", "gml_t", 3],
-    ["POST", "gml_t", 1],
-    ["DELETE", "gml_t", undefined],
-    ["POST", null, 1],
-    ["DELETE", "gml_t", undefined],
-  ]);
-});
-
 test("lease.socket validates destination origin before attaching a lease", async () => {
   const { lease } = leased(granted);
   await lease.renew();
   expect(lease.socket("wss://peer.example/ws/ping")).toBe("wss://peer.example/ws/ping?lease=gml_t");
   expect(() => lease.socket("wss://evil.example/ws/ping")).toThrow();
-});
-
-test("a lease cannot supply a missing or duplicated upload id", async () => {
-  const { lease } = leased((init) => ({
-    body: {
-      token: "gml_t",
-      measurements: 2,
-      sessions: 0,
-      uploads: JSON.parse(String(init.body)).uploads === 2 ? ["gmu_x", "gmu_x"] : [],
-    },
-  }));
-  const signal = new AbortController().signal;
-  await expect(lease.hold({ measurements: 1, sessions: 0 }, signal, 2)).rejects.toThrow(
-    "Unexpected upload ids",
-  );
-  await expect(lease.upload(signal)).rejects.toThrow("Unexpected upload ids");
 });

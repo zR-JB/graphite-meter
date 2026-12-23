@@ -4,7 +4,6 @@ and keep the captions and download commands beside them naming that release.
 
     python3 scripts/ci/screenshots.py stamp TAG
     python3 scripts/ci/screenshots.py check TAG
-    python3 scripts/ci/screenshots.py warn
 """
 
 import argparse
@@ -76,29 +75,11 @@ def stale(tag: str, root: Path = ROOT) -> str | None:
     return None
 
 
-def drifted(root: Path = ROOT) -> str | None:
-    """A CI warning annotation when the UI changed since the screenshots were rendered, else None."""
-    try:
-        record = json.loads((root / RECORD).read_text())
-    except (OSError, ValueError):
-        record = {}
-    if record.get("ui_hash") == ui_hash(root):
-        return None
-    return ("::warning title=Screenshots are out of date::The UI changed since the README screenshots were rendered; "
-            f"run mise run {RENDER} before the next release")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("stamp", "check", "warn"))
-    parser.add_argument("tag", nargs="?")
+    parser.add_argument("command", choices=("stamp", "check"))
+    parser.add_argument("tag")
     args = parser.parse_args()
-    if args.command == "warn":
-        if annotation := drifted():
-            print(annotation)
-        return
-    if args.tag is None:
-        parser.error(f"{args.command} needs a TAG")
     try:
         if args.command == "stamp":
             stamp(args.tag)

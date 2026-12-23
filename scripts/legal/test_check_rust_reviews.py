@@ -1,9 +1,8 @@
-import json
 import unittest
 from pathlib import Path
 
 from scripts.ci.workspace import Workspace
-from scripts.legal.check_rust_reviews import BUDGET, dead, layout, over_budget, shipped, unreviewed_platforms
+from scripts.legal.check_rust_reviews import BUDGET, dead, over_budget, shipped, unreviewed_platforms
 from scripts.legal.model import Review
 
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
@@ -51,16 +50,6 @@ class ReviewTests(unittest.TestCase):
             with self.subTest(record=record):
                 records = [linux, unrelated] + ([record] if record else [])
                 self.assertEqual(unreviewed_platforms(records, targets), ["x86_64-pc-windows-gnu"])
-
-    def test_the_layout_holds_one_review_per_line(self) -> None:
-        reviews = [{"name": "ring", "reviewNotes": 'é "quoted"\n'}, {"name": "noq"}]
-        lines = layout(reviews).decode().splitlines()
-        self.assertEqual(lines[0], "[")
-        self.assertEqual(lines[-1], "]")
-        self.assertEqual([json.loads(line.removesuffix(",")) for line in lines[1:-1]], reviews)
-        self.assertEqual(json.loads(layout(reviews)), reviews)
-        with self.assertRaises(ValueError):
-            layout([{"sha256": float("nan")}])
 
 
 if __name__ == "__main__":

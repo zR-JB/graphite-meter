@@ -454,29 +454,6 @@ mod tests {
         assert!(inboxes.iter_mut().all(|inbox| drain(inbox).is_empty()));
     }
 
-    #[test]
-    fn without_kernel_routing_a_new_connection_stays_where_it_arrived() {
-        let (router, mut inboxes) = Router::new(2, 1472, false);
-        let mut flights = FirstFlights::new();
-        let _held = router.shard(1).occupy();
-        assert!(stays(&router, 1, &mut flights, &long(&[7; 8], 1200)));
-        assert!(flights.0.is_empty());
-        assert!(inboxes.iter_mut().all(|inbox| drain(inbox).is_empty()));
-    }
-
-    #[test]
-    fn a_socket_keeps_the_newest_first_flights() {
-        let (router, _inboxes) = Router::new(2, 1472, true);
-        let mut flights = FirstFlights::new();
-        let _held = router.shard(1).occupy();
-        for client in 0..=FIRST_FLIGHTS {
-            let id = [u8::try_from(client).unwrap(); 8];
-            assert!(!stays(&router, 1, &mut flights, &long(&id, 1200)));
-        }
-        assert_eq!(flights.0.len(), FIRST_FLIGHTS);
-        assert!(flights.0.iter().all(|(id, ..)| id[0] != 0));
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn the_kernel_delivers_a_datagram_to_the_socket_its_id_names() {

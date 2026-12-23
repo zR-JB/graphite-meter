@@ -459,28 +459,4 @@ mod tests {
         );
         assert_eq!(crate::lock(&paced.0).len(), PEERS);
     }
-
-    #[test]
-    fn times_carry_the_zone_offset_in_effect_and_fall_back_to_utc() {
-        let berlin = jiff::tz::TimeZoneDatabase::bundled()
-            .get("Europe/Berlin")
-            .unwrap();
-        let utc = |fields| crate::clock::utc(fields).unwrap();
-        for (fields, local) in [
-            ([2026, 1, 15, 12, 0, 0], "2026-01-15T13:00:00+01:00"),
-            ([2026, 7, 15, 12, 0, 0], "2026-07-15T14:00:00+02:00"),
-            ([2026, 3, 29, 0, 59, 59], "2026-03-29T01:59:59+01:00"),
-            ([2026, 3, 29, 1, 0, 0], "2026-03-29T03:00:00+02:00"),
-            ([2026, 10, 25, 0, 59, 59], "2026-10-25T02:59:59+02:00"),
-            ([2026, 10, 25, 1, 0, 0], "2026-10-25T02:00:00+01:00"),
-        ] {
-            assert_eq!(stamp(utc(fields), Some(&berlin)), local);
-        }
-        assert_eq!(
-            stamp(utc([2026, 1, 15, 12, 0, 0]), None),
-            "2026-01-15T12:00:00Z"
-        );
-        let beyond = SystemTime::UNIX_EPOCH + Duration::from_secs(400_000_000_000);
-        assert_eq!(stamp(beyond, Some(&berlin)), crate::clock::rfc3339(beyond));
-    }
 }

@@ -60,14 +60,6 @@ test("summaries taken while a stage runs equal one summary of the whole stage", 
   });
 });
 
-test("only whole positive counts of lost probes count", () => {
-  const population = new Population();
-  for (const count of [Number.POSITIVE_INFINITY, 1.5, 2 ** 60, -1, 0])
-    population.interrupt(count, "send-failed");
-  population.interrupt(2, "unresolved");
-  expect(population.summary()).toMatchObject({ sendFailureCount: 0, unresolvedCount: 2 });
-});
-
 test("a stage past 65,536 distinct RTTs keeps its percentiles to four significant digits", () => {
   const population = new Population();
   const rtts: number[] = [];

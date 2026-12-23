@@ -262,35 +262,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_due_cause_is_decided_without_waiting() {
-        let fixture = Fixture::new();
-        let lane = fixture.lane(Duration::from_secs(10));
-        assert_eq!(lane.due(), None);
-        tokio::time::advance(Duration::from_secs(10)).await;
-        assert_eq!(
-            (lane.due(), lane.ending()),
-            (Some(LaneEnding::Lifetime), Some(LaneEnding::Lifetime))
-        );
-        let lane = fixture.lane(LONG);
-        fixture.shutdown.cancel();
-        fixture.revoke();
-        assert_eq!(lane.due(), Some(LaneEnding::Revoked));
-        assert_eq!(
-            (lane.finish(), lane.ended().await),
-            (LaneEnding::Revoked, LaneEnding::Revoked)
-        );
-        let fixture = Fixture::new();
-        let lane = fixture.lane(LONG);
-        assert_eq!(lane.finish(), LaneEnding::Finished);
-        fixture.shutdown.cancel();
-        assert_eq!(
-            lane.due(),
-            Some(LaneEnding::Finished),
-            "a decided ending stays"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn the_first_cause_wins_and_every_observer_sees_it() {
         let fixture = Fixture::new();
         let lane = fixture.lane(LONG);

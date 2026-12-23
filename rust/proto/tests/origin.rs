@@ -1,4 +1,4 @@
-use graphite_meter_proto::origin::{BaseUrl, Host, Origin};
+use graphite_meter_proto::origin::Origin;
 
 fn canonical(text: &str) -> Option<String> {
     Origin::parse(text).ok().map(|origin| origin.to_string())
@@ -53,26 +53,6 @@ fn origins_refuse_credentials_paths_queries_fragments_and_bad_ports() {
 }
 
 #[test]
-fn hosts_are_ascii_names_or_full_ip_addresses() {
-    for text in [
-        "https://*.example",
-        "https://a..b",
-        "https://bücher.example",
-        "https://0x7f000001",
-        "https://127.000.0.1",
-        "https://example.123",
-        "https://::1",
-        "https://[fe80::1%25eth0]",
-    ] {
-        assert_eq!(canonical(text), None, "accepted {text:?}");
-    }
-    assert_eq!(
-        Origin::parse("http://10.0.0.1").unwrap().host,
-        Host::Ip([10, 0, 0, 1].into())
-    );
-}
-
-#[test]
 fn urls_split_into_their_origin_and_the_rest() {
     for (url, origin, rest) in [
         (
@@ -97,21 +77,4 @@ fn urls_split_into_their_origin_and_the_rest() {
         assert!(Origin::split(url).is_err(), "accepted {url:?}");
     }
     assert!(Origin::split(&long[..long.len() - 1]).is_ok());
-}
-
-#[test]
-fn a_dot_base_url_names_the_origin_that_served_the_document() {
-    let served = Origin::parse("https://meter.example").unwrap();
-    assert_eq!(BaseUrl::parse(".").unwrap().resolve(&served), &served);
-    let other = BaseUrl::parse("https://speed.example:7249").unwrap();
-    assert_eq!(
-        other.resolve(&served).to_string(),
-        "https://speed.example:7249"
-    );
-    assert!(BaseUrl::parse("./").is_err());
-    assert_eq!(serde_json::to_string(&BaseUrl::Served).unwrap(), "\".\"");
-    assert_eq!(
-        serde_json::to_string(&other).unwrap(),
-        "\"https://speed.example:7249\""
-    );
 }

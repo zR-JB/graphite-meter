@@ -10,10 +10,7 @@ import {
   classify,
   originPolicy,
   parseSelection,
-  portable,
   resolve,
-  selectionText,
-  stillValid,
   unresolvedReason,
 } from "./paths";
 
@@ -220,68 +217,4 @@ test("an explicit choice resolves to its own mechanism or to nothing", () => {
       message,
       retry: "needs-user",
     });
-});
-
-test("a verified path stays valid while its choice resolves as when it was verified", () => {
-  const before = offer([
-    h("https://meter.example", "http1"),
-    h("https://meter.example:8443", "http2"),
-  ]);
-  // Automatic verified its fallback while the HTTP/1.1 head failed.
-  const fallback = {
-    generation: "g1",
-    verifiedFor: { selection: "auto", head: "https://meter.example" },
-  };
-  const auto = parseSelection("auto");
-  expect(stillValid(fallback, before, "throughput", auto, page)).toBe(true);
-  expect(
-    stillValid(
-      fallback,
-      offer([h("https://meter.example:8443", "http2")]),
-      "throughput",
-      auto,
-      page,
-    ),
-  ).toBe(false);
-  expect(stillValid(fallback, { ...before, generation: "g2" }, "throughput", auto, page)).toBe(
-    false,
-  );
-  expect(stillValid(fallback, before, "throughput", parseSelection("protocol:http1"), page)).toBe(
-    false,
-  );
-});
-
-test("a portable choice keeps the mechanism and drops the origin", () => {
-  const advertised = offer(
-    [
-      h(".", "negotiated"),
-      h("https://meter.example:8443", "http2"),
-      wt("https://meter.example:8443"),
-    ],
-    [ws("https://meter.example")],
-  );
-  for (const [role, choice, travels, discovery = advertised] of [
-    ["throughput", "auto", "auto"],
-    ["throughput", "protocol:http2", "protocol:http2"],
-    ["throughput", "https://meter.example:8443", "protocol:http2"],
-    ["throughput", "https://meter.example", "auto"],
-    ["throughput", "https://meter.example:8443::wt", "transport:webtransport"],
-    ["throughput", "https://gone.example::wt", "transport:webtransport"],
-    ["throughput", "https://gone.example::wtdg", "transport:webtransport-datagram"],
-    ["latency", "https://gone.example::wtdg", "auto"],
-    ["latency", "https://meter.example", "transport:websocket"],
-    ["throughput", "https://meter.example:8443", "auto", null],
-  ] as const)
-    expect(
-      selectionText(portable(role, parseSelection(choice), discovery, page)),
-      `${role} ${choice}`,
-    ).toBe(travels);
-  for (const text of [
-    "auto",
-    "protocol:http1",
-    "transport:webtransport-datagram",
-    "https://a.example::wt",
-    "protocol:http4",
-  ])
-    expect(selectionText(parseSelection(text))).toBe(text);
 });

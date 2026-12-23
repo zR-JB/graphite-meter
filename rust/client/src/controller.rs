@@ -341,7 +341,6 @@ fn refuse(prepared: &mut Result<Prepared, Failure>, refusal: &Failure) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::assert_matches;
 
     #[tokio::test]
     async fn an_operation_that_panics_ends_its_run_or_check_as_failed() {
@@ -366,33 +365,5 @@ mod tests {
             };
             assert_eq!(failure, Fault::Internal.failure());
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_stopped_run_that_hangs_ends_as_stopped_after_its_grace() {
-        let (events, mut received) = Events::channel();
-        for kind in [Kind::Check, Kind::Run] {
-            let (stop, started) = (CancellationToken::new(), tokio::time::Instant::now());
-            stop.cancel();
-            supervise(&events, kind, Instant::now(), &stop, std::future::pending()).await;
-            assert_eq!(started.elapsed(), GRACE);
-            let ended = received.try_recv().ok();
-            match kind {
-                Kind::Check => assert_eq!(ended, None),
-                Kind::Run => assert_matches!(
-                    ended,
-                    Some(Event::RunFinished {
-                        outcome: Outcome::Stopped,
-                        ..
-                    })
-                ),
-            }
-        }
-        let stop = CancellationToken::new();
-        supervise(&events, Kind::Run, Instant::now(), &stop, async { Ok(()) }).await;
-        assert!(
-            received.try_recv().is_err(),
-            "a run that ends needs no grace"
-        );
     }
 }

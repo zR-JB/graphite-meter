@@ -23,7 +23,7 @@ export interface LatencyBucket {
 }
 
 /** One width for every stage length; with a fixed probe spacing no bucket is empty by construction. */
-export function bucketWidth(intervalMs: number | null): number {
+function bucketWidth(intervalMs: number | null): number {
   return intervalMs ? Math.ceil(MIN_WIDTH_MS / intervalMs) * intervalMs : MIN_WIDTH_MS;
 }
 

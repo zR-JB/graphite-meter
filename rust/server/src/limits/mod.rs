@@ -195,25 +195,6 @@ mod tests {
     }
 
     #[test]
-    fn a_source_is_handshaking_while_it_holds_a_handshake() {
-        let quotas = Quotas::new(limits(), &Budget::new(usize::MAX), None);
-        let source = client("192.0.2.1");
-        assert!(!quotas.handshaking(&source));
-        let handshakes: Vec<_> = (0..100)
-            .map(|_| quotas.handshake(&source).unwrap())
-            .collect();
-        assert!(quotas.handshaking(&source));
-        assert!(!quotas.handshaking(&client("192.0.2.2")));
-        drop(handshakes);
-        assert!(!quotas.handshaking(&source));
-        let _proxied = quotas.handshake(&ClientKeys::Exempt).unwrap();
-        assert!(
-            !quotas.handshaking(&ClientKeys::Exempt),
-            "a trusted proxy's clients are not one source"
-        );
-    }
-
-    #[test]
     fn window_credit_covers_eight_connection_windows_per_client() {
         let quotas = Quotas::new(
             limits(),

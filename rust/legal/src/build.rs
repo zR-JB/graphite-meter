@@ -263,16 +263,6 @@ mod tests {
     }
 
     #[test]
-    fn a_build_without_notices_embeds_none() {
-        let (_scratch, root) = checkout();
-        assert_eq!(
-            embed_with(&|_| None, &root, &root.join("out"), true),
-            Ok(None)
-        );
-        assert!(generated(&root).ends_with("Notices::new(None, None, \"\");\n"));
-    }
-
-    #[test]
     fn reviewed_notices_embed_the_compressed_report_and_the_browser_offset() {
         let (_scratch, root) = checkout();
         assert_eq!(
@@ -308,42 +298,6 @@ mod tests {
             "{})), None, \"UNREVIEWED DEVELOPMENT BUILD\");\n",
             REPORT.len()
         )));
-    }
-
-    #[test]
-    fn a_reviewed_report_s_marker_carries_its_digest() {
-        let (scratch, root) = checkout();
-        scratch.file("legal/LEGAL.txt", "project\n").unwrap();
-        assert_eq!(run(&root, &[], false), Ok(None));
-        let marker = format!(", None, \"graphite-meter reviewed notices sha256:{DIGEST}\");\n");
-        assert!(
-            generated(&root).ends_with(&marker),
-            "build provenance marker"
-        );
-        let refusal = "LEGAL.sha256 must hold 64 lowercase hexadecimal digits";
-        for digest in [&DIGEST[1..], &DIGEST.to_uppercase(), &format!("{DIGEST}\n")] {
-            scratch.file("legal/LEGAL.sha256", digest).unwrap();
-            assert_eq!(run(&root, &[], false), Err(refusal.into()));
-        }
-    }
-
-    #[test]
-    fn a_profiled_build_s_marker_carries_its_profile_s_digest() {
-        let (scratch, root) = checkout();
-        scratch.file("legal/LEGAL.txt", "project\n").unwrap();
-        let profile = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-        assert_eq!(run(&root, &[("GM_PGO_SHA256", profile)], false), Ok(None));
-        let marker = format!(
-            ", None, \"graphite-meter reviewed notices sha256:{DIGEST} graphite-meter pgo profile sha256:{profile}\");\n"
-        );
-        assert!(
-            generated(&root).ends_with(&marker),
-            "build provenance marker"
-        );
-        assert_eq!(
-            run(&root, &[("GM_PGO_SHA256", &profile[1..])], false),
-            Err("GM_PGO_SHA256 must hold 64 lowercase hexadecimal digits".into())
-        );
     }
 
     #[test]

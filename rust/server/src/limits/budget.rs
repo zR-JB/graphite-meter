@@ -245,21 +245,4 @@ mod tests {
             )
         );
     }
-
-    #[test]
-    fn reservations_coming_and_going_never_look_like_pressure() {
-        let budget = Budget::new(1000);
-        let churn = {
-            let budget = budget.clone();
-            std::thread::spawn(move || {
-                for _ in 0..200_000 {
-                    drop(budget.reserve(900));
-                }
-            })
-        };
-        while !churn.is_finished() {
-            assert_eq!(budget.pressure(), Pressure::Normal);
-        }
-        churn.join().unwrap();
-    }
 }

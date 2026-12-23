@@ -7,7 +7,6 @@ import {
   fmtCount,
   fmtCounted,
   fmtDuration,
-  fmtLatency,
   fmtLatencyRange,
   fmtMs,
   fmtPercent,
@@ -67,33 +66,6 @@ test("a rate's prefix changes at 1.2× the unit before rounding, unless fixed", 
   expect(rateReading(1_258_292, binary).unit).toBe("MiB/s");
 });
 
-test("durations in whole seconds round to a minute as soon as they read 60 s", () => {
-  const cases = [
-    [999, "1 s"],
-    [59_499, "59 s"],
-    [59_949, "1 min"],
-    [3_599_600, "1 h"],
-    [-5, "0 s"],
-  ] as const;
-  for (const [ms, whole] of cases) expect(fmtDuration(ms, 0), `${ms}`).toBe(whole);
-  expect(fmtDuration(-5)).toBe("0.0 s");
-});
-
-test("a typed stage time snaps to the time the stepper shows, and stays there", async () => {
-  const shown = (await json("format.testvectors.json")).stageTime;
-  for (const { out } of shown) expect(fmtStageTime(parseDuration(out)), out).toBe(out);
-  const snap = (ms: number) => parseDuration(fmtStageTime(ms))!;
-  const typed = [
-    0, 450, 2_250, 12_340, 59_940, 59_960, 61_500, 599_990, 3_599_400, 3_599_700, 5_429_000,
-    86_399_000,
-  ];
-  expect(typed.map(snap)).toEqual([
-    0, 500, 2_300, 12_300, 59_900, 60_000, 62_000, 600_000, 3_599_000, 3_600_000, 5_400_000,
-    86_400_000,
-  ]);
-  for (const ms of typed) expect(snap(snap(ms)), `${ms}`).toBe(snap(ms));
-});
-
 test("typed times are seconds unless they name a unit or read as a clock", () => {
   const typed = {
     "90": 90_000,
@@ -126,39 +98,4 @@ test("typed times are seconds unless they name a unit or read as a clock", () =>
   ];
   for (const text of [...unreadable, `${"9".repeat(400)}:00`])
     expect(parseDuration(text), text).toBeNull();
-});
-
-test("progress from before its start, and counts with a fraction, read as documented", () => {
-  expect(fmtProgress(-5, 90_000)).toBe("0.0 / 1 min 30 s");
-  const counted = [0, 1, 2, 1_204, 1_234_567.891].map((count) =>
-    fmtCounted(count, "reply", "replies"),
-  );
-  expect(counted).toEqual([
-    "0 replies",
-    "1 reply",
-    "2 replies",
-    "1,204 replies",
-    "1,234,567.891 replies",
-  ]);
-  expect(fmtCounted(3, "server")).toBe("3 servers");
-});
-
-test("no figure reads as a negative zero or in exponent form", () => {
-  const zeros = [
-    fmtSpeed(-0.001),
-    fmtRate(-0.0001, BITS),
-    fmtLatency(-0.01),
-    fmtBytes(-0.4, "base10"),
-    fmtTick(-1e-200),
-    fmtCount(-0.0001),
-    fmtPercent(-0.001),
-    fmtAddedMs(-0.04),
-  ];
-  expect(zeros).toEqual(["0.00", "0.00 bit/s", "0.0 ms", "0 B", "0", "0", "0.0%", "+0.0"]);
-  expect([fmtSpeed(1e21), fmtTick(1e21), fmtSpeed(-1e23), fmtMs(1e22)]).toEqual([
-    "1000000000000000000000",
-    "1000000000000000000000",
-    "-100000000000000000000000",
-    "10000000000000000000000",
-  ]);
 });

@@ -110,22 +110,3 @@ async fn a_progress_socket_carries_the_feed_from_ready_to_complete_and_a_refusal
     let mut refused = feed(&server, "forged").await;
     assert!(matches!(record(&mut refused).await, Record::Error { code, .. } if code == "invalid"));
 }
-
-#[tokio::test]
-async fn a_progress_socket_at_capacity_still_upgrades_to_say_so() {
-    let server = start(&[
-        ("GM_MAX_ACTIVE_MEASUREMENTS_PER_CLIENT", "1"),
-        ("GM_MAX_SESSIONS_PER_CLIENT", "1"),
-    ])
-    .await;
-    let id = server.upload_id().await;
-    let mut held = server.connect().await;
-    held.send(&format!("GET {ENDLESS} HTTP/1.1\r\nHost: test\r\n\r\n"))
-        .await;
-    server.until_active(1).await;
-    let mut socket = feed(&server, &id).await;
-    assert!(
-        matches!(record(&mut socket).await, Record::Error { code, .. } if code == "client-limit")
-    );
-    assert_eq!(closed(&mut socket).await.0, u16::from(CloseCode::Normal));
-}

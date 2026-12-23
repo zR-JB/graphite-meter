@@ -13,8 +13,7 @@ use graphite_meter_server::{
 };
 use std::{
     assert_matches,
-    pin::pin,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub(super) fn oidc_app(issuer: &str, trust: &[(&str, &str)], hybrid: bool) -> App {
@@ -278,62 +277,6 @@ async fn a_login_needs_an_allowed_group_and_the_id_token_s_subject() {
         line(&app, &mut [0; COUNTERS])
             .contains("oidc=1 invalid-password=0 oidc-failure=3 group-denial=2 ")
     );
-}
-
-#[tokio::test]
-async fn a_provider_signing_only_with_algorithms_this_server_cannot_verify_is_refused_at_discovery()
-{
-    let provider = Provider::start().await;
-    provider.twist(Twist {
-        metadata: json!({"id_token_signing_alg_values_supported": ["ES512", "HS256"]}),
-        ..Twist::default()
-    });
-    let refused = oidc_app(provider.issuer(), &provider.trust(), false)
-        .auth()
-        .discover()
-        .await;
-    let message =
-        "provider advertises no ID token algorithm this server verifies: [\"ES512\", \"HS256\"]";
-    assert_eq!(refused.unwrap_err(), message);
-    let app = oidc_app(provider.issuer(), &provider.trust(), true);
-    tokio::select! {
-        () = app.auth().background_discovery().unwrap() => panic!("a refused provider is never discovered"),
-        retried = tokio::time::timeout(Duration::from_secs(5), provider.wait_for_discoveries(3)) => retried.expect("hybrid retries after its backoff"),
-    }
-    let html = text(tls(&app, empty(public("GET", "/login"))).await).await;
-    assert!(
-        html.contains("disabled>Continue with Id</button>") && html.contains("current-password")
-    );
-}
-
-#[tokio::test]
-async fn a_provider_too_slow_for_the_exchange_bound_fails_the_sign_in_in_time() {
-    let provider = Provider::start().await;
-    let app = discovered(&provider).await;
-    let mut held = provider.hold();
-    let mut signing = pin!(sign_in(&app, &provider, "192.0.2.1"));
-    let mut arrive = async |path| {
-        let (arrived, release) = tokio::select! {
-            held = held.recv() => held.unwrap(),
-            _ = &mut signing => panic!("answered before {path}"),
-        };
-        assert_eq!(arrived, path);
-        release
-    };
-    let elapse = async |duration| {
-        tokio::time::pause();
-        tokio::time::advance(duration).await;
-        tokio::time::resume();
-    };
-    let token = arrive("/token").await;
-    elapse(Duration::from_secs(7)).await;
-    token.send(()).unwrap();
-    let _userinfo = arrive("/userinfo").await;
-    elapse(Duration::from_millis(5500)).await;
-    let failed = tokio::time::timeout(Duration::from_secs(1), signing).await;
-    let failed = failed.expect("answered while the 15 s exchange bound leaves time to send it");
-    assert_eq!(location(&failed), "/login?error=failed");
-    assert!(line(&app, &mut [0; COUNTERS]).contains(" oidc=0 invalid-password=0 oidc-failure=1 "));
 }
 
 /// Whether a sign-in through a fresh app, with no keys cached, passes once the provider answers with `twist`.

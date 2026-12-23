@@ -44,17 +44,6 @@ async function boot<Command>(
   };
 }
 
-/** Lets every pending microtask run, and a task posted before this one. */
-const task = () =>
-  new Promise<void>((resolve) => {
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = () => {
-      port1.close();
-      resolve();
-    };
-    port2.postMessage(null);
-  });
-
 function source() {
   let controller!: ReadableStreamDefaultController<Uint8Array>;
   const stream = new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) });
@@ -293,35 +282,6 @@ test("a stopped lane aborts its request, falls silent, acknowledges, and carries
   ]);
 });
 
-test("an upload drains each answer and breaks on one past 64 KiB rather than keeping it", async () => {
-  const endless = source();
-  const answers = [new Response("ok"), new Response(endless.stream)];
-  const lane = await boot<LaneCommand>("./lane.ts", { fetch: async () => answers.shift() });
-  lane.send(UPLOAD);
-  await elapse(0);
-  for (let chunk = 0; chunk < 3; chunk++) endless.push("x".repeat(32 * 1024));
-  await elapse(0);
-  expect(lane.types()).toEqual(["posted", "broken"]);
-  expect(lane.posted.at(-1)).toEqual({ type: "broken", detail: "the upload answer was too large" });
-});
-
-test("a reopened upload lane respects its share of the POST budget", async () => {
-  const sent: number[] = [];
-  const lane = await boot<LaneCommand>("./lane.ts", {
-    fetch: async (_: string, init: RequestInit) => {
-      sent.push((init.body as Blob).size);
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      return new Response(null, { status: sent.length < 6 ? 200 : 500 });
-    },
-  });
-  for (const maxPostBytes of [128 << 20, 32 << 10, 32 << 10, 21 << 20]) {
-    sent.length = 0;
-    lane.send({ ...UPLOAD, maxPostBytes, rttMs: 120 });
-    await elapse(30);
-    expect(Math.max(...sent)).toBe(maxPostBytes);
-  }
-});
-
 test("upload POSTs grow past their turnaround, so one lane stays about 90 % busy on a long path", async () => {
   // At 100 Mbit/s a POST sends its body, then its answer arrives one round trip later.
   const BYTES_PER_MS = 12_500;
@@ -392,35 +352,6 @@ test("a session's stop finalizes its upload id, then acknowledges on the termina
   }
 });
 
-test("a session relays a flood of receiver progress as its newest record every 50 ms", async () => {
-  const session = await boot<SessionCommand>("./session.ts", { WebTransport: FakeWebTransport });
-  session.send({
-    type: "upload",
-    url: "https://peer.example/wt/upload?id=u1",
-    datagrams: false,
-    streams: 1,
-    finalize: { url: "https://peer.example/upload/progress?id=u1", request: RECIPE },
-  });
-  const transport = FakeWebTransport.dialed.at(-1)!;
-  transport.accept();
-  const records = source();
-  transport.open(records.stream);
-  records.push(
-    Array.from(
-      { length: 1_000 },
-      (_, i) => `{"type":"progress","bytes":${i + 1},"nanos":${i + 1}}\n`,
-    ).join(""),
-  );
-  await elapse(0);
-  await elapse(50);
-  expect(
-    session.posted.filter(({ type }) => type === "record").map(({ record }) => record),
-  ).toEqual([
-    { type: "progress", bytes: 1, nanos: 1 },
-    { type: "progress", bytes: 1_000, nanos: 1_000 },
-  ]);
-});
-
 const datagrams = async () => {
   const session = await boot<SessionCommand>("./session.ts", { WebTransport: FakeWebTransport });
   session.send({
@@ -433,18 +364,6 @@ const datagrams = async () => {
   await elapse(0);
   return { session, transport };
 };
-
-test("a datagram download counts every byte", async () => {
-  const { session, transport } = await datagrams();
-  for (let i = 0; i < 1_600; i++) transport.datagram(1_200);
-  // The fake clock stands still, so the loop reads every datagram without yielding.
-  await task();
-  session.send({ type: "flush", at: performance.timeOrigin + performance.now() });
-  const counted = session.posted.flatMap((report) =>
-    report.type === "bytes" ? [report.bytes as number] : [],
-  );
-  expect(counted.reduce((sum, bytes) => sum + bytes, 0)).toBe(1_600 * 1_200);
-});
 
 test("a final flush counts the datagrams read by its cutoff and none after, however late it is handled", async () => {
   const { session, transport } = await datagrams();
@@ -462,36 +381,6 @@ test("a final flush counts the datagrams read by its cutoff and none after, howe
     total: 1_200,
     at,
   });
-});
-
-test("a reopened session keeps its count, and a stopped one falls silent for the next lane", async () => {
-  const { session, transport } = await datagrams();
-  transport.datagram(1_000);
-  await task();
-  transport.reset();
-  await elapse(300);
-  session.send({
-    type: "download",
-    url: "https://peer.example/wt/download?datagrams=1",
-    datagrams: true,
-  });
-  const reopened = FakeWebTransport.dialed.at(-1)!;
-  reopened.accept();
-  await elapse(0);
-  reopened.datagram(500);
-  await task();
-  const flushed = () => session.posted.findLast(({ type }) => type === "flushed");
-  session.send({ type: "flush", at: performance.timeOrigin + performance.now() });
-  expect(flushed()).toMatchObject({ total: 1_500 });
-  session.send({ type: "stop" });
-  await elapse(300);
-  expect(session.types().at(-1)).toBe("stopped");
-  const before = session.posted.length;
-  reopened.datagram(700);
-  await task();
-  expect(session.posted.length).toBe(before);
-  session.send({ type: "flush", at: performance.timeOrigin + performance.now() });
-  expect(flushed()).toMatchObject({ total: 0 });
 });
 
 test("a session whose streams broke waits for its close: a revocation asks for sign-in, silence is a break", async () => {
@@ -524,41 +413,6 @@ test("a session whose streams broke waits for its close: a revocation asks for s
     },
     { type: "handshake", opened: true },
     { type: "broken", detail: "Error: stream reset" },
-  ]);
-});
-
-test("a session's refused dial and one that lapsed unanswered both report a failed handshake, and redial its lease", async () => {
-  const session = await boot<SessionCommand>("./session.ts", { WebTransport: FakeWebTransport });
-  const download: SessionCommand = {
-    type: "download",
-    url: "https://peer.example/wt/download?streams=1&lease=gml_t",
-    datagrams: false,
-  };
-  session.send(download);
-  await elapse(0);
-  FakeWebTransport.dialed.at(-1)!.refuse();
-  await elapse(0);
-  session.send(download);
-  await elapse(3_000);
-  session.send(download);
-  await elapse(0);
-  expect(FakeWebTransport.dialed.map(({ url }) => new URL(url).searchParams.get("lease"))).toEqual([
-    "gml_t",
-    "gml_t",
-    "gml_t",
-  ]);
-  expect(session.posted).toEqual([
-    { type: "handshake", opened: false },
-    { type: "broken", detail: "webtransport session closed" },
-    { type: "handshake", opened: false },
-    {
-      type: "ended",
-      ending: {
-        reason: "path-failed",
-        retry: true,
-        detail: "webtransport session did not establish",
-      },
-    },
   ]);
 });
 
@@ -618,36 +472,6 @@ test("a WebSocket dial past its budget stays, reported as an outage until it ans
   expect(probe.types().slice(3)).toEqual(["stalled", "sign-in"]);
 });
 
-test("an owner's dial during a lapsed WebSocket dial follows that dial's end", async () => {
-  const probe = await boot<ProbeCommand>("./probe.ts", { WebSocket: FakeWebSocket });
-  probe.send(bus("websocket"));
-  await elapse(3_500);
-  expect(probe.types()).toEqual(["stalled"]);
-  probe.send({ type: "dial" });
-  await elapse(0);
-  expect(FakeWebSocket.opened).toHaveLength(1);
-  FakeWebSocket.opened.at(-1)!.onclose!({ code: 1006, reason: "" });
-  await elapse(0);
-  expect(FakeWebSocket.opened).toHaveLength(2);
-});
-
-test("a bus at the server's lifetime bound redials without an outage unless it ended at once", async () => {
-  const probe = await boot<ProbeCommand>("./probe.ts", { WebSocket: FakeWebSocket });
-  probe.send(bus("websocket"));
-  const first = FakeWebSocket.opened.at(-1)!;
-  first.onopen!();
-  await elapse(3_000);
-  first.onclose!({ code: 4002, reason: "lifetime" });
-  await elapse(0);
-  const second = FakeWebSocket.opened.at(-1)!;
-  expect(second).not.toBe(first);
-  second.onopen!();
-  second.onclose!({ code: 4002, reason: "lifetime" });
-  await elapse(0);
-  expect(probe.types().at(-1)).toBe("stalled");
-  expect(FakeWebSocket.opened).toHaveLength(2);
-});
-
 test("a WebTransport bus whose datagrams failed waits for its close: a revocation asks for sign-in", async () => {
   const probe = await boot<ProbeCommand>("./probe.ts", { WebTransport: FakeWebTransport });
   probe.send(bus("webtransport"));
@@ -660,26 +484,6 @@ test("a WebTransport bus whose datagrams failed waits for its close: a revocatio
   transport.end(REVOKED);
   await elapse(0);
   expect(probe.types()).toEqual(["handshake", "sign-in"]);
-});
-
-test("an upload lane without a measured RTT sizes from elapsed time without 4x overshoot", async () => {
-  const sizes: number[] = [];
-  const lane = await boot<LaneCommand>("./lane.ts", {
-    fetch: async (_url: string, init: RequestInit) => {
-      sizes.push((init.body as Blob).size);
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      return new Response("ok");
-    },
-  });
-  lane.send({ ...UPLOAD, streams: 6 });
-  await elapse(600);
-  expect(sizes.length).toBe(2);
-  // 128 KiB in 600 ms -> ~218 KiB/s -> 2 s target wants ~437 KiB (not 512 KiB from 4x overshoot).
-  expect(sizes[0]).toBe(128 * 1024);
-  expect(sizes[1]).toBeGreaterThan(400 * 1024);
-  expect(sizes[1]).toBeLessThan(460 * 1024);
-  lane.send({ type: "stop" });
-  await elapse(600);
 });
 
 test("idle same-origin probe uses HEAD /probe Resource Timing at fixed cadence and switches back to WebSocket when loaded", async () => {

@@ -463,10 +463,6 @@ export class Page {
     const driver = await this.init();
     await within(`pressing ${key}`, driver.press(key), 10_000);
   }
-  async touch(phase: "start" | "move" | "end", x = 0, y = 0) {
-    const driver = await this.init();
-    await within(`touch ${phase}`, driver.touch(phase, x, y), 10_000);
-  }
   async evaluate<T>(fn: ((arg: any) => T) | string, arg?: unknown): Promise<T> {
     const driver = await this.init();
     const source = typeof fn === "string" ? fn : `(${fn})(${encode(arg)})`;

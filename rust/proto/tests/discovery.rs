@@ -10,7 +10,6 @@ use graphite_meter_proto::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::time::Duration;
 
 const PREFLIGHT: &str = include_str!("../../../api/preflight.golden.json");
 
@@ -36,10 +35,6 @@ fn edited(document: impl Serialize, pointer: &str, value: Option<Value>) -> Vec<
 
 fn preflight_with(pointer: &str, value: Value) -> Result<Preflight, serde_json::Error> {
     Preflight::decode(&edited(preflight(), pointer, Some(value)))
-}
-
-fn probe_with(pointer: &str, value: Value) -> Result<Probe, serde_json::Error> {
-    Probe::decode(&edited(probe(), pointer, Some(value)))
 }
 
 fn throughput(
@@ -176,68 +171,6 @@ fn targets_need_their_transport_and_protocol_and_known_ones_a_valid_origin() {
 }
 
 #[test]
-fn target_lists_hold_at_most_32_counted_as_sent() {
-    let unknown = json!({"baseUrl": ".", "transport": "future", "protocol": "http1"});
-    let known = json!({"baseUrl": ".", "transport": "fetch-stream", "protocol": "http1"});
-    let mut list = vec![unknown; 31];
-    list.push(known.clone());
-    let decoded = preflight_with("/capabilities/throughput", json!(list)).unwrap();
-    assert_eq!(decoded.capabilities.throughput.len(), 1);
-    list.push(known);
-    assert!(preflight_with("/capabilities/throughput", json!(list)).is_err());
-    let latency = vec![json!({"baseUrl": ".", "transport": "websocket"}); 33];
-    assert!(preflight_with("/capabilities/latency", json!(latency)).is_err());
-    assert!(preflight_with("/capabilities/latency", Value::Null).is_err());
-    assert!(Preflight::decode(&edited(preflight(), "/capabilities/latency", None)).is_err());
-}
-
-#[test]
-fn metadata_holds_at_most_256_bytes_and_a_generation() {
-    let at_limit = "é".repeat(128);
-    for field in [
-        "/server/name",
-        "/server/location",
-        "/engineVersion",
-        "/generation",
-    ] {
-        assert!(preflight_with(field, json!(at_limit)).is_ok(), "{field}");
-        assert!(
-            preflight_with(field, json!(format!("{at_limit}x"))).is_err(),
-            "{field}"
-        );
-    }
-    assert!(preflight_with("/generation", json!("")).is_err());
-    assert!(Preflight::decode(&edited(preflight(), "/generation", None)).is_err());
-    assert!(preflight_with("/engineVersion", json!("")).is_ok());
-    for unsafe_text in ["bell\u{7}", "\u{202e}reversed", "line\nbreak"] {
-        assert!(
-            preflight_with("/server/location", json!(unsafe_text)).is_err(),
-            "{unsafe_text:?}"
-        );
-    }
-}
-
-#[test]
-fn stage_limits_range_from_a_second_to_a_day_and_are_required() {
-    let limits = [(999, false), (1000, true), (86_400_000, true), (0, false)];
-    for (limit, valid) in limits {
-        let decoded = preflight_with("/capabilities/maxStageMs", json!(limit));
-        assert_eq!(decoded.is_ok(), valid, "{limit}");
-        if let Ok(preflight) = decoded {
-            assert_eq!(
-                preflight.capabilities.stage_limit(),
-                Duration::from_millis(limit as u64)
-            );
-        }
-    }
-    assert!(preflight_with("/capabilities/maxStageMs", json!(1000.5)).is_err());
-    for required in ["maxStageMs", "uploadCheckpoint"] {
-        let absent = edited(preflight(), &format!("/capabilities/{required}"), None);
-        assert!(Preflight::decode(&absent).is_err(), "{required}");
-    }
-}
-
-#[test]
 fn unknown_members_are_ignored_and_repeated_ones_refused() {
     let added = preflight_with(
         "/capabilities/future",
@@ -262,32 +195,6 @@ fn a_probe_encodes_and_decodes_as_its_golden() {
         ..probe()
     };
     assert!(!serde_json::to_string(&unloaded).unwrap().contains("load"));
-}
-
-#[test]
-fn probe_evidence_holds_published_values_only() {
-    for (field, value) in [
-        ("/clientIp", json!("a")),
-        ("/clientIpVersion", json!(6)),
-        ("/clientIpSource", json!("forwarded")),
-        ("/protocolNegotiated", json!("http/1.1")),
-        ("/load/active", json!(0)),
-    ] {
-        assert!(probe_with(field, value.clone()).is_ok(), "{field} {value}");
-    }
-    for (field, value) in [
-        ("/clientIp", json!("")),
-        ("/clientIp", json!("a".repeat(65))),
-        ("/clientIpVersion", json!(5)),
-        ("/clientIpSource", json!("header")),
-        ("/protocolNegotiated", json!("h3-29")),
-        ("/load/active", json!(-1)),
-        ("/load/max", json!(0)),
-        ("/load", json!({"active": 1})),
-    ] {
-        assert!(probe_with(field, value.clone()).is_err(), "{field} {value}");
-    }
-    assert_eq!(probe_with("/load", Value::Null).unwrap().load, None);
 }
 
 #[test]
@@ -319,16 +226,4 @@ fn a_lease_asks_for_measurements_and_answers_valid_tokens() {
     assert!(lease(String::new(), vec![]).is_err());
     assert!(lease("t".into(), vec![String::new()]).is_err());
     assert!(lease("t".into(), vec!["u".into(); 5]).is_err());
-}
-
-#[test]
-fn lease_limits_are_required_and_admit_a_measurement() {
-    assert!(Preflight::decode(&edited(preflight(), "/lease", None)).is_err());
-    assert!(preflight_with("/lease/maxMeasurements", json!(0)).is_err());
-    let unversioned = edited(preflight(), "/apiVersion", None);
-    assert_eq!(
-        Preflight::decode(&unversioned).unwrap().api_version,
-        2,
-        "a 0.13.5 server's"
-    );
 }

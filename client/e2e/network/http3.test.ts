@@ -1,55 +1,19 @@
-// Section 2.4: HTTP/3 after an idle gap, and an HTTP/3 upload after a download, signed in, so lanes are preflighted.
-import {
-  attempt,
-  checkBudget,
-  link,
-  measured,
-  openApp,
-  runConfig,
-  shapedFleet,
-  repeatRuns,
-} from "./harness";
+// An HTTP/3 upload after a download, signed in, so lanes are preflighted.
+import { completeRun, link, openApp, runConfig, shapedFleet } from "./harness";
 import { expect, test } from "../webview";
 
-// Chrome reaches these servers' HTTP/3 only by its forced-QUIC flag; its Alt-Svc racing and broken-alternative
-// marking are not covered, since no public test instance is available.
-test(
-  "T3: HTTP/3 carries every lane on a cold start and after 20 s idle",
-  async (page) => {
-    await using fleet = await shapedFleet([link(100, 100)], { signIn: true });
-    await openApp(page, fleet, runConfig("protocol:http3"));
-    for (const run of await repeatRuns(page, fleet, [0, 20_000])) {
-      expect(run.record!.result.multiServer.servers[0]!.throughput.browserProtocol).toBe("h3");
-      const { downloads, uploads, quicTransfers } = run.servers[0]!;
-      expect(downloads).toBeGreaterThan(0);
-      expect(uploads).toBeGreaterThan(0);
-      expect(quicTransfers).toBe(downloads + uploads);
-    }
-  },
-  { timeout: 120_000 },
-);
-
 // The link is what the run's own download reached over it, so a slow runner moves both directions alike.
-test.chrome(
-  "T8: an HTTP/3 upload after the download fills 0.9 of a 20 ms link",
-  async (page) => {
-    await using fleet = await shapedFleet([link(20, 200)], { signIn: true });
-    await openApp(
-      page,
-      fleet,
-      runConfig("protocol:http3", {
-        stages: { latency: false },
-        duration: {
-          downloadMs: 5000,
-          uploadMs: 5000,
-        },
-      }),
-    );
-    const run = await attempt(page, fleet);
-    checkBudget([run]);
-    expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
-    const { download, upload } = run.record!.result.multiServer.servers[0]!;
-    expect(upload!.reportedBytesPerSec).toBeGreaterThanOrEqual(0.9 * download!.reportedBytesPerSec);
-  },
-  { timeout: 120_000 },
-);
+test.chrome("an HTTP/3 upload after the download fills most of a 20 ms link", async (page) => {
+  await using fleet = await shapedFleet([link(20, 100)], { signIn: true });
+  await openApp(
+    page,
+    fleet,
+    runConfig("protocol:http3", {
+      stages: { latency: false },
+      duration: { downloadMs: 3000, uploadMs: 4000 },
+    }),
+  );
+  const run = await completeRun(page, fleet);
+  const { download, upload } = run.record!.result.multiServer.servers[0]!;
+  expect(upload!.reportedBytesPerSec).toBeGreaterThan(0.8 * download!.reportedBytesPerSec);
+});

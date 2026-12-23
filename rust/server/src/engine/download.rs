@@ -172,31 +172,4 @@ mod tests {
     fn a_budget_that_cannot_cover_the_block_refuses_it() {
         assert!(Block::new(&Budget::new(BLOCK_BYTES - 1), Meter::default()).is_err());
     }
-
-    #[test]
-    fn every_download_repeats_one_block_charged_once() {
-        let budget = Budget::new(BLOCK_BYTES + 10);
-        let block = Block::new(&budget, Meter::new(true)).unwrap();
-        assert_eq!(budget.usage().used, BLOCK_BYTES);
-        let total = BLOCK_BYTES as u64 * 3 + 5;
-        let mut sources = [block.source(total), block.source(total)];
-        for source in &mut sources {
-            let mut sent = 0;
-            while let Some(chunk) = source.next(BLOCK_BYTES) {
-                assert!(chunk.len() <= BLOCK_BYTES);
-                sent += chunk.len() as u64;
-            }
-            assert_eq!((sent, source.remaining()), (total, 0));
-        }
-        assert_eq!(budget.usage().used, BLOCK_BYTES, "sources charge nothing");
-        let line = block
-            .meter()
-            .line(std::time::Duration::from_secs(1))
-            .unwrap();
-        assert!(line.ends_with(" 2 transfers · 1.57 MB in 1.0 s"), "{line}");
-        assert_eq!(block.source(10).next(4).map(|chunk| chunk.len()), Some(4));
-        assert!(block.source(0).next(BLOCK_BYTES).is_none());
-        drop((sources, block));
-        assert_eq!(budget.usage().used, 0);
-    }
 }

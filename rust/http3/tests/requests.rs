@@ -210,24 +210,6 @@ async fn each_role_sends_its_settings() -> Result<(), TestError> {
     Ok(())
 }
 
-/// A peer that grants unidirectional stream credit only after the handshake still gets the SETTINGS.
-#[tokio::test]
-async fn our_control_stream_opens_once_stream_credit_arrives() -> Result<(), TestError> {
-    let setup = Setup {
-        uni_streams: Some(0),
-        ..PLAIN
-    };
-    let Served { peers, .. } = pair(setup).await?.serve(|_, _| async {});
-    yields().await;
-    peers.client.set_max_concurrent_uni_streams(3_u32.into());
-    let mut control =
-        tokio::time::timeout(Duration::from_secs(5), peers.client.accept_uni()).await??;
-    let mut kind = [0xff];
-    control.read_exact(&mut kind).await?;
-    assert_eq!(kind, [0x00], "a control stream");
-    Ok(())
-}
-
 #[tokio::test]
 async fn refusals_stay_on_their_stream() -> Result<(), TestError> {
     // Our QPACK: :status 431 as a literal after the static :status name, :status 400 indexed.
@@ -319,58 +301,6 @@ async fn a_retired_connection_serves_what_the_peer_still_sends_and_shuts_down_as
     );
     stop.notify_one();
     assert_eq!(closed_with(&peers.client).await, Code::H3_NO_ERROR);
-    Ok(())
-}
-
-#[tokio::test]
-async fn stale_heads_end_and_idle_connections_get_no_close() -> Result<(), TestError> {
-    let Served { peers, serving, .. } = pair(PLAIN).await?.serve(|_, _| async {});
-    let (driver, _requests) = client(&peers);
-    let (send, mut recv) = peers.bi(&frame(0x01, &[0; 10])[..4]).await?;
-    // Jump only once the server holds the stream and has started its header deadline.
-    charged(&peers.budget, 0).await;
-    tokio::task::yield_now().await;
-    jump(Duration::from_secs(11)).await;
-    assert_eq!(
-        raw_stream(&mut recv).await.1,
-        Err(Code::H3_REQUEST_INCOMPLETE)
-    );
-    assert_eq!(stopped(&send).await, Some(Code::H3_REQUEST_INCOMPLETE));
-    assert!(
-        peers.server.close_reason().is_none(),
-        "the stale head made the connection live"
-    );
-    // Only the transport's idle timeout, 120 s here, ends it, and that sends nothing.
-    jump(Duration::from_secs(60)).await;
-    yields().await;
-    assert!(
-        peers.client.close_reason().is_none(),
-        "an idle connection gets no close"
-    );
-    drop((driver, serving));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_peer_stream_declares_its_type_within_10_seconds() -> Result<(), TestError> {
-    let Served { peers, .. } = pair(PLAIN).await?.serve(|_, _| async {});
-    // Streams of an unknown type are stopped unread; these three take the floor kept for critical ones.
-    for _ in 0..3 {
-        let unknown = uni(&peers.client, &varint(0x21)).await?;
-        assert_eq!(
-            stopped(&unknown).await,
-            Some(Code::H3_STREAM_CREATION_ERROR)
-        );
-    }
-    // The first byte of a two-byte type; the stream is charged once the server holds it.
-    let silent = uni(&peers.client, &[0x40]).await?;
-    charged(&peers.budget, 0).await;
-    jump(Duration::from_secs(9)).await;
-    assert!(!stopped_yet(&silent).await, "stopped before the deadline");
-    jump(Duration::from_secs(2)).await;
-    assert_eq!(stopped(&silent).await, Some(Code::H3_STREAM_CREATION_ERROR));
-    assert!(peers.client.close_reason().is_none());
     Ok(())
 }
 

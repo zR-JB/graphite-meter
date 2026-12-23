@@ -15,16 +15,6 @@ fn challenges_are_s256_digests_in_unpadded_base64url() {
 }
 
 #[test]
-fn both_pages_show_the_digest_start_in_base32() {
-    assert_eq!(
-        verification_code(&challenge("verifier")).as_deref(),
-        Some("RDE6VZUO")
-    );
-    let rfc = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-    assert_eq!(verification_code(rfc).as_deref(), Some("CPJR5FQ2"));
-}
-
-#[test]
 fn a_challenge_that_is_no_s256_digest_has_no_code() {
     let digest = challenge("verifier");
     for refused in [

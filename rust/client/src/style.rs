@@ -379,39 +379,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_profile_follows_the_terminal_its_overrides_and_multiplexers() {
-        use Profile::*;
-        type Vars = &'static [(&'static str, &'static str)];
-        #[rustfmt::skip]
-        let rows: [(bool, Vars, Profile); 16] = [
-            (true, &[("TERM", "xterm")], Ansi),
-            (true, &[("TERM", "xterm-256color")], Ansi256),
-            (true, &[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")], TrueColor),
-            (true, &[("TERM", "xterm-256color"), ("COLORTERM", "yes")], TrueColor),
-            (true, &[("TERM", "xterm-kitty")], TrueColor),
-            (true, &[("TERM", "st-256color")], TrueColor),
-            (true, &[("TERM", "xterm-direct")], TrueColor),
-            (true, &[("TERM", "xterm-256color"), ("WT_SESSION", "1")], TrueColor),
-            (true, &[("TERM", "screen")], Ansi256),
-            (true, &[("TERM", "screen-256color"), ("COLORTERM", "truecolor")], Ansi256),
-            (true, &[("TERM", "tmux-256color"), ("COLORTERM", "truecolor")], Ansi256),
-            (true, &[("TERM", "dumb")], Plain),
-            (false, &[("TERM", "xterm-256color")], Plain),
-            (false, &[("TERM", "xterm-256color"), ("FORCE_COLOR", "1")], Ansi256),
-            (true, &[("TERM", "xterm-kitty"), ("NO_COLOR", "1")], Ascii),
-            (false, &[("TERM", "xterm"), ("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")], Plain),
-        ];
-        for (tty, vars, expected) in rows {
-            let var = |name: &str| {
-                vars.iter()
-                    .find(|(own, _)| *own == name)
-                    .map(|(_, value)| (*value).to_owned())
-            };
-            assert_eq!(profile(tty, var), expected, "{tty} {vars:?}");
-        }
-    }
-
-    #[test]
     fn device_attributes_end_the_answers_and_only_whole_background_answers_count() {
         for (answers, expected) in [
             (

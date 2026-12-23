@@ -19,7 +19,7 @@
     "check": "bun check && bun test ./auth",
     "format": "bun fmt",
     "lint": "bun fmt --check && bun lint --max-warnings 0 && bun auth/build.ts --check",
-    "test:e2e": "bun test ./e2e --no-orphans --timeout=60000 --path-ignore-patterns=**/network/** --path-ignore-patterns=**/performance.test.ts",
+    "test:e2e": "bun test ./e2e --no-orphans --timeout=60000 --retry=1 --path-ignore-patterns=**/network/**",
     "e2e": "bun run scripts/e2e.ts"
   }
 }

@@ -23,7 +23,7 @@ export interface Launch {
 }
 
 /**
- * The network group's servers: an address each, so loopback's queues tell them apart, and fixed ports for Chrome's
+ * The network scenarios' servers: an address each, so loopback's queues tell them apart, and fixed ports for Chrome's
  * QUIC flag. Their clear HTTP listens on ::1, which reaches them from an address other than the browser's.
  */
 export const NETWORK_FLEET: Server[] = [11, 12, 13, 14].map((n, i) => {

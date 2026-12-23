@@ -12,11 +12,17 @@ import argparse
 import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
+import tempfile
+import time
+import urllib.request
+from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
-
-from rust.interop.fixture import Fixture, Server
 
 from .ci.workspace import load
 from .legal.rust import PGO, PROFILES, pgo_profile, remap_flags
@@ -56,10 +62,61 @@ def wrapped(binary: Path, runner: list[str], directory: Path) -> Path:
     return wrapper
 
 
-def transfer(client: Path, server: Server, listener: str, direction: str, seconds: int, *extra: str) -> None:
+def free_port() -> int:
+    """A loopback port free for both TCP and UDP, as HTTP/3 and its companion share one."""
+    while True:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp, socket.socket() as tcp:
+            udp.bind(("127.0.0.1", 0))
+            try:
+                tcp.bind(udp.getsockname())
+            except OSError:
+                continue
+            return udp.getsockname()[1]
+
+
+@contextmanager
+def serving(binary: Path, directory: Path) -> Generator[dict[str, str]]:
+    """Runs the server on fresh loopback ports and yields each listener's origin; it must then stop cleanly, as an
+    instrumented server writes its profile on exit."""
+    cert, key = directory / "cert.pem", directory / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                    "-days", "10", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                    "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+    ports = {name: free_port() for name in ("H1", "H1_TLS", "H2", "H3")}
+    environment = {name: value for name, value in os.environ.items() if not name.startswith(("GM_", "MIMALLOC_"))}
+    environment |= {f"GM_{name}_ADDR": f"127.0.0.1:{port}" for name, port in ports.items()}
+    environment |= {"GM_TLS_CERT": str(cert), "GM_TLS_KEY": str(key),
+                    # The transfers of a check share one client address.
+                    "GM_MAX_ACTIVE_MEASUREMENTS_PER_CLIENT": "128"}
+    log = directory / "server.log"
+    with log.open("w") as output:
+        process = subprocess.Popen([str(binary)], env=environment, stdout=output, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(300):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{ports['H1']}/probe", timeout=1).close()
+                break
+            except OSError:
+                if process.poll() is not None:
+                    break
+                time.sleep(0.05)
+        yield {"http1": f"http://127.0.0.1:{ports['H1']}", "http1-tls": f"https://127.0.0.1:{ports['H1_TLS']}",
+               "http2": f"https://127.0.0.1:{ports['H2']}", "http3": f"https://127.0.0.1:{ports['H3']}"}
+        process.send_signal(signal.SIGINT)
+        if process.wait(timeout=10):
+            sys.exit(f"server exited {process.returncode}")
+    except BaseException:
+        print(log.read_text(), file=sys.stderr)
+        raise
+    finally:
+        process.kill()
+        process.wait()
+
+
+def transfer(client: Path, origins: dict[str, str], listener: str, direction: str, seconds: int, *extra: str) -> None:
     protocol = "http1" if listener.startswith("http1") else listener
-    command = [str(client), "--report", "--insecure", "--url", server.origin("http1"), "--stages", direction,
-               "--streams", "4", "--throughput-origin", server.origin(listener), "--throughput-protocol", protocol,
+    command = [str(client), "--report", "--insecure", "--url", origins["http1"], "--stages", direction,
+               "--streams", "4", "--throughput-origin", origins[listener], "--throughput-protocol", protocol,
                "--throughput-transport", "fetch-stream", "--warmup", "500ms", f"--{direction}-duration",
                f"{seconds}s", *extra]
     # Training wants the code paths, not a measurement: an emulated TUI and server can miss the client's 1.5 s upload
@@ -73,14 +130,17 @@ def transfer(client: Path, server: Server, listener: str, direction: str, second
     sys.exit(f"training {listener} {direction} failed:\n{run.stdout[-2000:]}{run.stderr[-2000:]}")
 
 
-def training(server_binary: Path, client: Path, runner: list[str], seconds: int) -> None:
-    fixture = Fixture("pgo-")
-    server_binary, client = (wrapped(binary, runner, fixture.directory) for binary in (server_binary, client))
-    with fixture.server(server_binary, "train") as server:
-        for listener, direction in TRAINING:
-            transfer(client, server, listener, direction, seconds, "--skip-loaded-latency=false")
-        transfer(client, server, "http3", "download", seconds, "--skip-loaded-latency=false", "--loaded-ping",
-                 "reply-driven", "--latency-transport", "webtransport", "--latency-origin", server.origin("http3"))
+def training(server: Path, client: Path, runner: list[str], seconds: int, at_once: int = 1) -> None:
+    with tempfile.TemporaryDirectory(prefix="pgo-") as directory:
+        server, client = (wrapped(binary, runner, Path(directory)) for binary in (server, client))
+        with serving(server, Path(directory)) as origins, ThreadPoolExecutor(at_once) as pool:
+            runs = [pool.submit(transfer, client, origins, listener, direction, seconds, "--skip-loaded-latency=false")
+                    for listener, direction in TRAINING]
+            runs.append(pool.submit(transfer, client, origins, "http3", "download", seconds,
+                                    "--skip-loaded-latency=false", "--loaded-ping", "reply-driven",
+                                    "--latency-transport", "webtransport", "--latency-origin", origins["http3"]))
+            for run in runs:
+                run.result()
 
 
 def train(target: str, profile: str, runner: list[str]) -> Path:
@@ -118,7 +178,7 @@ def main() -> None:
     parser.add_argument("--runner", default="", help="a command that runs the target's binaries")
     args = parser.parse_args()
     if args.check is not None:
-        training(args.check / "graphite-meter-server", args.check / "graphite-meter-client", [], 1)
+        training(args.check / "graphite-meter-server", args.check / "graphite-meter-client", [], seconds=1, at_once=3)
         print(f"PGO training transfers ran with {args.check}")
         return
     workspace = load(ROOT)

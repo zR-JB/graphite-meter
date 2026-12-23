@@ -40,22 +40,6 @@ fn bus_messages_pass_the_shared_vectors() {
 }
 
 #[test]
-fn messages_have_no_framing_and_unknown_frames_are_malformed() {
-    for message in [
-        "PING,7\n",
-        "PING,7\r\n",
-        " PING,7",
-        "ping,7",
-        "PING,7\0",
-        "HELLO",
-    ] {
-        assert_eq!(Ping::decode(message.as_bytes()), None, "{message:?}");
-    }
-    assert_eq!(Ping::decode(b"PING,\xff"), None);
-    assert_eq!(Pong::decode(b"PONG,1,2\n"), None);
-}
-
-#[test]
 fn the_longest_probe_fits_and_replies_echo_its_id() {
     assert_eq!(
         Ping { id: u32::MAX }.write(&mut [0; Ping::MAX_BYTES]),

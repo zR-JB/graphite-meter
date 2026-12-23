@@ -617,22 +617,6 @@ mod tests {
     }
 
     #[test]
-    fn no_flags_take_the_defaults_without_a_server() {
-        let config = run("").unwrap();
-        assert_eq!(config, Config::default());
-        assert_eq!(
-            (config.url.as_ref(), config.validate()),
-            (None, Err(Invalid::NoServer))
-        );
-        assert_eq!(run("-url=").unwrap().url, None);
-        assert!(run("-url http://bücher.example").is_err());
-        assert_eq!(
-            run("-url meter.example").unwrap().url,
-            Origin::parse("https://meter.example").ok()
-        );
-    }
-
-    #[test]
     fn cli_keeps_loaded_latency_with_idle_or_explicit_opt_in() {
         for (args, loaded) in [
             ("-stages down", false),

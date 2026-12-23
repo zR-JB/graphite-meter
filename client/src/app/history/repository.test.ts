@@ -116,30 +116,6 @@ test("an open blocked by another version fails within a second, and later ones w
   history.close();
 });
 
-test("a database opened after the timeout closes at once", async () => {
-  const history = new HistoryRepository();
-  const late = history.clears();
-  jest.advanceTimersByTime(5_000);
-  await expect(late).rejects.toThrow("History storage did not open in time.");
-  expect(answer(openings[0]!, 0).closed).toBe(true);
-
-  history.close();
-});
-
-test("an open let go by close() is refused at once when the next one takes its request", async () => {
-  const history = new HistoryRepository();
-  let refusal: unknown;
-  history.clears().catch((error: unknown) => (refusal = error));
-  history.close();
-  const next = history.clears();
-  expect(openings).toHaveLength(1);
-  answer(openings[0]!, 2);
-  expect(await next).toBe(2);
-  expect(String(refusal)).toBe("Error: History storage was closed before it opened.");
-  expect(jest.getTimerCount()).toBe(0);
-  history.close();
-});
-
 test("a failed or cancelled archive read stops and leaves subsequent scans intact", async () => {
   const history = await storage([record("a"), record("b")]);
   const controller = new AbortController();

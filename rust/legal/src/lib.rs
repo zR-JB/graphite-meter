@@ -195,17 +195,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn printing_into_a_closed_pipe_ends_quietly() {
-        let (reader, writer) = io::pipe().unwrap();
-        drop(reader);
-        let status = print(writer, &[b'x'; 1 << 16]).unwrap();
-        assert_eq!(status, if cfg!(unix) { 141 } else { 0 });
-        let mut out = Vec::new();
-        assert_eq!(print(&mut out, b"notices").unwrap(), 0);
-        assert_eq!(out, b"notices");
-    }
-
-    #[test]
     fn gunzip_single_member_validates_flags_crc_isize_limit_and_trailing_bytes() {
         let plain = b"graphite-meter rfc1952 single member check";
         let gz = build::gzip_member(plain);

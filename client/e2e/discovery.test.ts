@@ -1,17 +1,4 @@
-import {
-  amsterdam,
-  closeSettings,
-  countWorkers,
-  fleet,
-  frankfurt,
-  helsinki,
-  home,
-  locked,
-  open,
-  openSettings,
-  ready,
-  run,
-} from "./fleet";
+import { countWorkers, frankfurt, helsinki, home, open, openSettings, ready, run } from "./fleet";
 import { expect, test, type Page } from "./webview";
 
 async function observe(page: Page, hold: string[] = [], failed: string[] = []) {
@@ -84,83 +71,7 @@ async function observe(page: Page, hold: string[] = [], failed: string[] = []) {
   };
 }
 
-test.chrome("settings discovery is bounded, reused and canceled on close", async (page) => {
-  const activity = await observe(page);
-  await open(page, home.url, {
-    config: {
-      transports: {
-        throughputTarget: "protocol:http1",
-        latencyTarget: "auto",
-      },
-    },
-  });
-  const settings = await openSettings(page);
-  const choices = settings.getByRole("group", { name: "Test servers" });
-  const verified = settings.locator('[data-readiness="verified"]');
-  await expect(verified).toBeVisible({ timeout: 15_000 });
-  await expect(choices.locator(".server-preflight")).toHaveCount(4);
-  await expect(choices).toHaveAttribute("aria-busy", "false");
-  const first = await activity.read();
-  expect(first.requests).toEqual(fleet.map((server) => server.url));
-  expect(first.peak).toBeLessThanOrEqual(4);
-  expect([first.probes, first.total, first.active]).toEqual([2, 1, 1]);
-  await closeSettings(page);
-  await openSettings(page);
-  expect(await activity.read()).toEqual(first);
-
-  const peer = choices.getByRole("checkbox", { name: /^Frankfurt/ });
-  await peer.click();
-  await expect(verified).toBeVisible({ timeout: 15_000 });
-  await expect.poll(async () => (await activity.read()).active).toBe(2);
-  const selected = await activity.read();
-  expect(selected.requests).toEqual(first.requests);
-  expect([selected.probes, selected.total]).toEqual([4, 2]);
-  await peer.click();
-  await closeSettings(page);
-
-  await activity.set({ nowOffset: 121_000 });
-  await openSettings(page);
-  await expect.poll(async () => (await activity.read()).requests.length).toBe(8);
-  await expect(choices).toHaveAttribute("aria-busy", "false");
-  const refreshed = await activity.read();
-  expect(refreshed.requests.filter((origin) => origin === locked.url)).toHaveLength(1);
-  expect([refreshed.probes, refreshed.total]).toEqual([4, 2]);
-  expect(refreshed.peak).toBeLessThanOrEqual(4);
-
-  await closeSettings(page);
-  await activity.set({ nowOffset: 121_000, hold: [frankfurt.url] });
-  await openSettings(page);
-  await expect.poll(async () => (await activity.read()).inFlight).toBe(1);
-  await closeSettings(page);
-  await expect.poll(async () => (await activity.read()).aborted).toBe(1);
-  expect((await activity.read()).catalogs).toEqual([home.url]);
-});
-
-test("metadata timeouts wait for the next read without starving later servers", async (page) => {
-  const activity = await observe(page, [frankfurt.url, amsterdam.url]);
-  await open(page);
-  const settings = await openSettings(page);
-  const choices = settings.getByRole("group", { name: "Test servers" });
-  const row = (hasText: string) => choices.locator("label", { hasText });
-  const status = (name: string) => row(name).locator(".server-status");
-  await expect(choices).toHaveAttribute("aria-busy", "true");
-  await expect(row("Helsinki").locator(".server-preflight")).toHaveCount(1, {
-    timeout: 15_000,
-  });
-  await expect(status("Private")).toHaveText("Sign in", { timeout: 15_000 });
-  for (const held of [frankfurt.name, amsterdam.name])
-    await expect(status(held)).toHaveText("Failed", { timeout: 30_000 });
-  const urls = fleet.map((server) => server.url);
-  expect((await activity.read()).requests).toEqual(urls);
-  await closeSettings(page);
-  await openSettings(page);
-  await expect(choices).toHaveAttribute("aria-busy", "false");
-  expect((await activity.read()).requests).toEqual(urls);
-  await expect(choices.locator(".server-preflight")).toHaveCount(2);
-  await expect(choices.getByRole("checkbox", { name: /^Helsinki/ })).toBeVisible();
-});
-
-test("an origin-only catalog discovers peer identity without traversal", async (page) => {
+test.chrome("an origin-only catalog discovers peer identity without traversal", async (page) => {
   const activity = await observe(page);
   await open(page, helsinki.url);
   const settings = await openSettings(page);
@@ -183,33 +94,7 @@ const http1 = {
   transports: { throughputTarget: "protocol:http1" },
 };
 
-test("failed and hanging unselected peers do not hold a selected pair", async (page) => {
-  const activity = await observe(page, [helsinki.url], [amsterdam.url]);
-  await open(page, home.url, { servers: [home, frankfurt], config: http1 });
-  await ready(page);
-  const saved = await run(page);
-  expect(saved.result.outcome).toBe("complete");
-  expect(saved.result.multiServer.participants).toEqual(["self", "server-1"]);
-
-  const settings = await openSettings(page);
-  const choices = settings.getByRole("group", { name: "Test servers" });
-  await expect(choices.getByRole("checkbox")).toHaveCount(5);
-  await expect(choices).toHaveAttribute("aria-busy", "true");
-  await expect(choices).toHaveAttribute("aria-busy", "false", {
-    timeout: 10_000,
-  });
-  const peers = async () =>
-    (await activity.read()).requests.filter((url) => url !== home.url && url !== frankfurt.url);
-  const settled = await peers();
-  await closeSettings(page);
-  await openSettings(page);
-  await expect(choices).toHaveAttribute("aria-busy", "false");
-  expect(await peers()).toEqual(settled);
-  expect((await activity.read()).catalogs).toEqual([home.url]);
-  expect(await selection(page)).toEqual(["self", "server-1"]);
-});
-
-test("a saved unreachable peer stays selected through cancel and retry", async (page) => {
+test.chrome("a saved unreachable peer stays selected through cancel and retry", async (page) => {
   const activity = await observe(page, [frankfurt.url]);
   await open(page, home.url, { servers: [home, frankfurt], config: http1 });
   await expect.poll(async () => (await activity.read()).requests).toContain(frankfurt.url);

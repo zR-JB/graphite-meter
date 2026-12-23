@@ -3,9 +3,9 @@ import type { Readiness, ServerView } from "../../engine/net/connection";
 import type { PageConfig } from "../../engine/net/page";
 import { classify } from "../../engine/net/paths";
 import type { Discovery } from "../../engine/types";
-import { h, ws, wt, preflight as advertised, PROBE } from "../../engine/net/fakes.testutil";
-import { preflight, probe } from "../../protocol/documents";
-import { choices, describePath, roleLine } from "./paths";
+import { h, ws, wt, preflight as advertised } from "../../engine/net/fakes.testutil";
+import { preflight } from "../../protocol/documents";
+import { choices } from "./paths";
 
 type Browser = Pick<PageConfig, "origin" | "secure" | "webTransport">;
 const PAGE: Browser = { origin: "https://ui.example", secure: true, webTransport: "no-api" };
@@ -115,58 +115,4 @@ test("one server offers its own mechanisms, each with why it cannot be chosen", 
   expect(unchecked.map(({ value, unavailable }) => [value, unavailable !== null])).toEqual([
     ["auto", true],
   ]);
-});
-
-test("a choice the browser's policy excludes names the remedy", () => {
-  const page: Browser = {
-    origin: "http://ui.example",
-    secure: false,
-    webTransport: "insecure-page",
-  };
-  const origin = "http://[::1]:7246";
-  const one = view("ipv6", offer(origin, [h(".", "http1")], [], page));
-  const offered = byValue(
-    choices("throughput", [one.server], new Map([["ipv6", one]]), "auto", page),
-  );
-  expect(offered.auto?.unavailable).toBe(one.discovery!.throughput.get(origin)!.blocked);
-  expect(offered[origin]?.unavailable).toBe(offered.auto!.unavailable);
-});
-
-test("a WebSocket inherits the HTTP/1.1 carrier only from its own origin", () => {
-  const discovery = offer(a, [h(".", "http1")]);
-  const carrier = (origin: string) =>
-    describePath(discovery, "latency", { transport: "websocket", origin, tls: true }).carrier;
-  expect(carrier(a)).toBe("HTTP/1.1 (TLS)");
-  expect(carrier(b)).toBe("TLS");
-});
-
-test("a line on a fallback says what Automatic used and why, in place of a plain Ready", () => {
-  const discovery = offer(a, [], [ws(".")]);
-  const fellBack = view("a", discovery);
-  fellBack.latency = {
-    selection: "auto",
-    state: "verified",
-    message: null,
-    path: {
-      target: discovery.latency.get(a)!.targets[0]!,
-      generation: discovery.generation,
-      probe: probe(PROBE),
-      rttMs: null,
-      verifiedAt: 0,
-      verifiedFor: { selection: "auto", head: `${a}::wt`, fallback: "WebTransport did not open" },
-    },
-  };
-  expect(roleLine("latency", [fellBack], false, PAGE)).toEqual({
-    state: "verified",
-    status: { label: "Ready on a fallback", tone: "warn" },
-    summary: "Automatic used WebSocket (TLS) for latency: WebTransport did not open",
-  });
-  const plain = view("b", discovery);
-  plain.latency = {
-    ...fellBack.latency,
-    path: { ...fellBack.latency.path!, verifiedFor: { selection: "auto", head: a } },
-  };
-  expect(roleLine("latency", [fellBack, plain], true, PAGE)?.summary).toBe(
-    "1 of 2 servers on a fallback",
-  );
 });

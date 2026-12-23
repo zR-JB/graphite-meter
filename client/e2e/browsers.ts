@@ -16,8 +16,6 @@ export interface Driver {
   click(x: number, y: number): Promise<void>;
   hover(x: number, y: number): Promise<void>;
   press(key: string): Promise<void>;
-  /** One finger: down at a point, moved, then lifted. */
-  touch(phase: "start" | "move" | "end", x: number, y: number): Promise<void>;
   resize(width: number, height: number): Promise<void>;
   /** Runs before any page script in every document the view loads. */
   addInitScript(source: string): Promise<void>;
@@ -107,11 +105,6 @@ async function chromeDriver(events: DriverEvents): Promise<Driver> {
     click: (x, y) => view.click(x, y),
     hover: (x, y) => view.cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }),
     press: (key) => view.press(key),
-    touch: (phase, x, y) =>
-      view.cdp("Input.dispatchTouchEvent", {
-        type: `touch${phase[0]!.toUpperCase()}${phase.slice(1)}`,
-        touchPoints: phase === "end" ? [] : [{ x, y }],
-      }),
     resize: (width, height) => view.resize(width, height),
     addInitScript: (source) => view.cdp("Page.addScriptToEvaluateOnNewDocument", { source }),
     async clearStorage(origins) {
@@ -420,8 +413,7 @@ async function firefoxDriver(events: DriverEvents): Promise<Driver> {
   }
   const input = (source: object) =>
     bidi.send<void>("input.performActions", { context, actions: [source] });
-  const pointer = (actions: object[], pointerType = "mouse") =>
-    input({ type: "pointer", id: pointerType, parameters: { pointerType }, actions });
+  const pointer = (actions: object[]) => input({ type: "pointer", id: "mouse", actions });
   const move = (x: number, y: number) => ({
     type: "pointerMove",
     x: Math.round(x),
@@ -447,10 +439,6 @@ async function firefoxDriver(events: DriverEvents): Promise<Driver> {
           { type: "keyUp", value },
         ],
       });
-    },
-    touch(phase, x, y) {
-      const at = move(x, y);
-      return pointer(phase === "start" ? [at, down] : phase === "move" ? [at] : [up], "touch");
     },
     async resize(width, height) {
       viewport = { width, height };

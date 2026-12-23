@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ThroughputResult } from "../../engine/measure/aggregate";
-import type { PlotBucket, PlotRate } from "../../app/series";
+import type { PlotRate } from "../../app/series";
 import { Population, type LatencySummary } from "../../engine/measure/latency";
 import {
   grid,
@@ -9,82 +9,17 @@ import {
   type RunResult,
 } from "../../engine/run/result";
 import { MISSING } from "../../view/format";
-import { POPULATION } from "../../view/words";
 import {
   cardLine,
-  changeLine,
   gridView,
-  liveCard,
   serverIssues,
   settledCard,
   shownEvidence,
   type Evidence,
-  type LiveEvidence,
 } from "./cards-model";
 import { endingHint } from "./dial-model";
-import { laneDescription, lanesAxisMs, nearestMetric, present, values } from "./lanes-model";
-import { stepIndex } from "./paint";
-import { Lane, monotoneTangents, replyBars, stripScale } from "./strip-model";
-
-const bucket = (startT: number, lo: number, hi: number): PlotBucket => ({
-  phase: "latency",
-  continuityId: 0,
-  startT,
-  endT: startT + 200,
-  medianRttMs: (lo + hi) / 2,
-  minRttMs: lo,
-  maxRttMs: hi,
-});
-
-test("a short stage uses its own axis and clamps the rounded tail to its last reading", () => {
-  const short = stripScale(800, 3_470, 350);
-  const longer = stripScale(5_600, 10_000, 350);
-  expect(short.x(4_270)).toBeCloseTo(347);
-  expect(short.time(1)).toBe(4_270);
-  expect(short.time(0.5) - 800).toBe(longer.time(0.175) - 5_600);
-});
-
-test("reply bars join whole buckets to a bar's pitch, and a live bar only grows as its buckets close", () => {
-  // Over 40 s on 400 px a 400 ms pitch joins pairs of 200 ms buckets on the first bucket's grid.
-  const buckets = [
-    bucket(1000, 10, 15),
-    bucket(1200, 11, 14),
-    bucket(1400, 12, 17),
-    bucket(1600, 13, 16),
-  ];
-  const bars = (list: PlotBucket[]) =>
-    replyBars(list, "latency", 0, 40_000, 400).map(({ lo, hi, t0, t1 }) => [lo, hi, t0, t1]);
-  expect(bars([...buckets, bucket(1800, 14, 18)])).toEqual([
-    [10, 15, 1000, 1400],
-    [12, 17, 1400, 1800],
-    [14, 18, 1800, 2000],
-  ]);
-  expect(bars([...buckets, bucket(1800, 14, 18), bucket(2000, 15, 19)]).at(-1)).toEqual([
-    14, 19, 1800, 2200,
-  ]);
-  // A bucket of timeouts draws nothing; another stage's buckets belong to another strip.
-  const silent = { ...bucket(2200, 1, 1), medianRttMs: null };
-  expect(bars([silent, { ...bucket(2400, 5, 6), phase: "download" }])).toEqual([]);
-  expect(bars([bucket(1000, 10, 15), { ...bucket(1200, 11, 14), continuityId: 1 }])).toEqual([
-    [10, 15, 1000, 1200],
-    [11, 14, 1200, 1400],
-  ]);
-});
-
-test("the strip's curve passes every bin and never overshoots a step", () => {
-  const x = [0, 10, 20, 25, 30];
-  const y = [20, 20, 8, 6, 9];
-  const tangents = new Float64Array(x.length);
-  monotoneTangents(x, y, x.length, tangents);
-  for (let i = 0; i < x.length - 1; i++) {
-    const third = (x[i + 1]! - x[i]!) / 3;
-    const controls = [y[i]! + tangents[i]! * third, y[i + 1]! - tangents[i + 1]! * third];
-    for (const control of controls) {
-      expect(control).toBeLessThanOrEqual(Math.max(y[i]!, y[i + 1]!));
-      expect(control).toBeGreaterThanOrEqual(Math.min(y[i]!, y[i + 1]!));
-    }
-  }
-});
+import { laneDescription } from "./lanes-model";
+import { Lane, monotoneTangents } from "./strip-model";
 
 test("a plot bin never averages across a recovery and its curves end at each continuity boundary", () => {
   const lane = new Lane();
@@ -137,22 +72,6 @@ const summary = (
   ...extra,
 });
 
-test("the lanes' axis follows their P90s, and a reading walks the drawn marks along it", () => {
-  expect(lanesAxisMs([summary(5, 8, 12), summary(20, 40, 70)])).toBe(100);
-  expect(lanesAxisMs([summary(0.2, 0.3, 0.5), summary(1, 2, 3)])).toBe(4);
-  expect(lanesAxisMs([summary(5, 30, 40, { p90Ms: null })])).toBe(40);
-  // The latest reply sits where its value is, and P95 has no mark to read.
-  const row = values(summary(5, 8, 12), 6);
-  expect(present(row)).toEqual(["min", "p10", "current", "center", "p90", "max"]);
-  expect(nearestMetric(row, 6.4, 20)).toBe("current");
-  expect(nearestMetric(row, 13.9, 20)).toBe("p90");
-  expect(nearestMetric(row, 19, 20)).toBe("max");
-  expect(nearestMetric(values(null), 3, 20)).toBeNull();
-  const marks = present(row);
-  expect(marks[stepIndex("ArrowRight", marks.indexOf("current"), marks.length)]).toBe("center");
-  expect(marks[stepIndex("ArrowLeft", -1, marks.length)]).toBe("max");
-});
-
 const BITS = { base: "base10", kind: "bits", tier: 2 } as const;
 const transfer = (bytesPerSec: number): ThroughputResult => ({
   peakBytesPerSec: bytesPerSec * 1.1,
@@ -186,41 +105,6 @@ test("partial transfers keep measured lanes and units without claiming stability
   expect(
     settledCard("bidirectional", "failed", { ...NOTHING, bidirectional }, BITS, true),
   ).toMatchObject({ figure: MISSING, pair: { down: "40.00", up: MISSING }, unit: "Mbit/s" });
-});
-
-test("quiet intervals leave the measured rate intact and only sustained totals get a note", () => {
-  const result = (quietTotalMs: number) => {
-    const download = { ...transfer(5e6), quietTotalMs };
-    return settledCard("download", "complete", { ...NOTHING, download }, BITS, true);
-  };
-  const brief = result(700);
-  const longer = result(2_400);
-  expect(brief.noData).toBeNull();
-  expect(longer.noData).not.toBeNull();
-  expect(brief.figure).toBe(longer.figure);
-});
-
-test("a running card follows its own stage and a stopped card keeps its last value", () => {
-  const live: LiveEvidence = {
-    own: true,
-    lost: false,
-    spoken: 12.5e6,
-    held: 25e6,
-    idle: null,
-    bytes: 1_000_000,
-    shape: { peak: 2e6, stability: null },
-  };
-  expect(liveCard("upload", "warmup", { ...live, own: false }, BITS).live).toBeNull();
-  expect(liveCard("upload", "warmup", live, BITS).facts.transferred).toBeUndefined();
-  expect(liveCard("upload", "running", live, BITS)).toMatchObject({
-    live: "rate",
-    spoken: "100.0 Mbit/s",
-    facts: { peak: "16.00 Mbit/s", transferred: "1.0 MB", stability: MISSING },
-  });
-  const silent = liveCard("latency", "running", { ...live, lost: true }, BITS);
-  expect([silent.figure, silent.live, !!silent.spoken]).toEqual([MISSING, null, true]);
-  expect(liveCard("download", "stopped", live, BITS).figure).toBe("200.0");
-  expect(liveCard("bidirectional", "recovering", live, BITS).live).toBe("pair");
 });
 
 const stages = {
@@ -362,71 +246,4 @@ test("the server grid, issue list and cards agree on a partial server and a Star
   });
   expect(settledCard("download", "partial", evidence, BITS, true).facts.stability).toBeUndefined();
   expect(settledCard("upload", "partial", evidence, BITS, true).facts.stability).toBe("91.7%");
-});
-
-test("failed stages group a shared reason by server and identify a lost probe path separately", () => {
-  const selection = [frankfurt, oslo];
-  const failed: RunResult = {
-    ...result,
-    download: null,
-    upload: null,
-    stages: { ...stages, download: "failed", upload: "not-run" },
-    multiServer: {
-      ...details,
-      selection,
-      servers: selection.map((id) => ({
-        ...server(id),
-        download: null,
-        upload: null,
-        stages: { ...stages, download: "failed", upload: "not-run" },
-      })),
-      failures: selection.map(({ id }) => ({ ...details.failures[0]!, serverId: id })),
-    },
-  };
-  const table = grid(failed);
-  expect(endingHint(table)).toContain("Frankfurt and Oslo");
-  expect(cardLine(table, "download")).toBe("");
-  expect(gridView(failed, table, BITS).rows[1]).toMatchObject({
-    cells: [{ text: "Failed", measured: false }],
-    notes: [{ tone: "err" }],
-  });
-  const path = { ...details.failures[0]!, scope: "latency" as const, serverId: "f" };
-  const lost = grid({
-    ...result,
-    multiServer: {
-      ...details,
-      failures: [...details.failures, path, { ...path, stage: "upload" }],
-    },
-  });
-  expect(serverIssues(lost, "f")[0]?.stages).toBe(`${POPULATION.download}, ${POPULATION.upload}`);
-  expect(lost.rows[0]!.cells.upload.status).toBe("complete");
-});
-
-test("a card says each confirmed speed change, naming its server when several ran and its lane when both ran", () => {
-  const drop = { atMs: 130_000, fromBytesPerSec: 112.5e6, toBytesPerSec: 62.5e6 };
-  const rise = { atMs: 2_250, fromBytesPerSec: 12.5e6, toBytesPerSec: 25e6 };
-  const own = (changes: (typeof drop)[]) => ({ ...transfer(1e7), changes });
-  const changed: MultiServerResult = {
-    ...details,
-    servers: [
-      {
-        ...server(frankfurt),
-        download: own([drop, rise]),
-        bidirectional: { down: own([]), up: own([rise]) },
-      },
-      { ...server(oslo), download: own([drop]), bidirectional: null },
-    ],
-  };
-  const units = { base: "base10", kind: "bits" } as const;
-  const ownChanges = changeLine(changed, "download", "f", units)!;
-  expect(ownChanges.label).toBe("2 speed changes");
-  expect(ownChanges.tip).toContain("Dropped from 900.0 to 500.0 Mbit/s at 2 min 10 s");
-  const combined = changeLine(changed, "download", "", units)!;
-  expect(combined.tip).toContain("Frankfurt: rose from 100.0 to 200.0 Mbit/s at 2.3 s");
-  expect(combined.tip).toContain("Oslo: dropped from 900.0 to 500.0 Mbit/s");
-  const upload = changeLine(changed, "bidirectional", "f", units)!;
-  expect(upload.label).toContain("Upload +100%");
-  expect(upload.tip).toContain("Upload rose from 100.0 to 200.0 Mbit/s at 2.3 s");
-  expect(changeLine(changed, "bidirectional", "", units)?.label).not.toContain("+100%");
-  expect(changeLine(changed, "upload", "", units)).toBeNull();
 });

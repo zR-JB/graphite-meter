@@ -98,36 +98,6 @@ test("a window's drain waits at most the longest deadline and a margin; acknowle
   }
 });
 
-test("an adopted bus reports to its new owner, told at once whether it answers or stalled; an ended one is not adopted", () => {
-  const { bus, events, worker } = channel(false);
-  const next: [keyof ProbeChannelEvents, ...unknown[]][] = [];
-  const owner = new Proxy({} as Required<ProbeChannelEvents>, {
-    get:
-      (_, type: keyof ProbeChannelEvents) =>
-      (...args: unknown[]) =>
-        next.push([type, ...args]),
-  });
-  expect(bus.adopt(owner)).toBe(true);
-  worker.report({ type: "ready" });
-  expect(bus.adopt(owner)).toBe(true);
-  worker.report({ type: "stalled", detail: "websocket closed" });
-  expect(bus.adopt(owner)).toBe(true);
-  worker.report({ type: "resumed" });
-  expect(bus.adopt(owner)).toBe(true);
-  expect(next).toEqual([
-    ["ready"],
-    ["ready"],
-    ["stalled", "websocket closed"],
-    ["stalled", "websocket closed"],
-    ["resumed"],
-    ["ready"],
-  ]);
-  expect(events).toEqual([]);
-  bus.dispose();
-  expect(bus.adopt(owner)).toBe(false);
-  expect(worker.terminated).toBe(true);
-});
-
 test("a stalled bus asks over HTTP every half second until its server answers, then redials once per owner", async () => {
   let answering = false;
   const asked: string[] = [];

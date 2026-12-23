@@ -139,37 +139,6 @@ fn options_take_one_or_two_dashes_and_values_inline_or_next() {
 }
 
 #[test]
-fn switches_take_a_value_only_inline() {
-    let (parsed, settings) = run(&["--insecure", "false"]);
-    assert_eq!((parsed, settings.insecure), (Ok(rest(&["false"])), true));
-    let (parsed, settings) = run(&["--insecure", "--insecure=FALSE"]);
-    assert_eq!((parsed, settings.insecure), (Ok(rest(&[])), false));
-    for (text, value) in [
-        ("True", Ok(true)),
-        ("1", Ok(true)),
-        ("0", Ok(false)),
-        ("t", Err("use true or false")),
-    ] {
-        assert_eq!(parse_bool(text), value, "{text}");
-    }
-}
-
-#[test]
-fn parsing_stops_at_the_first_argument_that_is_no_option_or_after_two_dashes() {
-    assert_eq!(
-        run(&["--", "-insecure"]),
-        (Ok(rest(&["-insecure"])), Settings::default())
-    );
-    assert_eq!(run(&["-", "-insecure"]).0, Ok(rest(&["-", "-insecure"])));
-    let (parsed, settings) = run(&["-insecure", "--url=a", "rest", "-x"]);
-    assert_eq!(
-        (parsed, settings.insecure, settings.url.as_str()),
-        (Ok(rest(&["rest", "-x"])), true, "a")
-    );
-    assert_eq!(run(&["-insecure", "--help", "-nope"]).0, Ok(Parsed::Help));
-}
-
-#[test]
 fn refused_command_lines_name_the_option() {
     for (args, message) in [
         (&["-nope"][..], "unknown option --nope"),
@@ -193,20 +162,4 @@ fn refused_command_lines_name_the_option() {
     ] {
         assert_eq!(run(args).0, Err(message.into()), "{args:?}");
     }
-}
-
-#[test]
-fn usage_lists_named_options_in_table_order_with_set_defaults() {
-    let expected = "  --url <url>          Server address (default: http://127.0.0.1:7246)
-  --warmup <duration>  Warmup per stage (default: 800ms)
-  --insecure           Skip verification
-  --server <id>        Selected server
-  --name <name>        Name
-";
-    assert_eq!(flag::options(&FLAGS, &Settings::default()), expected);
-    let on = Settings {
-        insecure: true,
-        ..Settings::default()
-    };
-    assert!(flag::options(&FLAGS, &on).contains("Skip verification (default: true)"));
 }

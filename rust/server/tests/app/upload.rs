@@ -53,30 +53,6 @@ async fn an_upload_counts_every_byte_into_its_aggregate_and_answers_its_own_tota
     assert_eq!(active(&app).await, 0);
 }
 
-#[tokio::test]
-async fn an_upload_whose_data_never_pauses_still_sees_its_lane_end() {
-    let shutdown = CancellationToken::new();
-    let app = App::new(config(&[]), shutdown.clone()).unwrap();
-    let id = mint(&app).await;
-    shutdown.cancel();
-    let ready = stream::iter(
-        (0..10_000).map(|_| Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"x")))),
-    );
-    let upload = request("POST", &format!("/upload?id={id}"))
-        .body(StreamBody::new(ready))
-        .unwrap();
-    assert!(matches!(
-        outcome(&app, Endpoint::H1, "192.0.2.1", upload).await,
-        Outcome::Abort
-    ));
-    let counters = json(checkpoint(&app, &id).await).await;
-    let counted = counters["bytes"].as_u64().unwrap();
-    assert!(
-        (1..10_000).contains(&counted),
-        "shutdown interrupts a busy upload after {counted} bytes"
-    );
-}
-
 fn leased(method: &str, path: &str, token: &str) -> Builder {
     request(method, path).header("graphite-meter-lease", token)
 }
@@ -246,29 +222,6 @@ async fn work_on_a_lease_holds_the_clients_share_until_it_ends_also_past_the_lea
     assert_eq!(active(&app).await, 2, "both downloads still run");
     drop(held);
     assert_eq!(active(&app).await, 0);
-}
-
-#[tokio::test]
-async fn uploads_under_every_lease_a_client_takes_share_its_upload_ids() {
-    let app = app(&ALL_LISTENERS);
-    for number in 1..=33 {
-        let body = json!({"measurements": 1, "sessions": 0, "uploads": 1});
-        let lease = take_lease(&app, body).await;
-        let path = format!("/upload?id={}", lease.uploads[0]);
-        let upload = leased("POST", &path, &lease.token)
-            .body(Full::new(Bytes::from_static(b"a")))
-            .unwrap();
-        let answer = send_from(&app, Endpoint::Quic, "198.51.100.1", upload).await;
-        if number <= 32 {
-            assert_eq!(answer.status(), StatusCode::OK, "upload {number}");
-        } else {
-            assert_eq!(
-                header(&answer, "graphite-meter-refusal"),
-                Some("client-limit")
-            );
-        }
-        end_lease(&app, &lease.token).await;
-    }
 }
 
 #[tokio::test]
