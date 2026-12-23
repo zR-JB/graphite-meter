@@ -179,7 +179,10 @@ async fn an_upload_socket_counts_payload_alone_and_closes_with_its_upload() {
     let mut rest = Vec::new();
     lingering.read_to_end(&mut rest).await.unwrap();
     assert!(rest.is_empty(), "finalizing cuts a socket still open");
-    tokio::time::timeout(Duration::from_secs(1), flood).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(1), flood)
+        .await
+        .unwrap()
+        .unwrap();
     let counters = client
         .request(&format!("POST /upload/checkpoint?id={id}"), "")
         .await;
