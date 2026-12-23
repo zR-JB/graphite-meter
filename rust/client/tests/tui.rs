@@ -30,6 +30,7 @@ use ratatui_core::{
     buffer::{Buffer, Cell},
     layout::Rect,
 };
+use std::num::NonZero;
 use std::{
     assert_matches,
     sync::Arc,
@@ -866,7 +867,7 @@ fn a_settings_change_during_a_run_is_checked_once_the_run_ends() {
     let now = Instant::now();
     let mut app = running(&["a"], &[(Stage::Download, SECOND * 10)], now);
     press(&mut app, KeyCode::Char('s'), now);
-    let setting = find(&mut app, now, "Latency during transfers");
+    let setting = find(&mut app, now, "During transfers");
     click(&mut app, now, setting);
     press(&mut app, KeyCode::Char(' '), now);
     assert_eq!(app.tick(now + REST), [], "a check would replace the run");
@@ -888,21 +889,25 @@ fn invalid_settings_stay_editable_and_only_valid_values_reach_the_run() {
         press(app, KeyCode::Enter, now);
     };
     press(&mut app, KeyCode::Char('s'), now);
-    let streams = find(&mut app, now, "HTTP/1.1 stream limit");
+    let streams = find(&mut app, now, "Exact stream count");
     click(&mut app, now, streams);
     press(&mut app, KeyCode::Enter, now);
     typed(&mut app, "15");
     assert!(shows(&mut app, now, "1 to 14"));
     typed(&mut app, "3");
-    let warmup = find(&mut app, now, "Warmup  ");
-    click(&mut app, now, warmup);
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Up, now);
+    }
     press(&mut app, KeyCode::Enter, now);
-    typed(&mut app, "5");
-    assert!(shows(&mut app, now, "0s to 4s"));
+    typed(&mut app, "0.5");
+    assert!(shows(&mut app, now, "1s to"));
     typed(&mut app, "soon");
     assert!(shows(&mut app, now, "Use a time"));
     typed(&mut app, "1.5");
-    assert_eq!(checked(app.tick(now + REST)).streams.auto, 3);
+    assert_eq!(
+        checked(app.tick(now + REST)).streams.forced,
+        NonZero::new(3)
+    );
     press(&mut app, KeyCode::Esc, now);
     for name in ["Short", "Medium", "Long", "Custom"] {
         press(&mut app, KeyCode::Char('t'), now);
@@ -910,7 +915,7 @@ fn invalid_settings_stay_editable_and_only_valid_values_reach_the_run() {
     }
     assert_matches!(
         command(&press(&mut app, KeyCode::Char('r'), now + REST)),
-        Command::Run(config) if config.warmup == Duration::from_millis(1500) && config.streams.auto == 3
+        Command::Run(config) if config.duration(Stage::Bidirectional) == Duration::from_millis(1500) && config.streams.forced == NonZero::new(3)
     );
 }
 

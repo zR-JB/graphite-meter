@@ -5,7 +5,7 @@ use super::{
     paths::{LATENCY, THROUGHPUT},
 };
 use crate::{
-    config::{MAX_STREAMS, MAX_WARMUP},
+    config::MAX_STREAMS,
     format::{self, MISSING},
     model::Stage,
     text::{Line, Style},
@@ -22,11 +22,8 @@ pub enum Row {
     Protocol,
     Latency,
     Stage(Stage),
-    Warmup,
-    LoadedLatency,
     IdleCadence,
     LoadedCadence,
-    ForceStreams,
     Streams,
     Insecure,
     Reset,
@@ -34,7 +31,7 @@ pub enum Row {
 
 /// Each row in order carries the heading of the group it starts, the row, its label and what the sheet's foot says.
 #[rustfmt::skip]
-const ROWS: [(Option<&str>, Row, &str, &str); 18] = [
+const ROWS: [(Option<&str>, Row, &str, &str); 15] = [
     (Some("Server"), Row::Address, "Server address",
         "The Graphite Meter server to test, which lists its test servers. Enter edits it; a pasted address works too."),
     (None, Row::Remember, "Remember this server",
@@ -47,14 +44,11 @@ const ROWS: [(Option<&str>, Row, &str, &str); 18] = [
     (None, Row::Stage(Stage::Download), "Download", "Server to client."),
     (None, Row::Stage(Stage::Upload), "Upload", "Client to server, timed by the server as it receives."),
     (None, Row::Stage(Stage::Bidirectional), "Bidirectional", "Download and upload at once."),
-    (None, Row::Warmup, "Warmup", "Opens the connections before each stage; at least 10 round trips"),
-    (Some("Latency probes"), Row::LoadedLatency, "Latency during transfers",
-        "Measure round trips during each transfer. Select Latency under Test stages to see added latency."),
-    (None, Row::IdleCadence, "Idle probe interval",
+    (Some("Latency probes"), Row::IdleCadence, "Idle interval",
         "How often idle latency is probed: on each reply, or at a fixed interval."),
-    (None, Row::LoadedCadence, "Loaded probe interval", "How often latency is probed during transfers."),
-    (Some("Advanced"), Row::ForceStreams, "Exact stream count", "Off: each path picks its own. On: the count below everywhere."),
-    (None, Row::Streams, "HTTP/1.1 stream limit", "The most HTTP/1.1 streams per direction."),
+    (None, Row::LoadedCadence, "During transfers",
+        "How often latency is probed during transfers."),
+    (Some("Advanced"), Row::Streams, "Exact stream count", "Off: each path picks its own. On: this many per direction everywhere."),
     (None, Row::Insecure, "Skip TLS verification", "Accepts any certificate. Unsafe, and sign-in is refused."),
     (None, Row::Reset, "Reset settings", "Restores the defaults; keeps the server and its test servers."),
 ];
@@ -101,8 +95,8 @@ impl App {
     pub(super) fn flag(&self, row: Row) -> Option<bool> {
         match row {
             Row::Stage(stage) => Some(self.config.stages.contains(&stage)),
-            Row::LoadedLatency => Some(self.config.loaded_latency),
-            Row::ForceStreams => Some(self.config.streams.forced.is_some()),
+            Row::LoadedCadence => Some(self.config.loaded_latency),
+            Row::Streams => Some(self.config.streams.forced.is_some()),
             Row::Insecure => Some(self.config.insecure),
             Row::Remember => Some(self.remembering),
             _ => None,
@@ -135,7 +129,6 @@ impl App {
                 inert = !config.stages.contains(&stage);
                 format::stage_time(config.duration(stage))
             }
-            Row::Warmup => format::stage_time(config.warmup),
             Row::IdleCadence => {
                 inert = !config.stages.contains(&Stage::Latency);
                 format::cadence(config.ping)
@@ -144,13 +137,14 @@ impl App {
                 inert = !config.probes_transfers();
                 format::cadence(config.loaded_ping)
             }
-            Row::Streams => config.streams.shown().to_string(),
+            Row::Streams => config
+                .streams
+                .forced
+                .map_or_default(|count| count.to_string()),
             Row::Reset if matches!(self.overlay, Overlay::Resetting) => {
                 return Line::styled("Enter again resets", palette.warn);
             }
-            Row::Remember | Row::LoadedLatency | Row::ForceStreams | Row::Insecure | Row::Reset => {
-                String::new()
-            }
+            Row::Remember | Row::Insecure | Row::Reset => String::new(),
         };
         let style = if inert { palette.muted } else { palette.value };
         match self.flag(row) {
@@ -175,10 +169,6 @@ impl App {
             if let Some(heading) = heading {
                 sheet.heading(heading);
             }
-            let label = match row {
-                Row::Streams if self.config.streams.forced.is_some() => "Streams per direction",
-                _ => label,
-            };
             let value = match self.overlay.editor() {
                 Some(editor) if editor.row == row => editor.line(40, &self.palette),
                 _ => self.value(row),
@@ -213,21 +203,9 @@ impl App {
             }
             Row::Servers => help.push_str(&format!(" Enter picks up to {MAX_SELECTED}.")),
             Row::Stage(_) => help.push_str(" ←→ steps its time; Space switches it."),
-            Row::Warmup => {
-                help.push_str(&format!(
-                    ", up to {}. Never counted. ←→ ±100 ms.",
-                    format::stage_time(MAX_WARMUP)
-                ));
-            }
-            Row::Streams if self.config.streams.forced.is_some() => {
-                help = format!(
-                    "The streams every path opens per direction. ←→ ±1, from 1 to {MAX_STREAMS}."
-                );
-            }
-            Row::Streams => help.push_str(&format!(" ←→ ±1, from 1 to {MAX_STREAMS}.")),
-            Row::LoadedLatency | Row::Insecure | Row::ForceStreams => {
-                help.push_str(" Space switches it.");
-            }
+            Row::LoadedCadence => help.push_str(" ←→ steps it; Space switches it."),
+            Row::Streams => help.push_str(&format!(" ←→ ±1, up to {MAX_STREAMS}.")),
+            Row::Insecure => help.push_str(" Space switches it."),
             _ => {}
         }
         (help, self.palette.muted)

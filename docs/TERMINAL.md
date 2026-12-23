@@ -134,7 +134,7 @@ Click a transfer result or scroll over the gauge
 to choose its reading. Hold Shift to select text. Switching stages or the
 test length leaves the displayed result intact.
 
-The console starts with the command-line choices. In Settings, **Latency during transfers** controls
+The console starts with the command-line choices. In Settings, **During transfers** under **Latency probes** controls
 loaded probes independently of the **Latency** stage. Enable both to see added latency.
 
 | Where | Keys | Action |
