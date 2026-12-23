@@ -44,7 +44,8 @@ You need [Docker](https://docs.docker.com/get-started/get-docker/) on the machin
 2. Open `http://SERVER_IP:7246` on another device. On Linux, `hostname -I` prints the server's addresses.
    `http://localhost:7246` on the server itself also works, but it never touches your network.
 
-3. Press **Start test**. A test takes up to about 26 seconds.
+3. Press **Start test**. With the default settings, a test takes up to about 26 seconds. You can
+   [make it shorter or longer](#changing-the-test).
 
 To remove it again, run `docker rm -f graphite-meter`.
 
