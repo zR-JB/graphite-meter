@@ -141,6 +141,21 @@ sudo userdel graphite-meter
 Run the [Docker](#docker) command in Docker Desktop, or the [Linux binary](#linux-binary) under WSL2. The
 [terminal client](TERMINAL.md#install) runs on Windows directly.
 
+By default, only the Windows machine itself can reach a server under WSL2. To let other devices in on Windows 11:
+
+1. Save this as `%USERPROFILE%\.wslconfig`, run `wsl --shutdown` and start the server again.
+
+   ```ini
+   [wsl2]
+   networkingMode=mirrored
+   ```
+
+2. Open the port in PowerShell as administrator. The long ID stands for WSL.
+
+   ```powershell
+   New-NetFirewallHyperVRule -Name GraphiteMeter -DisplayName 'Graphite Meter' -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol TCP -LocalPorts 7246 -Action Allow
+   ```
+
 ## Ports and firewall
 
 | Port | Carries | Needed |
@@ -387,8 +402,9 @@ server {
 ```
 
 **Nginx Proxy Manager:** enable WebSockets, disable caching and paste the complete `location /` block under
-Advanced. Replace the `Connection` line with `proxy_set_header Connection $http_connection;`, because `map` is not
-allowed there. Do not create a Custom Location for `/`: its default `$host` forwarding drops a nonstandard port.
+Advanced. `upstream` and `map` are not allowed there, so change two lines: `proxy_pass http://graphite-meter:7246;`
+with your server's address, and `proxy_set_header Connection $http_connection;`. Do not use a Custom Location for
+`/` instead: it leaves out `X-Forwarded-Host`, which sign-in needs.
 
 ### Caddy
 
