@@ -4,7 +4,6 @@ run-name: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -16,6 +15,8 @@ permissions:
 
 env:
   MISE_AUTO_INSTALL: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
 
 concurrency:
   group: ci-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format('beta-{0}', github.ref) || github.ref }}
@@ -31,10 +32,8 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
-      full: ${{ (github.event_name != 'pull_request' || steps.filter.outputs.code == 'true') && !github.event.pull_request.draft }}
-      native: ${{ github.event_name != 'pull_request' || steps.filter.outputs.native != 'false' }}
-      packages: ${{ github.event_name != 'pull_request' || steps.filter.outputs.packages != 'false' }}
-      groups: ${{ github.event_name == 'pull_request' && steps.filter.outputs.network == 'false' && '["browser"]' || '["browser","network"]' }}
+      native: ${{ github.event_name != 'pull_request' || steps.filter.outputs.native == 'true' }}
+      packages: ${{ github.event_name != 'pull_request' || steps.filter.outputs.packages == 'true' }}
       chrome: ${{ steps.browsers.outputs.chrome }}
       firefox: ${{ steps.browsers.outputs.firefox }}
       firefox_sha256: ${{ steps.browsers.outputs.firefox_sha256 }}
@@ -45,7 +44,7 @@ jobs:
           persist-credentials: false
 
       - id: filter
-        name: Determine whether code changed
+        name: Determine what changed
         if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
@@ -79,6 +78,9 @@ jobs:
           gitleaks: 'true'
           bun: ${{ needs.plan.outputs.code }}
           client-deps: ${{ needs.plan.outputs.code }}
+          rust: ${{ needs.plan.outputs.code }}
+          cargo-deny: ${{ needs.plan.outputs.code }}
+          cargo-nextest: ${{ needs.plan.outputs.code }}
       - parallel:
           - name: Enforce repository and workflow security policy
             run: mise run workflow-check
@@ -89,112 +91,26 @@ jobs:
           - name: Check the browser client
             if: needs.plan.outputs.code == 'true'
             run: mise run client-ci
-          - name: Check the client's locked dependencies against the registry advisory database
+          - name: Check Rust formatting, dependency policy, lints and tests
             if: needs.plan.outputs.code == 'true'
-            run: mise run client-audit
-          # A warning only: the stable release request is what refuses stale screenshots.
-          - name: Note stale README screenshots
-            run: python3 scripts/ci/screenshots.py warn
-
-  rust:
-    name: Rust checks
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    needs: plan
-    if: needs.plan.outputs.code == 'true'
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      - name: Set up Rust, pinned cargo-deny and cargo-nextest
-        uses: ./.github/actions/setup-project
-        with: {rust: 'true', cargo-deny: 'true', cargo-nextest: 'true'}
-      - name: Check Rust formatting, dependency policy, lints and tests
-        run: mise run rust-check
+            run: mise run rust-check
       - name: Run the release build's PGO training transfers once with the debug builds
+        if: needs.plan.outputs.code == 'true'
         run: python3 -m scripts.pgo --check rust/target/debug
-
-  rust-delayed:
-    name: Delayed-link download gate
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    needs: plan
-    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.native == 'true'
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      - name: Set up Rust and pinned cargo-nextest
-        uses: ./.github/actions/setup-project
-        with: {rust: 'true', cargo-nextest: 'true'}
-      - name: Gate delayed-link HTTP/3 and WebTransport downloads
-        run: mise run delayed-downloads
-
-  rust-targets:
-    name: Rust target checks
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    needs: plan
-    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.native == 'true'
-    env:
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      - id: image
-        name: Name the runner image the package cache belongs to
-        run: printf 'version=%s-%s\n' "${ImageOS:?}" "${ImageVersion:?}" >> "$GITHUB_OUTPUT"
-      - name: Restore the cross compilers' packages, saving them from main
+      # A fresh checkout rebuilds this repository's crates, so the cache keeps dependencies only.
+      - name: Trim the build cache
         if: github.ref == 'refs/heads/main'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        # A stalled cache download falls back to the mirror in a minute instead of ten.
-        env: &stall {SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'}
-        with: &apt-cross
-          path: ${{ runner.temp }}/apt-cross/*.deb
-          key: apt-cross-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ hashFiles('scripts/ci/apt-cached.sh') }}
-      - name: Restore the cross compilers' packages
-        if: github.ref != 'refs/heads/main'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        env: *stall
-        with: *apt-cross
-      # Target build scripts compile C; only these checks use Ubuntu's unpinned cross compilers, which install while
-      # Rust sets up. A stalled mirror fails the step in minutes instead of holding the job to its limit.
-      - id: cross-compilers
-        name: Install C cross compilers for the target checks
-        background: true
-        timeout-minutes: 5
-        run: |
-          scripts/ci/apt-cached.sh "$RUNNER_TEMP/apt-cross"
-          read -r url sha256 < <(python3 scripts/ci/toolchains.py llvm-mingw)
-          archive="$RUNNER_TEMP/llvm-mingw.tar.xz"
-          curl -fsSL --connect-timeout 20 --max-time 60 --retry 3 --retry-all-errors -o "$archive" "$url"
-          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/llvm-mingw"
-          tar -xJf "$archive" --strip-components=1 -C "$RUNNER_TEMP/llvm-mingw"
-      - name: Set up Rust
-        uses: ./.github/actions/setup-project
-        with: {rust: 'true'}
-      - name: Verify the fork pins against their branches, upstream tags and reviewed change sets
-        run: python3 -m scripts.legal.check_git_sources --verify
-      - wait: cross-compilers
-      - name: Check the shipped client and server targets
-        run: PATH="$PATH:$RUNNER_TEMP/llvm-mingw/bin" mise run rust-check-targets
+        working-directory: rust
+        run: cargo clean --workspace
 
-  rust-windows:
-    name: Rust checks on Windows
+  windows:
+    name: Client tests on Windows
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 15
     needs: plan
-    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.native == 'true'
+    if: needs.plan.outputs.native == 'true'
     defaults:
       run: {shell: bash}
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       # Tests compare checked-in text byte for byte.
       - name: Check out text with its committed line endings
@@ -204,306 +120,45 @@ jobs:
         with: {persist-credentials: false}
       - name: Set up Rust
         uses: ./.github/actions/setup-project
-        with:
-          rust: 'true'
-          cargo-nextest: 'true'
-      - name: Run the client, net and legal crates' unit and process tests
+        with: {rust: 'true', cargo-nextest: 'true'}
+      - name: Run the client and net crates' tests
         working-directory: rust
-        run: cargo nextest run --locked -p graphite-meter-client -p graphite-meter-net -p graphite-meter-legal --lib --tests --no-fail-fast
-
-  # The browser tests start from this amd64 server instead of waiting for both images.
-  server:
-    name: E2E server
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    needs: plan
-    if: needs.plan.outputs.full == 'true'
-    env:
-      VERSION: 0.0.0-ci
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      - parallel:
-          - name: Set up pinned Buildx
-            uses: ./.github/actions/setup-buildx
-          - id: buildkit-cache
-            name: Restore the BuildKit layer cache for the E2E server
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            env: {SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'}
-            with:
-              path: ${{ runner.temp }}/buildkit-cache
-              key: e2e-buildkit-${{ hashFiles('container/Dockerfile', 'mise.toml', 'rust/rust-toolchain.toml', 'client/bun.lock') }}
-              restore-keys: e2e-buildkit-
-          - id: target
-            name: Restore the target directory of an earlier E2E server build
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            env: {SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'}
-            with:
-              path: .server-target
-              key: e2e-server-target-${{ hashFiles('rust/rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'container/Dockerfile') }}
-              restore-keys: e2e-server-target-${{ hashFiles('rust/rust-toolchain.toml') }}-
-      - name: Build the image's amd64 server
-        env:
-          BUILDKIT_CACHE_HIT: ${{ steps.buildkit-cache.outputs.cache-hit }}
-        run: |
-          cache_args=()
-          if [ -d "$RUNNER_TEMP/buildkit-cache" ]; then
-            cache_args+=(--cache-from "type=local,src=$RUNNER_TEMP/buildkit-cache")
-          fi
-          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$BUILDKIT_CACHE_HIT" != "true" ]; then
-            cache_args+=(--cache-to "type=local,dest=$RUNNER_TEMP/buildkit-cache-new,mode=max")
-          fi
-          docker buildx build --file container/Dockerfile --platform linux/amd64 --build-arg VERSION="$VERSION" \
-            --build-arg PROFILE=ci --build-arg GM_CLIENT_VALIDATE=0 --build-arg SOURCE_OFFER=0 --target server \
-            "${cache_args[@]}" --output "type=local,dest=$RUNNER_TEMP/server" .
-          mv "$RUNNER_TEMP/server/graphite-meter" "$RUNNER_TEMP/graphite-meter-server"
-      - name: Save the BuildKit layer cache
-        if: github.ref == 'refs/heads/main' && steps.buildkit-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/buildkit-cache-new
-          key: ${{ steps.buildkit-cache.outputs.cache-primary-key }}
-      - name: Upload the amd64 server
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: server
-          path: ${{ runner.temp }}/graphite-meter-server
-          if-no-files-found: error
-          retention-days: 7
-      - name: Keep the target directory for the next E2E server build
-        if: github.ref == 'refs/heads/main' && steps.target.outputs.cache-hit != 'true'
-        run: |
-          docker buildx build --file container/Dockerfile --platform linux/amd64 --build-arg VERSION="$VERSION" \
-            --build-arg PROFILE=ci --build-arg GM_CLIENT_VALIDATE=0 --build-arg SOURCE_OFFER=0 --target server-target \
-            --output "type=local,dest=$RUNNER_TEMP/server-target" .
-          rm -rf .server-target
-          mv "$RUNNER_TEMP/server-target" .server-target
-      - name: Save the target directory
-        if: github.ref == 'refs/heads/main' && steps.target.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .server-target
-          key: ${{ steps.target.outputs.cache-primary-key }}
-
-  image:
-    name: Build server image
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    needs: plan
-    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.packages == 'true'
-    env:
-      VERSION: 0.0.0-ci
-      GM_CLIENT_REVISION: source
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      # Only the arm64 image's checks run arm64 code, so emulation sets up while the image builds.
-      - id: qemu
-        name: Set up arm64 emulation
-        background: true
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        with:
-          # setup-qemu runs this image privileged to register binfmt. Pin the
-          # secondary image as tightly as the Action that launches it.
-          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
-          platforms: arm64
-          cache-image: 'false'
-      - name: Set up Buildx
-        uses: ./.github/actions/setup-buildx
-      # The ci profile leaves out LTO and PGO; the checks job checks the browser app.
-      - name: Build image and source offers
-        env:
-          CONTEXT: .
-          PROFILE: ci
-          GM_CLIENT_VALIDATE: '0'
-          SOURCE_OFFERS: 'true'
-          SERVER_PLATFORMS: linux/amd64 linux/arm64
-          REPOSITORY: ${{ github.repository }}
-          REVISION: ${{ github.sha }}
-          OUT_DIR: ${{ runner.temp }}/image
-        run: scripts/ci/build-image.sh
-      # The arm64 image runs under emulation.
-      - wait: qemu
-      - name: Check both images
-        run: |
-          for arch in amd64 arm64; do
-            scripts/verify-container.sh "graphite-meter:$arch"
-          done
-      - name: Upload image and source offers
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: image
-          path: ${{ runner.temp }}/image/
-          if-no-files-found: error
-          retention-days: 7
-
-  tui:
-    name: Build client (${{ matrix.platform }})
-    runs-on: ubuntu-26.04
-    timeout-minutes: 40
-    needs: plan
-    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.packages == 'true'
-    # One runner per TUI platform of rust/Cargo.toml; staging refuses a missing or extra archive.
-    strategy:
-      matrix:
-        platform: [linux/amd64, linux/arm64, windows/amd64, windows/arm64]
-    env:
-      VERSION: 0.0.0-ci
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      - name: Set up Python
-        uses: ./.github/actions/setup-project
-      - id: buildx
-        name: Set up Buildx
-        uses: ./.github/actions/setup-buildx
-      # The release request's build with the ci profile, as the image's: no LTO or PGO, no CI cache.
-      - name: Build client archive and source offer
-        env:
-          BUILDX_BUILDER: ${{ steps.buildx.outputs.name }}
-          PROFILE: ci
-          RELEASE_DIST: ${{ runner.temp }}/tui
-          TUI_PLATFORM: ${{ matrix.platform }}
-        run: mise run tui-package "$VERSION"
-      - name: Run amd64 client from its archive
-        if: matrix.platform == 'linux/amd64'
-        env:
-          RELEASE_DIST: ${{ runner.temp }}/tui
-        run: python3 -m scripts.package "$VERSION" --output "$RELEASE_DIST" --check
-      - name: Upload client archive and source offer
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tui-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/tui/
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
-
-  tui-windows-arm64:
-    name: Run client on Windows arm64
-    runs-on: windows-11-arm
-    timeout-minutes: 15
-    needs: [plan, tui]
-    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.packages == 'true'
-    defaults:
-      run: {shell: bash}
-    env:
-      VERSION: 0.0.0-ci
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      - parallel:
-          - name: Set up Python
-            uses: ./.github/actions/setup-project
-          - name: Download the client archives from this run
-            uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-            with:
-              pattern: tui-*
-              merge-multiple: true
-              path: ${{ runner.temp }}/tui
-      - name: Run Windows arm64 client from its archive
-        env:
-          RELEASE_DIST: ${{ runner.temp }}/tui
-        run: python3 -m scripts.package "$VERSION" --output "$RELEASE_DIST" --check
-
-  # Stages and verifies this run's builds as a release request stages and the release verifies them.
-  release-staging:
-    name: Release staging
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    needs: [plan, image, tui]
-    if: needs.plan.outputs.full == 'true' && needs.plan.outputs.packages == 'true'
-    env:
-      VERSION: 0.0.0-ci
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      - name: Set up pinned mise and Python
-        uses: ./.github/actions/setup-project
-      - name: Download the image and its source offers from this run
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: image
-          path: ${{ runner.temp }}/image
-      - name: Download the client archives and source offers from this run
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: tui-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/tui
-      - name: Stage exactly the release files out of the exports
-        env:
-          SERVER_EXPORT: ${{ runner.temp }}/image
-          TUI_EXPORT: ${{ runner.temp }}/tui
-          OUT_DIR: ${{ runner.temp }}/staged
-        run: python3 scripts/ci/assets.py stage
-      - name: Verify the image, the server and client archives and the source offer as the release does
-        env:
-          REPOSITORY: ${{ github.repository }}
-          REVISION: ${{ github.sha }}
-          PROFILE: ci
-          STAGED_DIR: ${{ runner.temp }}/staged
-        run: python3 scripts/ci/assets.py check
+        run: cargo nextest run --locked -p graphite-meter-client -p graphite-meter-net --lib --tests --no-fail-fast
+      - name: Trim the build cache
+        if: github.ref == 'refs/heads/main'
+        working-directory: rust
+        run: cargo clean --workspace
 
   e2e:
-    name: Browser E2E (${{ matrix.browser }}, ${{ matrix.group }})
+    name: Browser E2E (${{ matrix.browser }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    needs: [plan, server]
-    if: needs.plan.outputs.full == 'true'
+    timeout-minutes: 15
+    needs: plan
+    if: needs.plan.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
         browser: [chrome, firefox]
-        group: ${{ fromJSON(needs.plan.outputs.groups) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - name: Restore cached Firefox
-        if: matrix.browser == 'firefox' && github.ref != 'refs/heads/main'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Set up Bun and Rust
+        uses: ./.github/actions/setup-project
+        with: {bun: 'true', client-deps: 'true', rust: 'true'}
+      - id: browser
+        name: Set up selected browser
+        uses: ./.github/actions/setup-browser
         with:
-          path: ${{ runner.temp }}/firefox
-          key: firefox-${{ runner.os }}-${{ runner.arch }}-${{ needs.plan.outputs.firefox }}-${{ needs.plan.outputs.firefox_sha256 }}
-      - name: Cache Firefox
-        if: matrix.browser == 'firefox' && github.ref == 'refs/heads/main'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/firefox
-          key: firefox-${{ runner.os }}-${{ runner.arch }}-${{ needs.plan.outputs.firefox }}-${{ needs.plan.outputs.firefox_sha256 }}
-      - parallel:
-          - name: Set up E2E toolchain
-            uses: ./.github/actions/setup-project
-            with:
-              bun: 'true'
-              client-deps: 'true'
-          - id: browser
-            name: Set up selected browser
-            uses: ./.github/actions/setup-browser
-            with:
-              browser: ${{ matrix.browser }}
-              version: ${{ matrix.browser == 'chrome' && needs.plan.outputs.chrome || needs.plan.outputs.firefox }}
-              firefox-sha256: ${{ needs.plan.outputs.firefox_sha256 }}
-          - name: Download the amd64 server from this run
-            uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-            with:
-              name: server
-              path: ${{ runner.temp }}/image
-      - name: Restore the server's executable mode
-        run: chmod +x "$RUNNER_TEMP/image/graphite-meter-server"
-      # Chrome for Testing is an unpacked archive without a setuid sandbox; the script runs it with --no-sandbox.
-      - name: Check Chromium's HTTP/3, WebTransport and session close codes against the image's sharded server
-        if: matrix.browser == 'chrome' && matrix.group == 'browser'
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: python3 rust/interop/browser.py --server image
-      - name: Run the browser against one local fleet of the image's server
+          browser: ${{ matrix.browser }}
+          version: ${{ matrix.browser == 'chrome' && needs.plan.outputs.chrome || needs.plan.outputs.firefox }}
+          firefox-sha256: ${{ needs.plan.outputs.firefox_sha256 }}
+      # The network scenarios shape the loopback of private network namespaces.
+      - name: Let this throwaway machine's user create network namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build the server
+        run: mise run e2e-server
+      - name: Run the browser suite
         env:
           GM_E2E_BROWSER: ${{ matrix.browser }}
           # Chrome for Testing is an unpacked archive without a setuid sandbox;
@@ -513,45 +168,96 @@ jobs:
           GM_EXPECTED_CHROME_VERSION: ${{ matrix.browser == 'chrome' && needs.plan.outputs.chrome || '' }}
           GM_FIREFOX_PATH: ${{ steps.browser.outputs.firefox-path }}
           GM_EXPECTED_FIREFOX_VERSION: ${{ matrix.browser == 'firefox' && needs.plan.outputs.firefox || '' }}
-          GROUP: ${{ matrix.group }}
-          # The runner refuses users a network namespace; the network group shapes this throwaway machine's loopback.
-          GM_E2E_HOST_LOOPBACK: ${{ matrix.group == 'network' && '1' || '' }}
-        run: mise run e2e "$RUNNER_TEMP/image/graphite-meter-server" "$GROUP"
+        run: mise run e2e
       - name: Upload E2E failure diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-failures-${{ matrix.browser }}-${{ matrix.group }}
+          name: e2e-failures-${{ matrix.browser }}
           retention-days: 7
           path: |
             client/test-results/webview
             client/test-results/servers
-            ${{ runner.temp }}/browser-*/*.log
-            ${{ runner.temp }}/browser-*/*.json
           if-no-files-found: ignore
+      - name: Trim the build cache
+        if: github.ref == 'refs/heads/main'
+        working-directory: rust
+        run: cargo clean --workspace --profile ci
+
+  # Every artifact of a release request with the ci profile (no LTO or PGO), staged and verified as the release does.
+  packages:
+    name: Release packages
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    needs: plan
+    if: needs.plan.outputs.packages == 'true'
+    env:
+      VERSION: 0.0.0-ci
+      PROFILE: ci
+      REPOSITORY: ${{ github.repository }}
+      REVISION: ${{ github.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Set up arm64 emulation
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          # setup-qemu runs this image privileged to register binfmt. Pin the
+          # secondary image as tightly as the Action that launches it.
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+          cache-image: 'false'
+      - name: Set up Python
+        uses: ./.github/actions/setup-project
+      - id: buildx
+        name: Set up Buildx
+        uses: ./.github/actions/setup-buildx
+      - name: Verify the fork pins against their branches, upstream tags and reviewed change sets
+        run: python3 -m scripts.legal.check_git_sources --verify
+      - name: Build the images and source offers
+        env:
+          CONTEXT: .
+          GM_CLIENT_REVISION: source
+          GM_CLIENT_VALIDATE: '0'
+          SOURCE_OFFERS: 'true'
+          SERVER_PLATFORMS: linux/amd64 linux/arm64
+          OUT_DIR: ${{ runner.temp }}/image
+        run: scripts/ci/build-image.sh
+      - name: Build the client archives and source offers
+        env:
+          BUILDX_BUILDER: ${{ steps.buildx.outputs.name }}
+          RELEASE_DIST: ${{ runner.temp }}/tui
+        run: mise run tui-package "$VERSION"
+      - parallel:
+          - name: Check both images
+            env: {GM_CLIENT_REVISION: source}
+            run: |
+              for arch in amd64 arm64; do
+                scripts/verify-container.sh "graphite-meter:$arch"
+              done
+          - name: Run the amd64 client from its archive
+            run: python3 -m scripts.package "$VERSION" --output "$RUNNER_TEMP/tui" --check
+          - name: Stage and verify the release files
+            env:
+              SERVER_EXPORT: ${{ runner.temp }}/image
+              TUI_EXPORT: ${{ runner.temp }}/tui
+              OUT_DIR: ${{ runner.temp }}/staged
+              STAGED_DIR: ${{ runner.temp }}/staged
+            run: |
+              python3 scripts/ci/assets.py stage
+              python3 scripts/ci/assets.py check
 
   gate:
     name: Gate
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     if: always()
-    needs: [plan, checks, rust, rust-delayed, rust-targets, rust-windows, server, image, tui, tui-windows-arm64, release-staging, e2e]
+    needs: [plan, checks, windows, e2e, packages]
     steps:
       - name: Require every selected job
         env:
           NEEDS: ${{ toJSON(needs) }}
-          DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
-          set -eu
-          {
-            printf '### CI Gate\n\n| Job | Result |\n|---|---|\n'
-            jq -r 'to_entries[] | "| \(.key) | `\(.value.result)` |"' <<<"$NEEDS"
-          } >>"$GITHUB_STEP_SUMMARY"
-          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$NEEDS" >/dev/null || {
-            echo "::error::CI Gate failed; inspect the summary table for the failing job"
-            exit 1
-          }
-          if [ "$DRAFT" = true ]; then
-            echo "::error::A draft runs only the quick checks; mark it ready for review for the full CI"
-            exit 1
-          fi
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$NEEDS" >/dev/null

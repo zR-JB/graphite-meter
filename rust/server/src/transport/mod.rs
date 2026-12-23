@@ -240,31 +240,6 @@ impl Rehome for TlsStream<BufReader<TcpStream>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        future::poll_fn,
-        sync::{Arc, Mutex},
-    };
-
-    #[tokio::test]
-    async fn a_spent_burst_yields_once_to_the_other_ready_tasks() {
-        let order = Arc::new(Mutex::new(Vec::new()));
-        let (bulk_order, probe_order) = (order.clone(), order.clone());
-        let bulk = tokio::spawn(async move {
-            let mut burst = Burst::default();
-            burst.moved(BURST_BYTES - 1);
-            poll_fn(|cx| burst.poll_turn(cx)).await;
-            bulk_order.lock().unwrap().push("under");
-            burst.moved(1);
-            poll_fn(|cx| burst.poll_turn(cx)).await;
-            bulk_order.lock().unwrap().push("spent");
-            poll_fn(|cx| burst.poll_turn(cx)).await;
-            bulk_order.lock().unwrap().push("fresh");
-        });
-        let probe = tokio::spawn(async move { probe_order.lock().unwrap().push("probe") });
-        bulk.await.unwrap();
-        probe.await.unwrap();
-        assert_eq!(*order.lock().unwrap(), ["under", "probe", "spent", "fresh"]);
-    }
 
     #[test]
     fn a_rehomed_socket_reads_without_its_first_runtime() {

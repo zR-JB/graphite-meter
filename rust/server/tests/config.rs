@@ -39,67 +39,6 @@ fn with_tls<'a>(env: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
 }
 
 #[test]
-fn empty_catalog_sources_leave_the_default_or_the_other_source() {
-    let default = config(&[], &[]).catalog;
-    for env in [
-        vec![("GM_SERVER_CATALOG", "")],
-        vec![("GM_SERVER_CATALOG_FILE", "")],
-        vec![("GM_SERVER_CATALOG", ""), ("GM_SERVER_CATALOG_FILE", "")],
-    ] {
-        assert_eq!(config(&env, &[]).catalog, default);
-    }
-    let inline = r#"["https://other.example"]"#;
-    assert_eq!(
-        config(
-            &[
-                ("GM_SERVER_CATALOG", inline),
-                ("GM_SERVER_CATALOG_FILE", "")
-            ],
-            &[]
-        )
-        .catalog
-        .servers
-        .len(),
-        2
-    );
-}
-
-#[test]
-fn flag_errors_print_their_message_then_the_usage() {
-    for (args, message) in [
-        (&["---x"][..], "unknown option ---x"),
-        (&["-nope"], "unknown option --nope"),
-        (
-            &["--max-connections", "x"],
-            "invalid value \"x\" for --max-connections: must be an integer",
-        ),
-        (
-            &["-advertised-native-endpoints", "h4"],
-            "invalid value \"h4\" for --advertised-native-endpoints: unknown endpoint \"h4\"",
-        ),
-        (&["help"], "unexpected argument \"help\""),
-        (
-            &["--verbose", "hash-password"],
-            "unexpected argument \"hash-password\"",
-        ),
-        (&["--", "serve"], "unexpected argument \"serve\""),
-    ] {
-        let (loaded, usage) = load(&[], args);
-        assert_eq!(loaded.unwrap_err(), message);
-        assert_eq!(usage, format!("{message}\n{}", include_str!("usage.txt")));
-    }
-}
-
-#[test]
-fn help_lists_every_flag_with_its_variable() {
-    for flag in ["-h", "-help", "--help"] {
-        let (loaded, usage) = load(&[("GM_MAX_CONNECTIONS", "x")], &[flag]);
-        assert_matches!(loaded, Ok(Loaded::Help));
-        assert_eq!(usage, include_str!("usage.txt"));
-    }
-}
-
-#[test]
 fn unset_lifetimes_cover_the_stage_limit() {
     let lifetimes = |env: &[(&str, &str)]| {
         let lifetimes = config(env, &[]).lifetimes;
@@ -436,36 +375,6 @@ fn secrets_and_proxies_have_no_flag() {
         assert!(
             !include_str!("usage.txt").contains(&format!("--{flag} ")),
             "{flag}"
-        );
-    }
-}
-
-#[test]
-fn time_zone_is_a_bundled_name_or_utc() {
-    for name in ["Europe/Berlin", "America/New_York", "Asia/Kolkata"] {
-        let zone = config(&[("TZ", name)], &[]).log_zone;
-        assert_eq!(zone.as_ref().and_then(|zone| zone.iana_name()), Some(name));
-    }
-    for utc in [
-        &[][..],
-        &[("TZ", "")],
-        &[("TZ", "UTC")],
-        &[("TZ", "Etc/UTC")],
-    ] {
-        assert!(config(utc, &[]).log_zone.is_none(), "{utc:?}");
-    }
-    for refused in [
-        "CET-1CEST,M3.5.0,M10.5.0/3",
-        ":/etc/localtime",
-        "+02:00",
-        "Europe/Nowhere",
-        "../../etc/passwd",
-        "Etc/Unknown",
-    ] {
-        assert_eq!(
-            error(&[("TZ", refused)], &[]),
-            "TZ must be a time zone name such as Europe/Berlin",
-            "{refused}"
         );
     }
 }

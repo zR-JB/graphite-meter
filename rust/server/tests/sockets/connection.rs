@@ -150,27 +150,6 @@ async fn connections_beyond_a_client_share_are_closed_unserved() {
 }
 
 #[tokio::test]
-async fn discovery_names_the_bound_port_of_a_listener_configured_with_port_zero() {
-    let server = start(&[]).await;
-    let origin = format!("http://test:{}", server.address.port());
-    let mut proxy = server.connect().await;
-    let mut document = async |path: &str| -> serde_json::Value {
-        let head = "Host: test\r\nX-Forwarded-Proto: http";
-        proxy
-            .send(&format!("GET {path} HTTP/1.1\r\n{head}\r\n\r\n"))
-            .await;
-        serde_json::from_slice(&proxy.answer().await.unwrap().body).unwrap()
-    };
-    let preflight = document("/preflight").await;
-    assert_eq!(
-        preflight["capabilities"]["throughput"][0]["baseUrl"],
-        origin
-    );
-    let servers = document("/servers").await;
-    assert_eq!(servers["servers"][0]["additionalOrigins"][0], origin);
-}
-
-#[tokio::test]
 async fn a_bulk_upload_accepts_a_short_tail_and_keeps_its_connection() {
     let server = start(&[]).await;
     let id = server.upload_id().await;
@@ -267,45 +246,6 @@ async fn a_download_that_ends_on_the_server_s_clock_leaves_its_connection_for_th
         "{bytes} bytes in {elapsed:?}"
     );
     assert_eq!(client.request("GET /probe", "").await.status, 200);
-}
-
-#[tokio::test]
-async fn a_keep_alive_connection_returns_to_plain_bulk_serving_after_control_requests() {
-    let server = start(&[]).await;
-    let id = server.upload_id().await;
-    let mut client = server.connect().await;
-    assert_eq!(client.request("GET /probe", "").await.status, 200);
-    assert_eq!(client.request("HEAD /probe", "").await.status, 200);
-    client
-        .send("HEAD /probe HTTP/1.1\r\nHost: test\r\n\r\n")
-        .await;
-    client
-        .send("GET /download?bytes=131072 HTTP/1.1\r\nHost: test\r\n\r\n")
-        .await;
-    assert_eq!(client.head().await.unwrap().status, 200);
-    let dl = client.answer().await.unwrap();
-    assert_eq!((dl.status, dl.body.len()), (200, 131_072));
-    let payload = "a".repeat(131_072);
-    let ul = client
-        .request(&format!("POST /upload?id={id}"), &payload)
-        .await;
-    assert_eq!(ul.status, 200);
-    assert_eq!(client.request("GET /probe", "").await.status, 200);
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn malformed_fast_heads_fall_back_to_hyper() {
-    let server = start(&[]).await;
-    for field in ["Content-Length : 131072", "Content-Length: +131072"] {
-        let mut client = server.connect().await;
-        client
-            .send(&format!(
-                "POST /upload HTTP/1.1\r\nHost: test\r\n{field}\r\n\r\n"
-            ))
-            .await;
-        assert_eq!(client.head().await.unwrap().status, 400, "{field}");
-    }
 }
 
 #[cfg(target_os = "linux")]

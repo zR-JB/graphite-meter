@@ -164,7 +164,7 @@ export function measure(element: HTMLElement): Read<Size> {
   return size;
 }
 
-export function stepIndex(key: string, index: number, count: number): number {
+function stepIndex(key: string, index: number, count: number): number {
   const last = count - 1;
   switch (key) {
     case "Home":

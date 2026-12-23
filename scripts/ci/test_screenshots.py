@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from screenshots import RECORD, drifted, stale, stamp
+from screenshots import RECORD, stale, stamp
 
 
 class ScreenshotRecordTests(unittest.TestCase):
@@ -49,11 +49,8 @@ class ScreenshotRecordTests(unittest.TestCase):
             self.assertEqual(readme.read_text(), "<sub>Terminal client 1.2.3.</sub>\n", "a version ending the sentence")
             self.assertEqual((root / "docs/TERMINAL.md").read_text(), command.format("1.2.3"))
             self.assertEqual((root / "docs/DEPLOYMENT.md").read_text(), server.format("1.2.3"))
-            stamp("v1.2.3", root)
-            self.assertIsNone(drifted(root), "pull requests are not warned while the sources still draw the images")
             view.write_text("export const title = 'Graphite';\n")
             self.assertIsNotNone(stale("v1.2.3", root), "a changed source")
-            self.assertRegex(drifted(root) or "", r"^::warning title=Screenshots are out of date::")
             stamp("v1.2.3", root)
             (root / "client/src/new.ts").write_text("export {};\n")
             self.assertIsNotNone(stale("v1.2.3", root), "a new source not yet committed")

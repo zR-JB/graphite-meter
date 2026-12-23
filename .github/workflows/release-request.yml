@@ -233,29 +233,28 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - parallel:
-          - name: Set up Python
-            uses: ./.github/actions/setup-project
-            with:
-              cache: 'false'
-          - name: Download request record
-            uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-            with:
-              name: request
-              path: ${{ runner.temp }}/staged
-          - name: Download images and source offers
-            uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-            with:
-              pattern: image-*
-              merge-multiple: true
-              path: ${{ runner.temp }}/image
-          - name: Download client archives and source offers
-            if: env.STABLE == 'true'
-            uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-            with:
-              pattern: client-*
-              merge-multiple: true
-              path: ${{ runner.temp }}/client
+      - name: Set up Python
+        uses: ./.github/actions/setup-project
+        with:
+          cache: 'false'
+      - name: Download request record
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: request
+          path: ${{ runner.temp }}/staged
+      - name: Download images and source offers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/image
+      - name: Download client archives and source offers
+        if: env.STABLE == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: client-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/client
       - name: Stage release files
         env:
           VERSION: ${{ needs.request.outputs.version }}

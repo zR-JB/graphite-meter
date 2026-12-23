@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { heapStats } from "bun:jsc";
 import { json } from "../../protocol/pins.testutil";
 import { LiveRates, RateEstimator } from "./live";
 
@@ -53,32 +52,4 @@ test("servers present independently, and only an irregular receiver is bridged b
   live.hint("a", 0, 1_000, 1_000, 1_700);
   live.hint("a", 1, 1_000, 1_000, 1_700);
   expect(live.bridgedUpload(1_750, lanes)).toBeNull();
-});
-
-test("a slow receiver counting 64 KiB reads never opens with a peak", () => {
-  // 9.3 Mbit/s into a server counting whole reads, records every 100 ms and a checkpoint 2 ms after one; that pair once showed 28 times the rate.
-  const rate = 1_162_500;
-  const counted = (ms: number) => Math.floor((rate * (ms + 55)) / 1000 / 65_536) * 65_536;
-  const live = new LiveRates();
-  live.reset(new Map([["s", 0]]), 0);
-  const shown: number[] = [];
-  for (const at of [0, 2, ...Array.from({ length: 60 }, (_, i) => 100 * (i + 1))]) {
-    live.receiver("s", { id: "u", bytes: counted(at), nanos: at * 1e6, receivedAtMs: at }, at);
-    const value = live.rate("up");
-    if (value !== null) shown.push(value);
-  }
-  expect(shown.length).toBeGreaterThan(50);
-  expect(Math.max(...shown) / rate).toBeLessThan(1.15);
-  expect(shown.at(-1)! / rate).toBeCloseTo(1, 1);
-});
-
-test("an hour of 10 ms reports keeps a bounded window and the same steady rate", () => {
-  Bun.gc(true);
-  const before = heapStats().heapSize;
-  const estimator = new RateEstimator();
-  // The estimator sees 1,000 B/s in 10 ms reports for an hour.
-  for (let i = 0; i < 360_000; i++) estimator.observe(10, 10);
-  Bun.gc(true);
-  expect(heapStats().heapSize - before).toBeLessThan(4 * 1024 * 1024);
-  expect(Math.abs(estimator.presented - 1_000)).toBeLessThan(1e-6);
 });

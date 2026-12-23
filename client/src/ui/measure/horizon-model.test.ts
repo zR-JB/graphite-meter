@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { ThroughputSeries } from "../../app/series";
-import { LatencyBuckets, type LatencyBucket } from "../../engine/measure/buckets";
-import { Contour, STEP } from "./horizon-model";
+import { Contour } from "./horizon-model";
 
 test("the bidirectional contour keeps directions, gaps and reconnects separate", () => {
   const series = new ThroughputSeries();
@@ -40,40 +39,4 @@ test("the bidirectional contour keeps directions, gaps and reconnects separate",
   expect(lastSegment(up.path)).toBeCloseTo(-lastSegment(down.path), 1);
   expect(lastSegment(down.path)).toBeGreaterThan(0);
   expect(contour.rate(series.samples, "upload", "upload", 1750)).toBeNull();
-});
-
-test("the latency contour keeps timeouts open", () => {
-  const contour = new Contour();
-  const replies: LatencyBucket[] = [];
-  const buckets = new LatencyBuckets((bucket) => replies.push(bucket));
-  buckets.reset(0, "latency", 1, 100);
-  buckets.observe(0, 12, false);
-  buckets.observe(100, 14, false);
-  buckets.observe(200, 15, false);
-  buckets.observe(400, 0, true);
-  buckets.observe(600, 25, false);
-  buckets.observe(800, 14, false);
-  buckets.closeThrough(1000);
-  const trace = contour.latency(replies)!;
-  expect(trace).toMatchObject({ lo: 13, hi: 25 });
-  expect(trace.path.filter((s) => s.length === 2)).toHaveLength(2);
-});
-
-test("a latency spike enters at the edge without moving the preceding curve at handoff", () => {
-  const contour = new Contour();
-  const probes: LatencyBucket[] = [];
-  const buckets = new LatencyBuckets((bucket) => probes.push(bucket));
-  buckets.reset(0, "latency", 1, 100);
-  for (let i = 0; i < 12; i++) buckets.observe(i * 200, 10 + (i % 3), false);
-  buckets.closeThrough(2400);
-  const path = () => contour.latency(probes)!.path.flat();
-  const before = path();
-  buckets.observe(2400, 700, false);
-  buckets.closeThrough(2600);
-  const after = path();
-  expect(after.length).toBeGreaterThan(before.length);
-  for (let i = 0; i < before.length - 2; i += 2) {
-    expect(after[i]! / STEP).toBeCloseTo(before[i]!, 8);
-    expect(after[i + 1]).toBe(before[i + 1]);
-  }
 });

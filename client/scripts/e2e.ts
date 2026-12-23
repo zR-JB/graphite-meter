@@ -27,7 +27,7 @@ for (const [path, expected, name] of [
   if (actual !== `${name} ${expected}`) throw new Error(`${actual} is not ${name} ${expected}`);
 }
 
-// The network group's servers have fixed addresses, which it owns in its network namespace or on a CI runner.
+// The network scenarios' servers have fixed addresses, which each owns in its network namespace.
 const network = process.env.GM_E2E_NETWORK === "1";
 const firefox = process.env.GM_E2E_BROWSER === "firefox";
 const dir = await mkdtemp(join(tmpdir(), firefox ? "gm-firefox-" : "gm-chrome-"));
@@ -158,8 +158,8 @@ try {
 
   const started = performance.now();
   const command = process.argv.slice(2);
-  // A Firefox worker weighs more than Chrome's; three of them starve a CI runner's measurements.
-  const workers = firefox ? 2 : 3;
+  // Tests mostly wait on stage clocks; a Firefox worker weighs more than Chrome's.
+  const workers = firefox ? 3 : 5;
   const suite = Bun.spawn(
     command.length ? command : [process.execPath, "run", "test:e2e", `--parallel=${workers}`],
     {

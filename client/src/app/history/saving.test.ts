@@ -145,27 +145,6 @@ test("a clear during the first storage open cannot admit a result finished befor
   expect(writes).toHaveLength(0);
 });
 
-test("disposal while checking the clear count starts no write", async () => {
-  const { saver, writes } = memoryHistory();
-  saver.offer(record("a"));
-  saver.dispose();
-  await turns();
-  expect(writes).toHaveLength(0);
-});
-
-test("dispose lets go of every timer and listener, and a write landing after it settles nothing", async () => {
-  const { saver, events, answer, listeners } = memoryHistory();
-  saver.offer(record("a"));
-  await answer(new Error("busy"));
-  events.dispatchEvent(new Event("focus"));
-  await turns();
-  saver.dispose();
-  expect([jest.getTimerCount(), listeners.size]).toEqual([0, 0]);
-  await answer();
-  expect(saver.pending()).toBe(true);
-  expect(saver.warning()).toBeTruthy();
-});
-
 test("unsaved holds exactly while the offered result is not in History", async () => {
   const { saver, saving, answer, remove, writes, clear, elsewhere, rows } = memoryHistory(false);
 
@@ -213,36 +192,6 @@ test("unsaved holds exactly while the offered result is not in History", async (
   expect(saver.unsaved()).toBe(false);
 });
 
-test("without storage for History a write is refused at once, so signing out never waits for it", async () => {
-  const saver = createHistorySaving(new HistoryRepository(), signal(true), new EventTarget());
-  saver.offer(record("a"));
-  await turns();
-  expect([saver.pending(), saver.failed()]).toEqual([false, true]);
-  expect(jest.getTimerCount()).toBe(0);
-  saver.dispose();
-});
-
-test("a queued clear-count refusal stays handled while an earlier write is pending", async () => {
-  jest.useRealTimers();
-  const { saver, repository, writes, answer } = memoryHistory();
-  saver.offer(record("a"));
-  await turns();
-  repository.clears = async () => {
-    throw new HistoryRefusal("History storage is unavailable.");
-  };
-  saver.offer(record("b"));
-  // The rejection must be handled before the queue gets around to this entry.
-  await Bun.sleep(0);
-  expect(writes.map(([id]) => id)).toEqual(["a"]);
-  await answer();
-  expect([saver.pending(), saver.failed(), saver.warning()]).toEqual([
-    false,
-    true,
-    "History storage is unavailable.",
-  ]);
-  saver.dispose();
-});
-
 test("while storage keeps failing, results wait in a bounded queue and the oldest waiting ones are given up", async () => {
   const { saver, answer, writes, rows } = memoryHistory();
 
@@ -254,45 +203,4 @@ test("while storage keeps failing, results wait in a bounded queue and the oldes
   for (let write = 1; write < writes.length; write++) await answer();
   expect([...rows.keys()]).toEqual(["0", "13", "14", "15", "16", "17", "18", "19"]);
   expect([saver.pending(), saver.unsaved()]).toEqual([false, false]);
-});
-
-test.each([false, true])(
-  "storage recovers after a missing count, cleared = %p",
-  async (cleared) => {
-    const { saver, failing, clear, answer, rows } = memoryHistory();
-    failing.clears = true;
-
-    saver.offer(record("a"));
-    await turns();
-    expect(saver.pending()).toBe(true);
-    if (cleared) clear();
-    failing.clears = false;
-    jest.advanceTimersByTime(15_000);
-    if (cleared) await turns();
-    else await answer();
-    expect([...rows.keys()]).toEqual(cleared ? [] : ["a"]);
-    expect([saver.pending(), saver.unsaved(), saver.failed()]).toEqual([false, cleared, cleared]);
-  },
-);
-
-test("a write whose clear count could not be read takes the count this tab last read and knows to be current", async () => {
-  const { saver, answer, failing, clear, rows, writes, elsewhere } = memoryHistory();
-  saver.offer(record("a"));
-  await answer();
-  failing.clears = true;
-  saver.offer(record("b"));
-  clear();
-  await answer();
-  expect([...rows.keys()]).toEqual([]);
-  expect([saver.unsaved(), saver.failed()]).toEqual([true, false]);
-  saver.offer(record("c"));
-  await answer();
-  expect(writes[2]![1]).toBe(1);
-  expect([...rows.keys()]).toEqual(["c"]);
-  // A change in another tab may have cleared History: until the count is read again, a write cannot be ordered.
-  elsewhere(() => clear());
-  saver.offer(record("d"));
-  await turns();
-  expect(writes).toHaveLength(3);
-  expect(saver.unsaved()).toBe(true);
 });

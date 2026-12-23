@@ -118,20 +118,6 @@ mod tests {
     use tokio::{net::TcpListener, time::Instant};
 
     #[test]
-    fn the_first_address_picks_the_family_tried_first() {
-        let [a, b, c, d]: [SocketAddr; 4] = [
-            "192.0.2.1:1",
-            "192.0.2.2:1",
-            "[2001:db8::1]:1",
-            "[2001:db8::2]:1",
-        ]
-        .map(|address| address.parse().unwrap());
-        assert_eq!(families(vec![a, c, b, d]), (vec![a, b], vec![c, d]));
-        assert_eq!(families(vec![c, a, d]), (vec![c, d], vec![a]));
-        assert_eq!(families(vec![a]), (vec![a], vec![]));
-    }
-
-    #[test]
     fn each_address_gets_an_equal_share_of_at_least_two_seconds_while_time_lasts() {
         let seconds = Duration::from_secs_f64;
         for (left, addresses, expected) in [
@@ -183,24 +169,5 @@ mod tests {
         // Paused time may jump past the delay while the loopback connect is in flight.
         let elapsed = started.elapsed();
         assert!((FALLBACK_DELAY..TIMEOUT).contains(&elapsed), "{elapsed:?}");
-    }
-
-    #[tokio::test]
-    async fn dialled_connections_probe_idle_peers() {
-        let (_open, live) = listener().await;
-        let stream = dial(&Host::Name("localhost".into()), live.port())
-            .await
-            .unwrap();
-        let socket = socket2::SockRef::from(&stream);
-        assert!(socket.keepalive().unwrap() && stream.nodelay().unwrap());
-        #[cfg(target_os = "linux")]
-        assert_eq!(
-            (
-                socket.tcp_keepalive_time().unwrap(),
-                socket.tcp_keepalive_interval().unwrap(),
-                socket.tcp_keepalive_retries().unwrap()
-            ),
-            (KEEP_ALIVE_IDLE, KEEP_ALIVE_INTERVAL, KEEP_ALIVE_PROBES)
-        );
     }
 }

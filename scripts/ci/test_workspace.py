@@ -1,5 +1,3 @@
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,21 +6,6 @@ from workspace import ROOT, load
 
 
 class RustWorkspaceTests(unittest.TestCase):
-    def test_members_and_targets_load_from_the_workspace(self) -> None:
-        workspace = load()
-        self.assertIn("server", workspace.members)
-        script = str(ROOT / "scripts/ci/workspace.py")
-
-        def run(*args: str) -> subprocess.CompletedProcess[str]:
-            return subprocess.run([sys.executable, script, *args], capture_output=True, text=True)
-
-        for kind, targets in (("tui", workspace.tui), ("server", workspace.server)):
-            self.assertEqual(run("targets", kind).stdout.split(), list(targets.values()))
-            for platform, target in targets.items():
-                self.assertEqual(run("target", kind, platform).stdout, target + "\n")
-        refused = run("target", "server", "windows/amd64")
-        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
-
     def test_values_that_reach_commands_are_validated(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

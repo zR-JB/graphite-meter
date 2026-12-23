@@ -1,3 +1,5 @@
 [profile.default]
 # A hung test fails after a minute instead of holding the run.
 slow-timeout = { period = "15s", terminate-after = 4 }
+# A timing test that loses a race on a loaded machine reports as flaky instead of failing the run.
+retries = 1

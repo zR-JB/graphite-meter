@@ -1,6 +1,6 @@
-// The network group's tools: a shaped link per server and direction, UDP outages, a same-address neighbour, and each
-// server's connection log, from which a run's budget is counted. `mise run e2e <server> network` runs the group in a
-// private network namespace, or on a CI runner's own loopback, whose queues its tests own one at a time.
+// The network scenarios' tools: a shaped link per server and direction, UDP outages, and each
+// server's connection log, from which a run's budget is counted. `mise run e2e <server> network` gives each file a
+// private network namespace, whose loopback its tests own one at a time.
 import { readFileSync } from "node:fs";
 import type { HistoryRecord } from "../../src/app/history/records";
 import {
@@ -51,22 +51,10 @@ export const runConfig = (
   },
 });
 
-/** Server settings with `handlers` handlers in all, few enough for another client to hold every one for minutes. */
-export const capped = (handlers: number) => ({
-  GM_MAX_ACTIVE_MEASUREMENTS: String(handlers),
-  GM_MAX_ACTIVE_MEASUREMENTS_PER_CLIENT: String(handlers),
-  GM_MAX_ACTIVE_SESSIONS: String(handlers),
-  GM_MAX_OPERATION_DURATION: "5m",
-  GM_MAX_SESSION_DURATION: "5m",
-});
-
 const address = (server: Server) => new URL(server.url).hostname;
 
-// Root in the group's own network namespace; on a CI runner's loopback, sudo, which never prompts.
-const TC = process.env.GM_E2E_HOST_LOOPBACK ? ["sudo", "-n", "tc"] : ["tc"];
-
 function tc(command: string) {
-  const run = Bun.spawnSync([...TC, ...command.split(" ")], { stderr: "pipe" });
+  const run = Bun.spawnSync(["tc", ...command.split(" ")], { stderr: "pipe" });
   if (run.exitCode !== 0) throw new Error(`tc ${command}: ${run.stderr}`);
 }
 
@@ -74,7 +62,7 @@ function tc(command: string) {
 function shape(links: Link[]) {
   // Loopback's queues are the group's alone, so whatever a failed test left is cleared first.
   for (const leftover of ["root", "ingress"])
-    Bun.spawnSync([...TC, "qdisc", "del", "dev", "lo", leftover], { stderr: "ignore" });
+    Bun.spawnSync(["tc", "qdisc", "del", "dev", "lo", leftover], { stderr: "ignore" });
   tc(
     `qdisc add dev lo root handle 1: prio bands ${3 + 2 * links.length} priomap ${"0 ".repeat(16).trim()}`,
   );
@@ -153,7 +141,6 @@ export async function shapedFleet(
   const children = launches.flatMap((launch) =>
     launch.status === "fulfilled" ? [launch.value] : [],
   );
-  const neighbours: Bun.Subprocess[] = [];
   let closing: Promise<void> | undefined;
   const fleet = {
     servers,
@@ -180,36 +167,11 @@ export async function shapedFleet(
         tc("filter del dev lo parent ffff: prio 2");
       }
     },
-    /**
-     * Another client holding `requests` requests to `url` at once, each asked again `everyMs` after its answer, read
-     * slowly, until `stopNeighbours`. Over HTTP/3 it shares the browser's address, as a device behind the same NAT does,
-     * on one connection; a server's clear HTTP on ::1 is another address.
-     */
-    neighbour(url: string, { requests = 1, everyMs = 2500 } = {}) {
-      neighbours.push(
-        Bun.spawn([process.execPath, "-e", NEIGHBOUR], {
-          env: {
-            ...process.env,
-            NEIGHBOUR_URL: url,
-            NEIGHBOUR_REQUESTS: String(requests),
-            NEIGHBOUR_EVERY: String(everyMs),
-          },
-          stdout: "ignore",
-          stderr: "ignore",
-        }),
-      );
-    },
-    async stopNeighbours() {
-      const stopping = neighbours.splice(0);
-      for (const child of stopping) child.kill();
-      await Promise.all(stopping.map((child) => child.exited));
-    },
     [Symbol.asyncDispose]() {
       return fleet.close();
     },
     close() {
       return (closing ??= (async () => {
-        await fleet.stopNeighbours();
         for (const child of fleet.children) child.kill();
         await Promise.all(fleet.children.map((child) => child.exited));
         if (current !== owner) return;
@@ -227,20 +189,6 @@ export async function shapedFleet(
   }
   return fleet;
 }
-
-const NEIGHBOUR = `
-const { NEIGHBOUR_URL: url, NEIGHBOUR_REQUESTS: requests, NEIGHBOUR_EVERY: every } = process.env;
-const options = { tls: { rejectUnauthorized: false }, ...(url.startsWith("https:") && { protocol: "http3" }) };
-for (let i = 0; i < +requests; i++)
-  void (async () => {
-    for (;;) {
-      try {
-        const reader = (await fetch(url, options)).body.getReader();
-        while (!(await reader.read()).done) await Bun.sleep(50);
-      } catch {}
-      await Bun.sleep(+every);
-    }
-  })();`;
 
 /**
  * Opens the app at `origin`, the fleet's first server's by default, with every server selected, signed in when the fleet
@@ -393,31 +341,22 @@ export function measured(run: Attempt) {
   };
 }
 
-export async function repeatRuns(page: Page, fleet: Fleet, gapsMs: readonly number[]) {
-  const runs: Attempt[] = [];
-  for (const gap of gapsMs) {
-    if (gap) await Bun.sleep(gap);
-    const run = await attempt(page, fleet);
-    expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
-    runs.push(run);
-  }
-  checkBudget(runs);
-  return runs;
+export async function completeRun(page: Page, fleet: Fleet) {
+  const run = await attempt(page, fleet);
+  expect(measured(run)).toEqual({ outcome: "complete", failures: [] });
+  checkBudget(run);
+  return run;
 }
 
-export function checkBudget(runs: Attempt[]) {
-  const servers = runs.flatMap((run) => run.servers);
+function checkBudget({ servers }: Attempt) {
   expect(servers.some((server) => server.requests > 0)).toBe(true);
   if (servers.some((server) => server.quicPlan > 0 && server.quicPlan < Infinity))
     expect(servers.some((server) => server.quic > 0 || server.quicTransfers > 0)).toBe(true);
-  for (const [index, run] of runs.entries()) {
-    if (index) expect(run.workers, `run ${index + 1}`).toBe(0);
-    for (const server of run.servers) {
-      const where = `run ${index + 1} on ${server.id}`;
-      expect(server.buses, where).toBeLessThanOrEqual(1);
-      expect(server.quic, where).toBeLessThanOrEqual(server.quicPlan);
-      // Upload and bidirectional together use at most twelve distinct preflight URLs.
-      if (server.uploads > 12) expect(server.uploadPreflights, where).toBeLessThan(server.uploads);
-    }
+  for (const server of servers) {
+    expect(server.buses, server.id).toBeLessThanOrEqual(1);
+    expect(server.quic, server.id).toBeLessThanOrEqual(server.quicPlan);
+    // Upload and bidirectional together use at most twelve distinct preflight URLs.
+    if (server.uploads > 12)
+      expect(server.uploadPreflights, server.id).toBeLessThan(server.uploads);
   }
 }

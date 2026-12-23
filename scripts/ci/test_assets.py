@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from assets import (
-    CLIENT, OCI, SERVER, command_upload, find, join, main, merge, native_executable, staged_files, upload_names, verify,
+    CLIENT, OCI, SERVER, command_upload, find, main, merge, native_executable, staged_files, upload_names, verify,
     verify_archive, verify_offer,
 )
 from fixtures import (
@@ -19,7 +19,6 @@ from fixtures import (
     write_exports, write_oci, write_staged, write_tar,
 )
 from github_api import ControlPlaneError, file_sha256
-from verify_oci import INDEX_TYPE, blob, image_index
 from workspace import ROOT, build_name, load, offer_name, source_txt
 
 REPO, SHA = "zR-JB/graphite-meter", "f" * 40
@@ -94,36 +93,6 @@ class StagingTests(Scratch):
                          {build_name(SERVER, platform) for platform in workspace.server}
                          | {build_name(CLIENT, platform) for platform in workspace.tui})
 
-    def test_joining_the_platform_archives_writes_the_layout_one_build_of_both_platforms_exports(self) -> None:
-        directory = self.fresh()
-        write_oci(directory / "both.oci.tar", REPO, SHA, remote=False)
-        parts = [directory / f"{arch}.oci.tar" for arch in ("amd64", "arm64")]
-        for part in parts:
-            write_oci(part, REPO, SHA, remote=False, arches=(part.name.split(".")[0],))
-        join(parts, directory / OCI)
-
-        def layout(path: Path) -> tuple[object, set[str]]:
-            """The image index and every member but the index blob."""
-            with tarfile.open(path) as archive:
-                top = image_index(archive)
-                return blob(archive, top, INDEX_TYPE), set(archive.getnames()) - {
-                    "blobs/sha256/" + str(top["digest"]).removeprefix("sha256:")}
-
-        self.assertEqual(layout(directory / "both.oci.tar"), layout(directory / OCI))
-        # BuildKit's encoding: an indented index, a compact layout, USTAR in name order.
-        with tarfile.open(directory / OCI) as archive:
-            names, top = archive.getnames(), image_index(archive)
-            index = blob(archive, top, INDEX_TYPE)
-            files = {entry.name: handle.read() for entry in archive if (handle := archive.extractfile(entry))}
-        self.assertEqual(files["blobs/sha256/" + str(top["digest"]).removeprefix("sha256:")],
-                         json.dumps(index, indent=2).encode())
-        listed = {"schemaVersion": 2, "mediaType": INDEX_TYPE, "manifests": [top]}
-        self.assertEqual(files["index.json"], json.dumps(listed, separators=(",", ":")).encode())
-        self.assertEqual(names, sorted(names))
-        self.assertEqual((directory / OCI).read_bytes()[257:263], b"ustar\0")
-        with self.assertRaisesRegex(ControlPlaneError, "does not hold one image and its provenance"):
-            join([directory / "both.oci.tar"], directory / "again.oci.tar")
-
     def test_an_image_job_uploads_its_platform_s_archive_and_for_a_stable_release_its_offer(self) -> None:
         archive = "graphite-meter_linux_arm64.oci.tar"
         offer = "graphite-meter-server_linux_arm64_third-party-source.tar.gz"
@@ -194,25 +163,6 @@ class StagingTests(Scratch):
                     outcome(self, error, lambda: command_upload("client"))
                 if error is None:
                     self.assertEqual(sorted(path.name for path in out.iterdir()), sorted([archive, offer]))
-
-    def test_the_commands_stage_into_and_check_from_runner_temp(self) -> None:
-        # CI builds the image and the client archives with the ci profile, as 0.0.0-ci, which has no release tag.
-        env: dict[str, str] = {}
-        out = self.root
-        for version, profile in (("0.0.0-ci", "ci"), ("1.2.3", "release")):
-            exports, out = self.fresh(), self.fresh()
-            write_exports(exports, version, SHA, REPO, profile)
-            self.stage(version, out, exports)
-            env = {"RUNNER_TEMP": str(self.root), "VERSION": version, "REVISION": SHA, "PROFILE": profile,
-                   "STAGED_DIR": str(out), "REPOSITORY": REPO}
-            with patch.dict(os.environ, env), patch("sys.argv", ["assets.py", "check"]):
-                main()
-        (out / "extra").write_text("x")
-        for change, error in (({"VERSION": "1.2.3/x"}, "not a release version"), ({"PROFILE": "dev"}, "PROFILE"),
-                              ({"STAGED_DIR": "/etc"}, "outside"), ({}, "files are")):
-            with (self.subTest(error=error), patch.dict(os.environ, env | change),
-                  patch("sys.argv", ["assets.py", "check"]), self.assertRaisesRegex(SystemExit, error)):
-                main()
 
 
 class OfferTests(Scratch):

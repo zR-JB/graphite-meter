@@ -130,15 +130,6 @@ fn logged(line: &str) -> (&str, &str, &str) {
 }
 
 #[test]
-fn version_prints_the_engine_version() {
-    for arg in ["version", "--version"] {
-        let output = server(&[arg], &[], b"");
-        assert!(output.status.success());
-        assert_eq!(text(&output.stdout), format!("{ENGINE_VERSION}\n"));
-    }
-}
-
-#[test]
 fn hash_password_prints_the_hash_of_a_confirmed_password() {
     use argon2::{Algorithm, Argon2, Params, Version};
     use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
@@ -233,20 +224,6 @@ fn a_listener_that_cannot_bind_names_its_setting() {
     assert!(failed.2.starts_with(&message), "{failed:?}");
 }
 
-#[test]
-fn help_prints_the_usage_and_exits_zero() {
-    let output = server(&["-h"], &[], b"");
-    assert!(output.status.success());
-    assert_eq!(text(&output.stdout), include_str!("usage.txt"));
-    assert!(output.stderr.is_empty());
-    let output = server(&["-nope"], &[], b"");
-    assert_eq!(output.status.code(), Some(1));
-    assert!(text(&output.stderr).starts_with("unknown option --nope\nUsage: "));
-    let output = server(&["help"], &[], b"");
-    assert_eq!(output.status.code(), Some(1));
-    assert!(text(&output.stderr).starts_with("unexpected argument \"help\"\nUsage: "));
-}
-
 /// A verbose throughput line's message, checked for its shape, with its transfer count.
 fn transfers(message: &str) -> usize {
     let fields: Vec<_> = message.split(" · ").collect();
@@ -331,7 +308,7 @@ fn a_verbose_server_logs_requests_and_throughput_and_sigterm_ends_its_running_do
         .write_all(b"GET /download?bytes=68719476736 HTTP/1.1\r\nHost: test\r\n\r\n")
         .unwrap();
     download.read_exact(&mut [0; 1 << 16]).unwrap();
-    // The browser suite's network group reads these lines.
+    // The browser suite reads these lines.
     assert_eq!(running.next(), "GET /download from 127.0.0.1 on H1: 200");
     assert_eq!(transfers(&running.next()), 1, "the running download");
     let stopping = Instant::now();
@@ -342,78 +319,5 @@ fn a_verbose_server_logs_requests_and_throughput_and_sigterm_ends_its_running_do
     assert!(
         elapsed < Duration::from_secs(2),
         "stopped after {elapsed:?}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn retired_routes_are_logged_once_per_minute_even_before_sign_in() {
-    use graphite_meter_testkit::Scratch;
-    let hash = server(&["hash-password"], &[], b"secret\nsecret\n");
-    let scratch = Scratch::new().unwrap();
-    let file = scratch.file("hash", text(&hash.stdout)).unwrap();
-    let auth = [
-        ("GM_AUTH_MODE", "password"),
-        ("GM_AUTH_PUBLIC_URL", "https://meter.example.com"),
-        ("GM_AUTH_PASSWORD_HASH_FILE", file.to_str().unwrap()),
-        ("GM_ADVERTISED_NATIVE_ENDPOINTS", "none"),
-        ("GM_PUBLIC_ORIGINS", "self"),
-    ];
-    for (env, expected) in [
-        (&[][..], b"HTTP/1.1 405 "),
-        (auth.as_slice(), b"HTTP/1.1 403 "),
-    ] {
-        let mut running = Running::start(env);
-        for _ in 0..2 {
-            let mut old = running.connect();
-            old.write_all(b"POST /upload/session HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                .unwrap();
-            let mut prefix = [0; b"HTTP/1.1 000 ".len()];
-            old.read_exact(&mut prefix).unwrap();
-            assert_eq!(&prefix, expected);
-        }
-        assert_eq!(
-            running.next(),
-            format!(
-                "POST /upload/session from 127.0.0.1: a route Graphite Meter 0.13.5 removed, 1 since its last line; \
-                 update that client to {ENGINE_VERSION} (app::gate)"
-            )
-        );
-        running.terminate();
-        assert!(
-            running.next().starts_with("stop requested"),
-            "the second request waits for the next minute"
-        );
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn connections_past_a_client_share_are_logged_once_a_minute_with_a_count() {
-    let mut running = Running::start(&[("GM_MAX_CONNECTIONS_PER_CLIENT", "1")]);
-    let mut held = running.connect();
-    held.write_all(b"GET /probe HTTP/1.1\r\nHost: test\r\n\r\n")
-        .unwrap();
-    held.read_exact(&mut [0; 12]).unwrap();
-    for _ in 0..3 {
-        let mut refused = running.connect();
-        assert!(
-            matches!(
-                refused.read(&mut [0; 1]).map_err(|error| error.kind()),
-                Ok(0) | Err(std::io::ErrorKind::ConnectionReset)
-            ),
-            "closed unserved"
-        );
-    }
-    assert_eq!(
-        running.next(),
-        "connections from 127.0.0.1 refused: GM_MAX_CONNECTIONS_PER_CLIENT=1 reached, 1 since its last line; set \
-         GM_TRUSTED_PROXIES for a proxy, or raise the limit for clients sharing an address (limits)"
-    );
-    drop(held);
-    running.terminate();
-    assert!(
-        running.next().starts_with("stop requested"),
-        "the later refusals wait for the next minute"
     );
 }

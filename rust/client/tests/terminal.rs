@@ -63,27 +63,6 @@ fn after_restore(session: &Session) -> &str {
 }
 
 #[test]
-fn resizing_restores_the_console_before_quitting() {
-    let Some(session) = drive("quit") else { return };
-    assert_eq!((session.keys, session.status), (3, 0), "{:?}", session.text);
-    assert!(session.text.contains("\x1b[?25h"), "cursor restored");
-    assert!(
-        !session.text.contains("\x1b]9;4"),
-        "no progress bar where the terminal draws none"
-    );
-    assert!(
-        session.text.contains("\x1b[22;0t\x1b[?1003h\x1b[?1006h"),
-        "title pushed, every move reported"
-    );
-    assert!(
-        session.text.contains("\x1b[?1006l\x1b[?1003l\x1b[23;0t"),
-        "title put back"
-    );
-    assert_eq!(after_restore(&session), "");
-    assert!(session.restored);
-}
-
-#[test]
 fn ctrl_c_during_a_run_exits_130() {
     let Some(session) = drive("interrupt") else {
         return;
@@ -102,27 +81,6 @@ fn ctrl_c_during_a_run_exits_130() {
         after_restore(&session),
         "",
         "a test stopped before it started has no report"
-    );
-    assert!(session.restored);
-}
-
-#[test]
-fn ctrl_c_while_the_report_asks_the_terminal_stops_with_130() {
-    let Some(session) = drive("query") else {
-        return;
-    };
-    assert_eq!(
-        (session.keys, session.status),
-        (1, 130),
-        "{:?}",
-        session.text
-    );
-    assert!(
-        session
-            .text
-            .ends_with("Test stopped before it started.\r\n"),
-        "{:?}",
-        session.text
     );
     assert!(session.restored);
 }

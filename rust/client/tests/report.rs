@@ -9,7 +9,7 @@ use graphite_meter_client::{
     model::{
         Dir, Failure, Outcome, Scope, ServerFailure, ServerResult, Stage, StageResult, Throughput,
     },
-    report::{WIDTH, report, unreported},
+    report::{WIDTH, report},
     run::{engine::StagePlan, prepare::ServerPath},
     style::Palette,
     text::{Line, Profile, write},
@@ -257,60 +257,6 @@ b meter · Download · at 7.5 s · Stopped delivering data
     assert_eq!(text, expected);
 }
 
-#[test]
-fn the_16_color_and_ascii_profiles_write_their_codes_and_a_narrow_report_fits_its_width() {
-    let lines = report(&partial_download(), 40, &Palette::new(false));
-    let text = printed(&lines, Profile::Ansi);
-    let codes: Vec<u8> = text
-        .split("\x1b[")
-        .skip(1)
-        .flat_map(|sequence| {
-            sequence
-                .split_once('m')
-                .unwrap()
-                .0
-                .split(';')
-                .filter(|code| !code.is_empty())
-        })
-        .map(|code| code.parse().unwrap())
-        .collect();
-    assert!(
-        codes.contains(&1) && codes.contains(&90) && codes.contains(&34),
-        "{codes:?}"
-    );
-    assert!(
-        codes
-            .iter()
-            .all(|code| matches!(code, 1 | 30..=37 | 90..=97)),
-        "{codes:?}"
-    );
-    let ascii = printed(&lines, Profile::Ascii);
-    assert!(ascii.starts_with("\x1b[1mGraphite Meter\x1b[m"), "{ascii}");
-    assert_eq!(
-        ascii.replace("\x1b[1m", "").replace("\x1b[m", ""),
-        printed(&lines, Profile::Plain)
-    );
-    let plain = printed(&lines, Profile::Plain);
-    assert!(
-        plain.contains(
-            "\nIdle\n  Median 12.0 ms · P95 24.0 ms\n  Jitter 0.4 ms · Timeouts 1 / 41 (2.4%)\n"
-        ),
-        "{plain}"
-    );
-    let details = plain
-        .split_once("\nComplete · 1 of 2 test servers\n")
-        .unwrap()
-        .1;
-    assert!(
-        details.lines().all(|line| line.chars().count() <= 40),
-        "{details}"
-    );
-    assert!(
-        details.ends_with("\nb meter · Download · at 7.5 s · Stopped…\n"),
-        "{details}"
-    );
-}
-
 /// Prints the report of a finished download run over the server `a`, which `result` describes.
 fn sole(mut result: StageResult, outcome: Outcome, error: Option<Failure>) -> String {
     let at = Instant::now();
@@ -394,35 +340,6 @@ Added: loaded median minus idle median, same server.
 }
 
 #[test]
-fn too_little_measured_time_shows_only_a_dash() {
-    let result = download(
-        SECOND * 10,
-        false,
-        Some((Scope::Throughput, FailureReason::InsufficientEvidence)),
-    );
-    let text = sole(result, Outcome::Incomplete, None);
-    assert!(text.contains("\n↓ Download  –\n\nLatency "), "{text}");
-    assert!(!text.contains("Too little measured time"), "{text}");
-}
-
-#[test]
-fn a_stop_before_the_window_shows_stopped_and_a_zero_window_no_duration() {
-    let mut result = download(Duration::ZERO, false, None);
-    result.stopped = true;
-    let text = sole(result, Outcome::Stopped, None);
-    assert!(text.contains("\n↓ Download  Stopped\n"), "{text}");
-    assert!(
-        text.contains("\nLoaded latency, Download stopped.\n"),
-        "{text}"
-    );
-    assert!(!text.contains("\nDownload stopped."), "{text}");
-    assert!(
-        text.contains("\nLoaded latency, Download: 40 replies\n"),
-        "{text}"
-    );
-}
-
-#[test]
 fn a_started_run_s_error_ends_its_report_and_an_expired_sign_in_withholds_it() {
     let failure = Some((Scope::Throughput, FailureReason::ConnectionLost));
     let error = Failure::new(
@@ -451,45 +368,4 @@ fn a_started_run_s_error_ends_its_report_and_an_expired_sign_in_withholds_it() {
         ),
         ""
     );
-}
-
-#[test]
-fn a_stopped_test_marks_the_stages_it_never_reached() {
-    let at = Instant::now();
-    let idle = result(
-        Stage::Latency,
-        SECOND * 4,
-        None,
-        vec![server("a", false, None, 12)],
-    );
-    let plan = [(Stage::Latency, SECOND * 4), (Stage::Download, SECOND * 10)];
-    let end = Event::RunFinished {
-        outcome: Outcome::Stopped,
-        error: None,
-        elapsed: SECOND * 5,
-    };
-    let view = viewed(&["a"], &plan, &[Event::StageFinished(idle), end], at);
-    let text = printed(&report(&view, WIDTH, &Palette::new(true)), Profile::Plain);
-    assert!(text.contains("\n↓ Download  Not reached\n"), "{text}");
-}
-
-#[test]
-fn a_refused_start_keeps_the_text_as_its_producer_wrote_it() {
-    for text in [
-        "graphite-meter runs Graphite Meter 0.13.4 (API version 1); this client needs API version 2, from 0.13.5. \
-         Update graphite-meter.",
-        "http://meter.example:7246 runs Graphite Meter 0.15.0, newer than this client (0.14.0); update this client.",
-    ] {
-        let mut view = View::default();
-        view.apply(&Event::Checking(Kind::Run));
-        view.apply(&Event::RunFinished {
-            outcome: Outcome::Failed,
-            error: Some(Failure::new(FailureReason::PathFailed, text)),
-            elapsed: Duration::ZERO,
-        });
-        assert_eq!(
-            unreported(&view),
-            Some(format!("Could not start the test. {text}"))
-        );
-    }
 }

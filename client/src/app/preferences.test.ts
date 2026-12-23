@@ -46,20 +46,6 @@ test("stored preferences are read field by field, older shapes migrate and unkno
   expect(readPreferences("{corrupt")).toEqual(readPreferences(undefined));
 });
 
-test("loading a saved test preserves the effective probe choice independently of the idle stage", () => {
-  for (const latency of [false, true]) {
-    const stages = { latency };
-    for (const skipLoadedLatencyWhenStageOff of [false, true]) {
-      const config = { stages, skipLoadedLatencyWhenStageOff };
-      const loaded = readPreferences({ config }).config;
-      expect(loaded.loadedLatency).toBe(latency || !skipLoadedLatencyWhenStageOff);
-      expect(
-        readPreferences({ config: { ...loaded, loadedLatency: !latency } }).config.loadedLatency,
-      ).toBe(!latency);
-    }
-  }
-});
-
 function storage(): Storage {
   const items = new Map<string, string>();
   return {

@@ -143,13 +143,11 @@ RUN bun --bun install --frozen-lockfile
 COPY client/ ./
 RUN if [ "$GM_CLIENT_VALIDATE" = "1" ]; then bun run build; else bun run build:bundle; fi
 
-# The static musl server with reviewed notices and the browser app; CI's E2E server seeds Cargo from
-# .server-target; LICENSE keeps Podman from refusing the copy when that is absent.
+# The static musl server with reviewed notices and the browser app.
 FROM rust-${TARGETARCH} AS server-build
 ARG TARGETARCH
 ARG PROFILE
 COPY --from=source / /src/
-COPY LICENSE .server-targe[t] /src/rust/target/
 COPY --from=pgo-server /pgo/ /src/rust/target/pgo/
 COPY --from=browser /src/client/ /src/client/
 # The legal scan names the bundled packages at their paths in Bun's installation cache.
@@ -165,9 +163,6 @@ RUN target=$(python3 scripts/ci/workspace.py target server "linux/$TARGETARCH") 
         --version "$VERSION" --out rust/target/server-notices --browser-assets client/dist $offer_flag \
         --browser-scan /tmp/browser-modules.json \
     && cp "rust/target/$target/$PROFILE/graphite-meter-server" /graphite-meter
-
-FROM scratch AS server-target
-COPY --from=server-build /src/rust/target/ /
 
 # The source offer, which the image's SOURCE.txt names, is a release asset, not image content.
 FROM scratch AS server-artifacts

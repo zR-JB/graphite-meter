@@ -24,7 +24,6 @@ TLS_NAME = re.compile(
     r"\.(pem|key|crt|cer|der|csr|p12|pfx|pkcs8|jks|keystore)$",
     re.IGNORECASE,
 )
-PEM = re.compile(rb"-----BEGIN (?:CERTIFICATE|(?:[^ -]+ )*PRIVATE KEY)-----")
 JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
 # Far deeper than any GitHub or OCI document, so the limit and not the interpreter's stack refuses one.
 JSON_DEPTH = 64

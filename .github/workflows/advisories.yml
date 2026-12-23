@@ -1,12 +1,20 @@
 name: Advisories
 
 on:
+  # Also when dependencies change, apart from the CI Gate: an outage or a new advisory blocks no unrelated change.
+  pull_request:
+    branches: [main]
+    paths: [client/bun.lock, legal/rust-forks.json, rust/Cargo.lock]
   schedule:
     - cron: '43 5 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   MISE_AUTO_INSTALL: '0'
@@ -31,4 +39,5 @@ jobs:
       - name: Require a verdict on every advisory the Cargo forks inherit
         run: python3 -m scripts.legal.check_fork_advisories
       - name: Check the client's locked dependencies against the registry advisory database
-        run: mise run client-audit
+        working-directory: client
+        run: bun audit

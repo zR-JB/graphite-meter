@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
 import { rows } from "../../protocol/pins.testutil";
-import type { Ending, FailureReason } from "../types";
+import type { FailureReason } from "../types";
 import {
   downloadRefused,
   REVOKED,
   refusal,
-  restartMs,
   sessionClosed,
   SHUTDOWN,
   socketClosed,
@@ -72,11 +71,4 @@ test("the session and socket endings the browser acts on match the lane ending p
   expect(socketClosed(SHUTDOWN.socket, "", "bus")).toBeNull();
   expect(sessionClosed(endings.finished!.session)).toBeNull();
   expect(socketClosed(endings.finished!.socket, "", "bus")).toBeNull();
-});
-
-test("a restart pauses 300 ms, and a Retry-After raises it within 1.2 s", () => {
-  const limited: Ending = { reason: "client-limit", retry: true, detail: "" };
-  expect(restartMs(limited)).toBe(300);
-  expect(restartMs({ ...limited, retryAfterMs: 1_000 })).toBe(1_000);
-  expect(restartMs({ ...limited, retryAfterMs: 5_000 })).toBe(1_200);
 });

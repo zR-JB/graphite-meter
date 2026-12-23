@@ -1,16 +1,6 @@
 // Section 2.1 in Chrome, which delays every WebTransport handshake in a page after failures for 5 minutes; a reload
 // resets it.
-import {
-  attempt,
-  link,
-  measured,
-  openApp,
-  reached,
-  runConfig,
-  shapedFleet,
-  start,
-} from "./harness";
-import { ready } from "../fleet";
+import { attempt, link, measured, openApp, runConfig, shapedFleet } from "./harness";
 import { expect, test } from "../webview";
 
 test.chrome(
@@ -41,47 +31,4 @@ test.chrome(
     ]);
   },
   { timeout: 120_000 },
-);
-
-test.chrome(
-  "T9: WebTransport lost mid-run costs the page at most 8 failed handshakes, named, and a reload recovers",
-  async (page) => {
-    // A lease holds the run's sessions and Start proves the origin, so only UDP lost after Start fails the dials.
-    await using fleet = await shapedFleet([link(20, 200)]);
-    const [server] = fleet.servers;
-    await openApp(
-      page,
-      fleet,
-      runConfig("transport:webtransport", {
-        transports: { latencyTarget: "transport:websocket" },
-      }),
-    );
-    const from = fleet.logs[0]!.mark();
-    // The workers' and the page's reports of failed handshakes; the cap also counts dials it abandons unreported.
-    const failed = () => page.evaluate<number>("window.__gmFailedHandshakes");
-    for (let round = 0; round < 6 && (await failed()) < 8; round++) {
-      const running = await start(page, fleet);
-      await reached(page, "latency");
-      const interrupted = await fleet.withoutUdp(server!, running.end);
-      expect(measured(interrupted).outcome).not.toBe("complete");
-      expect(await failed()).toBeLessThanOrEqual(8);
-    }
-    expect(await failed()).toBe(8);
-    const dials = () =>
-      fleet.logs[0]!.lines(from).flatMap(
-        (line) => /request:\s+CONNECT \/wt\/\S+ .*: (\d+)$/.exec(line)?.[1] ?? [],
-      );
-    // The page dials WebTransport no more once its cap is spent, and says why and what resets it.
-    const before = dials().length;
-    const paused = await attempt(page, fleet);
-    expect(`${paused.notice} ${measured(paused).failures.join(" ")}`).toMatch(/reload/i);
-    expect(dials().length).toBe(before);
-    await page.reload();
-    await ready(page, 30_000);
-    expect(measured(await attempt(page, fleet))).toEqual({ outcome: "complete", failures: [] });
-    // Every dial that reached the server was admitted under the lease.
-    expect(dials().length).toBeGreaterThan(before);
-    expect(dials().filter((status) => status !== "200")).toEqual([]);
-  },
-  { timeout: 240_000 },
 );

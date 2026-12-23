@@ -5,9 +5,9 @@ import os
 import subprocess
 from pathlib import Path
 
-TOOLING = (".github/", ".githooks/", "scripts/", "container/", "legal/")
+TOOLING = (".github/", ".githooks/", "scripts/", "container/", "legal/", "api/", "mise.")
 # The client's checks cover the sign-in page assets it generates.
-CLIENT_INPUTS = ("client/", "rust/server/src/auth/assets/")
+CLIENT_INPUTS = ("client/", "rust/server/src/auth/assets/", "api/", "mise.")
 
 
 def staged_paths(cwd: Path | None = None) -> tuple[str, ...]:
@@ -21,8 +21,6 @@ def plan_checks(paths: tuple[str, ...]) -> tuple[str, ...]:
     def touched(*prefixes: str) -> bool:
         return any(path.startswith(prefixes) for path in paths)
 
-    if {"mise.toml", "mise.lock"} & set(paths) or touched("api/"):
-        return ("check",)
     recipes: list[str] = []
     if touched(*TOOLING):
         recipes += ["workflow-check", "pipeline-test"]

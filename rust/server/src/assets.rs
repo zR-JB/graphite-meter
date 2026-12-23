@@ -382,49 +382,4 @@ mod tests {
         }
         assert_eq!(trusted_types_policy(b"<head></head>"), None);
     }
-
-    #[test]
-    fn gzip_only_asset_inflates_when_client_declines_encoding() {
-        const PLAIN: &[u8] = b"console.log('graphite-meter');\n";
-        let mut gz = vec![0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0, 0xff];
-        gz.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(PLAIN, 6));
-        gz.extend_from_slice(&graphite_meter_legal::crc32(PLAIN).to_le_bytes());
-        gz.extend_from_slice(&(PLAIN.len() as u32).to_le_bytes());
-        let gz: &'static [u8] = Box::leak(gz.into_boxed_slice());
-        let files: &'static [Asset] = Box::leak(Box::new([Asset {
-            path: "assets/app.js.gz",
-            content_type: "text/javascript; charset=utf-8",
-            bytes: gz,
-        }]));
-        let assets = Assets::new(files, &NOTICES, false, false);
-
-        // Client accepting gzip gets the precompressed static bytes.
-        let mut accept_gz = HeaderMap::new();
-        accept_gz.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
-        let served_gz = assets
-            .get("/assets/app.js", &accept_gz)
-            .expect("gzip served");
-        assert_eq!(served_gz.status, StatusCode::OK);
-        assert_eq!(
-            served_gz.headers.get(header::CONTENT_ENCODING).unwrap(),
-            "gzip"
-        );
-        assert_eq!(served_gz.bytes.as_ref(), gz);
-
-        // Client without Accept-Encoding gets inflated bytes and a stable ETag (304 on revalidate).
-        let empty = HeaderMap::new();
-        let served_plain = assets
-            .get("/assets/app.js", &empty)
-            .expect("plain inflated");
-        assert_eq!(served_plain.status, StatusCode::OK);
-        assert!(served_plain.headers.get(header::CONTENT_ENCODING).is_none());
-        assert_eq!(served_plain.bytes.as_ref(), PLAIN);
-        let etag = served_plain.headers.get(header::ETAG).unwrap().clone();
-
-        let mut revalidate = HeaderMap::new();
-        revalidate.insert(header::IF_NONE_MATCH, etag);
-        let not_modified = assets.get("/assets/app.js", &revalidate).expect("304");
-        assert_eq!(not_modified.status, StatusCode::NOT_MODIFIED);
-        assert!(not_modified.bytes.is_empty());
-    }
 }

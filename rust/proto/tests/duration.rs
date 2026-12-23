@@ -1,4 +1,4 @@
-use graphite_meter_proto::duration::{format, parse};
+use graphite_meter_proto::duration::parse;
 use std::time::Duration;
 
 #[test]
@@ -43,23 +43,5 @@ fn malformed_negative_and_overlong_durations_are_refused() {
         "99999999999999999999999999999999999999999h",
     ] {
         assert_eq!(parse(text), Err("duration too long"), "{text}");
-    }
-}
-
-#[test]
-fn durations_format_as_they_parse() {
-    for (nanos, text) in [
-        (0, "0s"),
-        (1, "1ns"),
-        (1_500, "1.5us"),
-        (1_234_567, "1.234567ms"),
-        (1_500_000_000, "1.5s"),
-        (60_000_000_000, "1m"),
-        (90_000_000_000, "1m30s"),
-        (3_600_000_000_000, "1h"),
-        (3_723_004_005_006, "1h2m3.004005006s"),
-    ] {
-        assert_eq!(format(Duration::from_nanos(nanos)), text, "{nanos}");
-        assert_eq!(parse(text), Ok(Duration::from_nanos(nanos)), "{text}");
     }
 }

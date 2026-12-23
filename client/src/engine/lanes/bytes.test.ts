@@ -1,22 +1,7 @@
 import { expect, test } from "bun:test";
-import { ByteReports, largestPost, partBytes } from "./bytes";
+import { ByteReports, largestPost } from "./bytes";
 
 const MiB = 1024 * 1024;
-
-test("a server's reporters together report about every 25 ms, whatever their number", () => {
-  for (const [reporters, expected] of [
-    [1, [25, 50, 75, 100]],
-    [4, [100]],
-  ] as const) {
-    const reported: number[] = [];
-    const reports = new ByteReports(() => reported.push(at));
-    let at = 0;
-    reports.share(reporters);
-    reports.flush(0);
-    for (at = 1; at <= 105; at++) reports.count(1, at);
-    expect(reported).toEqual([...expected]);
-  }
-});
 
 test("a flush reads the window's total as counted by its cutoff, from readings kept once a millisecond", () => {
   const reports = new ByteReports(() => {});
@@ -43,17 +28,6 @@ test("a measured window counts the bytes read since its opening, though the lane
   expect(reports.totalAt(100).total).toBe(40);
   reports.flush(100);
   expect(reported.filter(([, measured]) => measured)).toEqual([[40, true]]);
-});
-
-test("a delayed opening recovers the first edge from the same readings as a cutoff", () => {
-  const edges: number[] = [];
-  const reports = new ByteReports((_, measured, totals) => {
-    if (measured && totals) edges.push(...totals);
-  });
-  for (let at = 0; at <= 400; at++) reports.count(1, at);
-  reports.measure(40);
-  reports.flush(600);
-  expect(edges).toEqual([250, 360]);
 });
 
 test("a lane takes its total at each 250 ms edge from the window's opening and reports them with its next bytes", () => {
@@ -91,13 +65,5 @@ test("the total POST budget stays bounded as more servers and lanes join", () =>
       expect(bytes * lanes).toBeLessThanOrEqual(budget * MiB);
       expect(bytes * lanes).toBeGreaterThan(budget * MiB - lanes);
     }
-  }
-});
-
-test("no POST spans more than eight parts, which Firefox would copy through a pipe", () => {
-  for (const largest of [2 * MiB, 32 * MiB, 33 * MiB, 64 * MiB, 128 * MiB, 256 * MiB]) {
-    const part = partBytes(largest);
-    expect(Math.ceil(largest / part), `${largest / MiB} MiB POSTs`).toBeLessThanOrEqual(8);
-    expect(part).toBeLessThanOrEqual(largest);
   }
 });

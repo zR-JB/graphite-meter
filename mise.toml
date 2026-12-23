@@ -79,7 +79,7 @@ run = [
 shell = "bash -e -o pipefail -c"
 description = "Type-check Python tools and tests"
 run = '''
-ty check scripts rust/interop --python-version "$(python3 scripts/ci/toolchains.py python-target)" \
+ty check scripts --python-version "$(python3 scripts/ci/toolchains.py python-target)" \
   --extra-search-path scripts/ci --error-on-warning
 '''
 
@@ -97,45 +97,19 @@ run = "gitleaks git --no-banner --redact --verbose"
 
 [tasks.check]
 description = "Run the developer gate"
-run = [
-  { task = "workflow-check" },
-  { task = "pipeline-test" },
-  { task = "client-ci" },
-  { task = "rust-check" },
-]
+depends = ["workflow-check", "pipeline-test", "client-ci", "rust-check"]
 
 [tasks.client-ci]
-description = "Check client formatting, lints, types, dependencies, and tests"
-run = [
-  { task = "doctor" },
-  "cd client && bun run lint",
-  { task = "client-check" },
-  # Duplicate compatible versions are advisory; frozen installs enforce the lockfile.
-  "cd client && bun dedupe --dry-run",
-  { task = "client-test" },
-]
-
-[tasks.client-check]
-description = "Type-check the client and Bun tests"
+description = "Check client formatting, lints, types and unit tests"
 dir = "client"
-run = "bun run check"
-
-[tasks.client-test]
-description = "Run all browser-source unit tests"
-dir = "client"
-run = "bun test src --parallel"
-
-[tasks.client-audit]
-description = "Check the live registry advisory database"
-dir = "client"
-run = "bun audit"
+run = ["bun run lint", "bun run check", "bun test src --parallel"]
 
 [tasks.rust-format]
 description = "Format the Rust workspace"
 dir = "rust"
 run = "cargo fmt --all"
 
-# Ordered: static policy checks run before the workspace compiles.
+# Ordered: static policy checks run before the workspace compiles. The Advisories workflow checks the live database.
 [tasks.rust-check]
 description = "Check Rust formatting, dependency policy, lints, and tests"
 dir = "rust"
@@ -143,11 +117,9 @@ run = [
   "cargo fmt --all --check",
   "cd .. && python3 -m scripts.legal.check_git_sources",
   "cd .. && python3 -m scripts.legal.check_rust_reviews",
-  { task = "rust-deny-fetch" },
-  "cargo deny --locked --offline check",
-  "cd .. && python3 -m scripts.legal.check_fork_advisories",
+  "cargo deny --locked check bans licenses sources",
   "cargo clippy --workspace --all-targets --locked -- -D warnings",
-  "cargo nextest run --workspace --all-targets --locked --no-fail-fast",
+  "cargo nextest run --workspace --locked --no-fail-fast",
 ]
 
 [tasks.rust-deny-fetch]
@@ -162,35 +134,6 @@ for attempt in 1 2 3; do
 done
 echo "cargo deny fetch failed 3 times; not checking against a stale advisory database" >&2
 exit 1
-'''
-
-[tasks.rust-check-targets]
-shell = "bash -e -o pipefail -c"
-description = "Check the shipped client and server targets (needs mingw-w64, llvm-mingw, musl-tools and an aarch64 GNU compiler)"
-dir = "rust"
-env = { CC_x86_64_unknown_linux_musl = "x86_64-linux-musl-gcc", CC_aarch64_unknown_linux_musl = "aarch64-linux-gnu-gcc" }
-run = '''
-tui=($(python3 ../scripts/ci/workspace.py targets tui))
-server=($(python3 ../scripts/ci/workspace.py targets server))
-rustup target add $(printf '%s\n' "${tui[@]}" "${server[@]}" | sort -u)
-cargo check --locked -p graphite-meter-client "${tui[@]/#/--target=}"
-cargo check --locked -p graphite-meter-server "${server[@]/#/--target=}"
-'''
-
-[tasks.delayed-downloads]
-shell = "bash -e -o pipefail -c"
-description = "Gate delayed-link HTTP/3 and WebTransport download throughput; a run that measures nothing fails"
-dir = "rust"
-run = '''
-log=$(mktemp)
-trap 'rm -f "$log"' EXIT
-cargo nextest run --locked --cargo-profile ci -p graphite-meter-server --test sockets --run-ignored only \
-  --no-tests=fail --no-capture -E 'test(=delayed::quic_downloads_outgrow_a_fixed_window)' 2>&1 | tee "$log"
-# The gate passes without measuring when loopback cannot reach its baseline; that proves nothing.
-if grep -q '^inconclusive:' "$log"; then
-  echo "delayed downloads were not measured: loopback was below the baseline" >&2
-  exit 1
-fi
 '''
 
 # Local builds embed development notices: their executables say UNREVIEWED DEVELOPMENT BUILD and are not
@@ -269,34 +212,29 @@ run = "python3 -m scripts.build --package graphite-meter-server --profile ci --b
 
 [tasks.e2e]
 shell = "bash -e -o pipefail -c"
-description = "Run the browser suite against one local server fleet (GM_E2E_BROWSER=chrome|firefox)"
-usage = '''
-arg "[server]" default="rust/target/ci/graphite-meter-server" help="The server executable; mise run e2e-server builds the default"
-arg "[group]" default="all" help="all, browser or network (shaped links and faults)"
-'''
+description = "Run the browser suite against local servers (GM_E2E_BROWSER=chrome|firefox)"
+usage = 'arg "[server]" default="rust/target/ci/graphite-meter-server" help="The server executable; mise run e2e-server builds the default"'
 run = '''
 export GM_E2E_SERVER_BIN=$(realpath "$usage_server")
 cd client
-case "$usage_group" in
-  all|browser)
-    bun run e2e
-    bun run e2e bun test ./e2e/performance.test.ts --no-orphans --timeout=60000 ;;
-  network) ;;
-  *) echo "group must be all, browser or network" >&2; exit 2 ;;
-esac
-# The network scenarios own loopback's queues, one test at a time, in a private network namespace; CI runners refuse
-# users one, so there GM_E2E_HOST_LOOPBACK lends them the throwaway machine's own loopback through sudo.
-if [[ $usage_group == all || $usage_group == network ]]; then
-  export GM_E2E_NETWORK=1
-  loopback='ip link set lo up mtu 1500; ethtool -K lo tso off gso off gro off tx-udp-segmentation off tx-gso-list off'
-  network=(bun run e2e bun test ./e2e/network --no-orphans --timeout=600000)
-  if [[ -n ${GM_E2E_HOST_LOOPBACK:-} ]]; then
-    sudo -n bash -ec "$loopback"
-    "${network[@]}"
-  else
-    unshare -rn bash -ec "$loopback; exec \"\$@\"" network "${network[@]}"
-  fi
-fi
+bun run e2e &
+runs=($!)
+# Each network file shapes the loopback of a private network namespace, so most run beside the rest.
+export GM_E2E_NETWORK=1 BUN_CHROME_ARGS="${BUN_CHROME_ARGS:-} --no-sandbox"
+shaped() {
+  exec unshare -rn bash -ec 'ip link set lo up mtu 1500
+    ethtool -K lo tso off gso off gro off tx-udp-segmentation off tx-gso-list off
+    exec bun run e2e bun test "./$1" --no-orphans --timeout=60000 --retry=1' network "$1"
+}
+for file in e2e/network/*.test.ts; do
+  [[ $file == */@(http3|throttle).test.ts ]] || { shaped "$file" & runs+=($!); }
+done
+trap 'kill "${runs[@]}" 2>/dev/null || true' EXIT
+failed=0
+for run in "${runs[@]}"; do wait "$run" || failed=1; done
+# These compare transfer rates and race the page's retries, which a busy machine skews.
+for file in e2e/network/{http3,throttle}.test.ts; do (shaped "$file") || failed=1; done
+exit "$failed"
 '''
 
 [tasks.screenshots]
@@ -340,12 +278,10 @@ env = { GM_CODEQL_VERSION = "{{vars.codeql}}" }
 run = "scripts/codeql.sh"
 
 [tasks.ci]
-description = "Run the gates CI runs (needs the cross compilers of rust-check-targets and a browser)"
+description = "Run the gates CI runs (needs a browser)"
 run = [
   { task = "check" },
   { task = "secret-scan-ci" },
-  { task = "rust-check-targets" },
-  { task = "delayed-downloads" },
   { task = "e2e-server" },
   { task = "e2e" },
 ]

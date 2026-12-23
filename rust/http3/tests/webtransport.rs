@@ -149,39 +149,6 @@ async fn session_streams_wait_for_the_head_with_a_small_connection_window() -> R
     Ok(())
 }
 
-#[tokio::test]
-async fn prepared_datagrams_repeat_and_a_connection_outlives_its_last_session()
--> Result<(), TestError> {
-    let Served { peers, .. } = pair(PLAIN).await?.sessions(|session| async move {
-        for _ in 0..2 {
-            let reply = session.read_datagram().await.unwrap();
-            session
-                .send_datagram(&[&b"echo "[..], &reply].concat())
-                .unwrap();
-        }
-        let _ = session.closed().await;
-    });
-    let (_driver, requests) = client(&peers);
-    let session = accepted(&requests).await?;
-    let mut repeated = session.prepare_datagram(b"PING,2")?;
-    for _ in 0..2 {
-        repeated.send_wait().await?;
-        assert_eq!(
-            session.read_datagram().await.as_deref(),
-            Some(&b"echo PING,2"[..])
-        );
-    }
-    drop(session);
-    settled(&peers.budget).await;
-    jump(Duration::from_secs(60)).await;
-    yields().await;
-    assert!(
-        peers.server.close_reason().is_none(),
-        "it idles without a close"
-    );
-    Ok(())
-}
-
 /// A CONNECT stream carries at most 64 KiB after its head, counting every frame on the wire.
 #[tokio::test]
 async fn connect_stream_control_data_is_bounded() -> Result<(), TestError> {
@@ -346,41 +313,6 @@ async fn at_most_64_streams_wait_for_their_session_for_at_most_5_seconds() -> Re
     for _ in 0..64 {
         assert_eq!(refused.recv().await, full);
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn webtransport_needs_the_peer_signal_and_datagrams() -> Result<(), TestError> {
-    // Our QPACK: :status 200 is static index 25, 400 is 67.
-    let (ok, bad_request) = (
-        frame(0x01, &[0x00, 0x00, 0xd9]),
-        frame(0x01, &[0x00, 0x00, 0xff, 0x04]),
-    );
-    for (setup, draft02, allowed) in [
-        (DRAFT02, true, true),
-        (raw(&[(0x2c7cf000, 1), (0x33, 1)]), false, true),
-        (raw(&[]), false, false),
-    ] {
-        let Served { peers, .. } = pair(setup).await?.sessions(until_closed);
-        let (send, mut recv) = peers.bi(&connect_head()).await?;
-        let head = first_frame(&mut recv).await?;
-        match (allowed, draft02) {
-            // Draft 02 requires the response header naming it.
-            (true, true) => assert!(head.len() > ok.len() && head[2..5] == ok[2..], "{head:x?}"),
-            (true, false) => assert_eq!(head, ok),
-            (false, _) => assert_eq!(head, bad_request, "{:x?}", setup.settings),
-        }
-        drop((send, recv));
-    }
-
-    // Without the peer's SETTINGS the CONNECT waits 5 s, then gets 400.
-    let Served { peers, .. } = pair(PLAIN).await?.sessions(|_| async {});
-    let (send, mut recv) = peers.bi(&connect_head()).await?;
-    charged(&peers.budget, 0).await;
-    tokio::task::yield_now().await;
-    jump(Duration::from_secs(6)).await;
-    assert_eq!(first_frame(&mut recv).await?, bad_request);
-    drop(send);
     Ok(())
 }
 

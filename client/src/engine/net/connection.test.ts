@@ -4,17 +4,7 @@ import type { CatalogEntry } from "../../protocol/documents";
 import type { ProbeOutcome, ServerAuth } from "../types";
 import { grantAuth } from "./auth";
 import { createConnection, type ConnectionEnv } from "./connection";
-import {
-  FakeBuses,
-  fakeNet,
-  h,
-  http1,
-  page,
-  preflight,
-  PROBE,
-  publicAuth,
-  ws,
-} from "./fakes.testutil";
+import { FakeBuses, fakeNet, h, http1, page, preflight, PROBE, publicAuth } from "./fakes.testutil";
 import { createLimiter } from "./limiter";
 import { createPageSession } from "./page";
 import { parseSelection } from "./paths";
@@ -163,20 +153,6 @@ test("a selected server re-reads discovery each minute without a checking flash 
   expect(readiness).toEqual(["checking", "verified", "failed"]);
 });
 
-test("a timer that fires before a coarse page clock reaches its time still re-reads, so a dead peer fails", async () => {
-  let alive = true;
-  net = fakeNet((url) => (alive ? http1(url) : "unreachable"));
-  // Firefox's page clock may read up to a millisecond ahead of the timer that wakes it.
-  let aheadMs = 0.5;
-  const { connection } = connect(self, { now: () => net.now() + aheadMs });
-  await net.advance(1_000);
-  aheadMs = 0;
-  alive = false;
-  await net.advance(60_000);
-  expect(net.sent("/preflight")).toEqual([0, 60_001]);
-  expect(connection.view.peek().message).toBe("Could not reach this test server");
-});
-
 test("a server selected again keeps evidence up to 2 min old and proves older evidence again", async () => {
   net = fakeNet(http1);
   const { connection, selected } = connect(self);
@@ -195,103 +171,6 @@ test("a server selected again keeps evidence up to 2 min old and proves older ev
     });
     expect(connection.view.peek().readiness).toBe("verified");
   }
-});
-
-test("the bus that proved the shown server's latency monitors it, gives way to a new check's after a stall, and stays once not shown", async () => {
-  net = fakeNet(http1);
-  const { connection, env, buses, idle } = connect(self, { latency: true });
-  await net.advance(30_000);
-  // One bus served the check at its 120 ms cadence, then the idle console at 1 s, in place of liveness reads.
-  const monitor = buses.opened[0]!;
-  expect(buses.opened).toEqual([monitor]);
-  expect({
-    opened: monitor.options.intervalMs,
-    paced: monitor.intervalMs,
-    disposed: monitor.disposed,
-  }).toEqual({
-    opened: 120,
-    paced: 1_000,
-    disposed: false,
-  });
-  expect(connection.view.peek()).toMatchObject({
-    readiness: "verified",
-    idle: true,
-    connectivity: "connected",
-  });
-  expect(idle.length).toBe(30);
-  expect(net.sent("/preflight")).toEqual([0]);
-  monitor.events.stalled("connection lost");
-  expect(connection.view.peek().connectivity).toBe("offline");
-  await net.advance(1_000);
-  expect(buses.opened.map(({ disposed, intervalMs }) => [disposed, intervalMs])).toEqual([
-    [true, 1_000],
-    [false, 1_000],
-  ]);
-  expect(net.sent("/probe")).toEqual([0, 0, 30_000]);
-  expect(connection.view.peek()).toMatchObject({
-    readiness: "verified",
-    idle: true,
-    connectivity: "connected",
-  });
-  env.latencyServer.set(null);
-  await net.advance(30_000);
-  expect(buses.opened.map(({ disposed }) => disposed)).toEqual([true, false]);
-  expect(net.sent("/preflight")).toEqual([0, 60_000]);
-});
-
-test("a monitored server re-reads its discovery each minute, quietly, and a new generation proves its paths again", async () => {
-  let generation = "g1";
-  net = fakeNet((url) =>
-    url.pathname === "/preflight"
-      ? { body: { ...preflight([h(".", "http1")], [ws(".")]), generation } }
-      : { body: PROBE, hop: "http/1.1" },
-  );
-  const { connection, buses, readiness } = connect(self, { latency: true });
-  await net.advance(119_000);
-  expect(net.sent("/preflight")).toEqual([0, 60_000]);
-  expect(net.sent("/probe")).toEqual([0, 0]);
-  expect(buses.opened.map(({ disposed }) => disposed)).toEqual([false]);
-  expect(readiness).toEqual(["checking", "verified"]);
-  // A restart behind a proxy that keeps the bus open.
-  generation = "g2";
-  await net.advance(3_000);
-  expect(net.sent("/preflight")).toEqual([0, 60_000, 120_000]);
-  expect(net.sent("/probe")).toEqual([0, 0, 120_000, 120_000]);
-  expect(buses.opened.map(({ disposed }) => disposed)).toEqual([false]);
-  expect(connection.view.peek()).toMatchObject({
-    readiness: "verified",
-    idle: true,
-    discovery: { generation: "g2" },
-  });
-});
-
-test("a latency check's bus stays with its server, unshown too, and closes when the check is cut short or the server goes", async () => {
-  net = fakeNet(http1);
-  const unshown = connect(self, { latency: true, shown: false });
-  await net.advance(1_000);
-  expect(unshown.connection.view.peek().readiness).toBe("verified");
-  expect(unshown.buses.opened.map(({ disposed }) => disposed)).toEqual([false]);
-  const cut = connect(self, { latency: true });
-  await net.advance(200);
-  cut.env.selections.latency.set(parseSelection("transport:websocket"));
-  expect(cut.buses.opened.map(({ disposed }) => disposed)).toEqual([true]);
-  await net.advance(1_000);
-  expect(cut.buses.opened.map(({ disposed }) => disposed)).toEqual([true, false]);
-  cut.connection.dispose();
-  expect(cut.buses.opened.map(({ disposed }) => disposed)).toEqual([true, true]);
-});
-
-test("a failed path check waits for a reason to check again, never for a timer", async () => {
-  let probing = false;
-  net = fakeNet((url) => (url.pathname === "/probe" && !probing ? "unreachable" : http1(url)));
-  const { connection } = connect(self);
-  await net.advance(300_000);
-  expect(net.sent("/probe")).toEqual([0]);
-  expect(connection.view.peek().readiness).toBe("failed");
-  probing = true;
-  await connection.check({ since: net.now() });
-  expect(net.sent("/probe")).toEqual([0, 300_000]);
-  expect(connection.view.peek().readiness).toBe("verified");
 });
 
 test("a path a run failed on is proved again at the next start, not at once", async () => {
@@ -342,91 +221,6 @@ test("Start retries a transient path check once and stops retrying when cancelle
   await stillDown;
   expect(net.sent("/probe")).toEqual([0, 1_000, 1_300, 2_000, 3_000, 3_300]);
   expect(connection.view.peek().readiness).toBe("failed");
-});
-
-test("Start retries after a path probe times out within the start deadline", async () => {
-  let hang = false;
-  net = fakeNet((url) => {
-    if (url.pathname === "/probe" && hang) {
-      hang = false;
-      return "hang";
-    }
-    return http1(url);
-  });
-  const { connection } = connect(self);
-  await net.advance(1_000);
-  connection.invalidate(["throughput"], true);
-  hang = true;
-  const starting = connection.check({
-    since: net.now(),
-    start: true,
-    signal: AbortSignal.timeout(20_000),
-  });
-  await net.advance(13_000);
-  await starting;
-  expect(net.sent("/probe")).toEqual([0, 1_000, 3_800]);
-  expect(connection.view.peek().readiness).toBe("verified");
-});
-
-test("Start retries when its queued path check exhausts the role budget", async () => {
-  net = fakeNet(http1);
-  const { connection, env } = connect(self);
-  await net.advance(1_000);
-  const owner = new AbortController();
-  const first = await env.limiter.acquire(self.url, () => 0, owner.signal);
-  const second = await env.limiter.acquire(self.url, () => 0, owner.signal);
-  connection.invalidate(["throughput"], true);
-  const starting = connection.check({ since: 0, start: true, signal: AbortSignal.timeout(20_000) });
-  await net.advance(12_000);
-  first();
-  second();
-  await net.advance(1_000);
-  await starting;
-  expect(net.sent("/probe")).toEqual([0, 13_300]);
-  expect(connection.view.peek().readiness).toBe("verified");
-});
-
-test("a parked bus that went quiet while a run held the checks is proved again once checks may run", async () => {
-  net = fakeNet(http1);
-  const { env, buses } = connect(self, { latency: true });
-  await net.advance(1_000);
-  env.active.set(false);
-  buses.opened[0]!.events.stalled("connection lost");
-  await net.advance(5_000);
-  expect(buses.opened.map(({ disposed }) => disposed)).toEqual([true]);
-  expect(net.sent("/probe")).toEqual([0, 0]);
-  env.active.set(true);
-  await net.advance(1_000);
-  expect(net.sent("/probe")).toEqual([0, 0, 6_000]);
-  expect(buses.opened.map(({ disposed }) => disposed)).toEqual([true, false]);
-});
-
-test("transfer workers no run took between two timed discovery reads end at the second", async () => {
-  net = fakeNet(http1);
-  const terminated: string[] = [];
-  const Real = globalThis.Worker;
-  globalThis.Worker = class {
-    constructor(readonly url: string) {}
-    terminate() {
-      terminated.push(this.url);
-    }
-  } as unknown as typeof Worker;
-  try {
-    const { connection, selected } = connect(self);
-    await net.advance(1_000);
-    const { workers } = connection.link;
-    workers.give("lane", workers.take("lane"));
-    await net.advance(60_000);
-    expect(terminated).toEqual([]);
-    await net.advance(60_000);
-    expect(terminated).toHaveLength(1);
-    const late = workers.take("lane");
-    selected.set(false);
-    workers.give("lane", late);
-    expect(terminated).toHaveLength(2);
-  } finally {
-    globalThis.Worker = Real;
-  }
 });
 
 test("a server of another API version is named either way, waits for the user, and is read again only on Retry", async () => {

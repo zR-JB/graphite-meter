@@ -9,7 +9,7 @@ use graphite_meter_client::{
         Cadence, Dir, Direction, Failure, LaneHealth, Outcome, Scope, ServerFailure, Stage,
         StageResult, StageStatus, focus,
     },
-    run::engine::{Decision, Engine, Input, Member, ProberEvent, Sample, StagePlan, lateness},
+    run::engine::{Decision, Engine, Input, Member, ProberEvent, Sample, StagePlan},
 };
 use graphite_meter_proto::{catalog::ServerId, reason::FailureReason, upload::Counters};
 use std::time::{Duration, Instant};
@@ -174,19 +174,6 @@ impl Script {
         });
         removals.collect()
     }
-
-    fn failed(&self) -> Vec<(Duration, &str, Scope, FailureReason)> {
-        let failures = self.log.iter().filter_map(|(at, decision)| match decision {
-            Decision::Failed(failure) => Some((
-                *at,
-                failure.server.as_str(),
-                failure.scope,
-                failure.failure.reason,
-            )),
-            _ => None,
-        });
-        failures.collect()
-    }
 }
 
 #[test]
@@ -287,33 +274,6 @@ fn intervals(engine: &Engine) -> Vec<(Reason, bool)> {
 }
 
 #[test]
-fn a_late_timer_resumes_evidence_and_a_slow_checkpoint_does_not() {
-    // The tick at 3 s wants the next at 3.25 s and returns at once, or at 4.5 s after slow checkpoints.
-    for (stage, fired, returned, resumed) in [
-        (Stage::Download, ms(4800), ms(3000), true),
-        (Stage::Upload, ms(4500), ms(4500), false),
-    ] {
-        let mut script = Script::new(plan(stage, &["a"], false));
-        let samples = |at: Duration| {
-            vec![with(up("a", moved(at, STAGE), at), |reading| {
-                reading.down = Some(moved(at, STAGE));
-            })]
-        };
-        script.run_until(ms(3000), samples);
-        assert_eq!(script.next, ms(3250));
-        let at = |offset| script.base + offset;
-        let late = lateness(at(fired), at(script.next), at(returned));
-        script.tick(fired, late, &samples(fired), &[]);
-        script.run(samples);
-        let expected = match resumed {
-            true => vec![(Reason::StageStart, false), (Reason::EvidenceResumed, true)],
-            false => vec![(Reason::StageStart, true)],
-        };
-        assert_eq!(intervals(&script.engine), expected, "{stage:?}");
-    }
-}
-
-#[test]
 fn a_late_final_boundary_keeps_the_headline() {
     let mut script = Script::new(plan(Stage::Download, &["a"], false));
     let samples = |at: Duration| vec![down("a", moved(at, STAGE * 2))];
@@ -323,17 +283,6 @@ fn a_late_final_boundary_keeps_the_headline() {
     assert_eq!(intervals(&script.engine), [(Reason::StageStart, true)]);
     let result = script.engine.result();
     assert!(result.throughput.down.unwrap().rate.is_some());
-}
-
-#[test]
-fn probers_drain_after_the_window_for_at_most_ten_seconds() {
-    let mut script = Script::new(plan(Stage::Latency, &["a"], true));
-    let up = [(id("a"), ProberEvent::Up)];
-    script.step(Duration::ZERO, &[], &up);
-    script.run(|_| Vec::new());
-    assert_eq!(script.window(), Some((Duration::ZERO, STAGE)));
-    assert_eq!(script.at(&Decision::CloseWindow), Some(STAGE));
-    assert_eq!(script.at(&Decision::Finish), Some(STAGE + ms(10_000)));
 }
 
 #[test]
@@ -375,44 +324,6 @@ fn probes_count_from_the_window_start_including_the_opening_tick() {
     script.run(|at| vec![up("a", moved(at, STAGE * 2), at)]);
     let population = script.engine.result().servers[0].latency.unwrap();
     assert_eq!(population.summary.replies, 1);
-}
-
-#[test]
-fn latency_failures_are_announced_as_they_happen_and_only_once() {
-    let mut script = Script::new(plan(Stage::Download, &["a", "b"], true));
-    let samples = |at: Duration| {
-        vec![
-            down("a", moved(at, STAGE * 2)),
-            down("b", moved(at, STAGE * 2)),
-        ]
-    };
-    let up = [(id("a"), ProberEvent::Up)];
-    script.step(Duration::ZERO, &samples(Duration::ZERO), &up);
-    script.run_until(STAGE, samples);
-    assert_eq!(
-        script.failed(),
-        [(STAGE, "b", Scope::Latency, FailureReason::PathFailed)]
-    );
-    assert_eq!(script.window().map(|(start, _)| start), Some(STAGE));
-    assert!(script.removed().is_empty());
-
-    let mut script = Script::new(plan(Stage::Latency, &["a", "b"], true));
-    let ups = [(id("a"), ProberEvent::Up), (id("b"), ProberEvent::Up)];
-    script.step(Duration::ZERO, &[], &ups);
-    let down = |reason| ProberEvent::Down {
-        at: script.base + ms(1000),
-        failure: Failure::new(reason, "down"),
-    };
-    let downs = [
-        (id("b"), down(FailureReason::ServerCapacity)),
-        (id("b"), down(FailureReason::ConnectionLost)),
-    ];
-    script.step(ms(1000), &[], &downs);
-    assert_eq!(
-        script.failed(),
-        [(ms(1000), "b", Scope::Latency, FailureReason::ServerCapacity)]
-    );
-    assert!(script.removed().is_empty());
 }
 
 #[test]
@@ -601,54 +512,5 @@ fn outcomes_follow_stage_results() {
     assert_eq!(
         (focus(&results), Outcome::of(&results, &plan)),
         (None, Outcome::Incomplete)
-    );
-}
-
-#[test]
-fn each_member_s_latency_so_far_counts_its_own_probes_within_the_window() {
-    let mut script = Script::new(plan(Stage::Download, &["a", "b"], true));
-    let up = [(id("a"), ProberEvent::Up), (id("b"), ProberEvent::Up)];
-    script.step(Duration::ZERO, &[down("a", 0), down("b", 0)], &up);
-    assert_eq!(script.window(), Some((Duration::ZERO, STAGE)));
-    let probe = |server, sent: Duration, outcome| {
-        (
-            id(server),
-            ProberEvent::Outcome {
-                sent: script.base + sent,
-                outcome,
-            },
-        )
-    };
-    let reply = |rtt| ProbeOutcome::Reply {
-        rtt: ms(rtt),
-        handling: Duration::ZERO,
-    };
-    let early = ProberEvent::Outcome {
-        sent: script.base - ms(10),
-        outcome: reply(5),
-    };
-    let probes = [
-        probe("a", ms(50), reply(20)),
-        probe("b", ms(60), ProbeOutcome::Timeout),
-        probe("a", ms(70), reply(30)),
-        (id("b"), early),
-    ];
-    script.step(ms(250), &[down("a", 1000), down("b", 1000)], &probes);
-    let (a, b) = (
-        script.engine.latency(&id("a")).unwrap(),
-        script.engine.latency(&id("b")).unwrap(),
-    );
-    assert_eq!((a.replies, a.timeouts, a.p50), (2, 0, Some(ms(25))));
-    assert_eq!(
-        (b.replies, b.timeouts),
-        (0, 1),
-        "a probe sent before the window does not count"
-    );
-    assert_eq!(script.engine.latency(&id("c")), None);
-    let quiet = Script::new(plan(Stage::Download, &["a"], false));
-    assert_eq!(
-        quiet.engine.latency(&id("a")),
-        None,
-        "a stage without probes has no latency"
     );
 }

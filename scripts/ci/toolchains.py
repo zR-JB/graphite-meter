@@ -274,7 +274,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command",
                         choices=("get", "browsers", "latest-browsers", "check", "sync", "doctor", "python-target",
-                                 "verify-rust", "llvm-mingw"))
+                                 "verify-rust"))
     parser.add_argument("name", nargs="?")
     parser.add_argument("--write", action="store_true", help="pin the latest browsers in mise.toml")
     parser.add_argument("--beta", action="store_true", help="resolve released Beta versions without changing pins")
@@ -306,9 +306,6 @@ def main() -> None:
                 doctor()
             case "verify-rust":
                 verify_rust_toolchain()
-            case "llvm-mingw":
-                llvm = load_pins()["llvm"]
-                print(llvm_mingw_url(llvm["mingw"]), llvm["mingw_sha256"])
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"toolchains: {exc}\n")
 

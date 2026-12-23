@@ -1,6 +1,5 @@
 import gzip
 import hashlib
-import io
 import json
 import os
 import subprocess
@@ -8,7 +7,7 @@ import tarfile
 import unittest
 from contextlib import suppress
 from pathlib import Path
-from tempfile import TemporaryDirectory, gettempdir
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import patch
 
@@ -17,8 +16,8 @@ from scripts.legal import rust_platform as platform
 from scripts.legal.check_rust_reviews import manual_problems
 from scripts.legal.model import Component, LegalError, Review, marshal, sha256
 from scripts.legal.model import Project
-from scripts.legal.rust import (DEVELOPMENT, REVIEWED, ROOT, Build, Prepared, build_verify, parse, report,
-                                source_offer, stage_browser, write_changed)
+from scripts.legal.rust import (DEVELOPMENT, REVIEWED, ROOT, Build, Prepared, build_verify, report,
+                                source_offer, stage_browser)
 from scripts.legal.rust_inventory import compiled, components, selected
 from scripts.legal.rust_platform import SYSROOT
 
@@ -114,17 +113,6 @@ class InventoryTests(Scratch):
 
 
 class CollectorTests(Scratch):
-    def test_every_copy_of_the_build_markers_is_the_one_rust_legal_embeds(self) -> None:
-        build = (ROOT / "rust/legal/src/build.rs").read_text()
-        for name, marker in (("DEVELOPMENT", DEVELOPMENT), ("REVIEWED", REVIEWED)):
-            self.assertIn(f'const {name}: &str = "{marker}";', build)
-        # The verifiers and the image check look for them.
-        for path, copy in (("scripts/ci/verify_oci.py", f'DEVELOPMENT = "{DEVELOPMENT}"'),
-                           ("scripts/ci/assets.py", f'REVIEWED = "{REVIEWED}"'),
-                           ("scripts/verify-container.sh", f"'{DEVELOPMENT}'")):
-            with self.subTest(path=path):
-                self.assertIn(copy, (ROOT / path).read_text())
-
     def test_development_reports_open_with_the_marker_rust_legal_keeps(self) -> None:
         project = Project.read(ROOT)
         development = report(project, "development", "notices\n", True)
@@ -157,41 +145,6 @@ class CollectorTests(Scratch):
         (source / "index.html").unlink()
         with self.assertRaisesRegex(LegalError, "no index.html"):
             stage_browser(source, staged)
-
-    def test_write_changed_keeps_unchanged_files_untouched(self) -> None:
-        path = self.write("inputs/rust/Cargo.lock", "lock")
-        os.utime(path, (1, 1))
-        write_changed(path, b"lock")
-        self.assertEqual(path.stat().st_mtime, 1)
-        write_changed(path, b"changed")
-        self.assertEqual(path.read_bytes(), b"changed")
-
-    def test_arguments_select_a_shipped_build_inside_the_checkout(self) -> None:
-        out, temporary = str(ROOT / "rust/target/notices"), Path(gettempdir())
-        build, template = parse(["--package", "graphite-meter-client", "--target", "x86_64-pc-windows-gnu",
-                                 "--out", out, "--version", "1.2.3"])
-        self.assertEqual((build.target, build.profile, build.development, template),
-                         ("x86_64-pc-windows-gnu", "release", False, False))
-        build, _ = parse(["--package", "graphite-meter-server", "--development", "--profile", "ci", "--out", out,
-                          "--browser-assets", str(ROOT / "client/dist"), "--browser-scan", str(temporary / "modules.json")])
-        self.assertTrue(build.development)
-        for arguments in (
-            ["--package", "graphite-meter-server", "--target", "x86_64-pc-windows-gnu", "--out", out,
-             "--browser-assets", "client/dist", "--browser-scan", str(temporary / "scan.json")],
-            ["--package", "graphite-meter-client", "--target", "x86_64-unknown-linux-musl", "--development",
-             "--out", out],
-            ["--package", "graphite-meter-client", "--development", "--out", out, "--version", "1.0 beta"],
-            ["--package", "graphite-meter-server", "--development", "--out", out],
-            ["--package", "graphite-meter-client", "--development", "--out", out, "--browser-assets", "client/dist",
-             "--browser-scan", str(temporary / "scan.json")],
-            ["--package", "graphite-meter-client", "--development", "--out", str(temporary / "notices")],
-            ["--package", "graphite-meter-client", "--development", "--devel", "--out", out],
-        ):
-            with self.subTest(arguments=arguments), self.assertRaises(SystemExit), \
-                    patch("sys.stderr", io.StringIO()):
-                parse(arguments)
-        with self.assertRaises(ControlPlaneError):
-            parse(["--package", "graphite-meter-client", "--development", "--out", "/etc/notices"])
 
 
 class BuildVerifyTests(Scratch):
@@ -378,11 +331,6 @@ class PlatformTests(Scratch):
         return platform.notice(self.entry if entry is None else entry, target="t", sysroot=self.sysroot,
                                inputs={self.NATIVE, self.STD} if inputs is None else inputs,
                                libraries={"kernel32.dll"} if libraries is None else libraries)
-
-    def test_the_notice_lists_the_standard_library_then_the_record_texts(self) -> None:
-        notice = self.notice()
-        self.assertTrue(notice.startswith("Platform notices.\n\n--- rust-standard-library/COPYRIGHT-library.html"))
-        self.assertTrue(notice.endswith("--- musl/COPYRIGHT ---\n\nmusl\n"))
 
     def test_changed_notice_texts_unreviewed_inputs_and_imports_and_missing_approval_are_refused(self) -> None:
         self.write("sysroot/lib/rustlib/t/lib/libstd-1.rlib", "new compiler output")

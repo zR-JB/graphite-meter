@@ -189,7 +189,7 @@ export const resultSweepMs = (from: number) => Math.max(SWEEP_MIN_MS, SWEEP_MS *
 export const reachMs = (fraction: number, from: number, sweepMs: number) =>
   fraction <= from ? 0 : (1 - Math.cbrt(1 - (fraction - from) / (1 - from))) * sweepMs;
 
-export const RISE_MS = 520;
+const RISE_MS = 520;
 const DRAIN_MS = 300;
 /** A scale change glides the needle and the result arcs alike. */
 export const RESCALE_MS = 360;

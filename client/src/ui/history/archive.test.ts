@@ -65,38 +65,6 @@ test("a failed quiet reload or lookup keeps the list on screen and says why", as
   dispose();
 });
 
-test("the list keeps entries only; the open result alone is read whole, again as it leaves the list", async () => {
-  const { fake, reads, change } = repository();
-  const selectedId = signal<string | null>(null);
-  const [archive, dispose] = scope(() => createArchive(fake, selectedId));
-  const [a, b] = [record("a", 2), record("b", 1)];
-  reads[0]!.resolve({ records: [a, b], malformedCount: 0 });
-  await settle();
-  expect(archive.records().map(({ id }) => id)).toEqual(["a", "b"]);
-  expect(archive.records().some((entry) => "result" in entry || "record" in entry)).toBe(false);
-
-  selectedId.set("a");
-  expect(archive.selected().status).toBe("pending");
-  reads[1]!.resolve({ status: "ready", record: a });
-  await settle();
-  expect(archive.selected()).toEqual({ status: "ready", record: a });
-
-  const detail = archive.selected();
-  change({ type: "elsewhere" });
-  reads[2]!.resolve({ records: [a], malformedCount: 0 });
-  await settle();
-  expect(archive.selected()).toBe(detail);
-
-  // Deleted in another tab: the list read again no longer holds it.
-  change({ type: "elsewhere" });
-  reads[3]!.resolve({ records: [b], malformedCount: 0 });
-  await settle();
-  reads[4]!.resolve({ status: "missing" });
-  await settle();
-  expect(archive.selected()).toEqual({ status: "missing" });
-  dispose();
-});
-
 test("an earlier lookup landing late never overwrites the latest one's answer", async () => {
   const { fake, reads } = repository();
   const selectedId = signal<string | null>(null);

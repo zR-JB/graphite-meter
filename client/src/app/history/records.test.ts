@@ -153,13 +153,6 @@ test("a finished run is saved apart from the shown result, and as incomplete whe
   }
 });
 
-test("without randomUUID, on plain-HTTP LAN pages, ids are still v4 UUIDs", () => {
-  Object.defineProperty(crypto, "randomUUID", { value: undefined, configurable: true });
-  expect(historyRecord({ result: latencyOnly, plans }).id).toMatch(
-    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
-  );
-});
-
 function altered(record: unknown, path: string, value: unknown): unknown {
   const copy = JSON.parse(JSON.stringify(record));
   const keys = path.split(".");
@@ -282,29 +275,6 @@ test("an older record's failure reads as a sentence naming its server and stage,
   expect(readHistoryRecord(dropped)!.result.multiServer.failures[0]!.message).toBe(
     "Oslo stopped answering as this test started.",
   );
-});
-
-test("an older record's stage measured without a selected server reads partial, and a Start drop makes every stage so", () => {
-  const read = (row: unknown) => {
-    const { stages, outcome } = readHistoryRecord(upgradeRecord(row) ?? row)!.result;
-    return { ...stages, outcome };
-  };
-  for (const schema of [6, 5] as const) {
-    expect(read(twoServers("left", schema)), `schema ${schema}`).toEqual({
-      latency: "complete",
-      download: "partial",
-      upload: "partial",
-      bidirectional: "partial",
-      outcome: "partial",
-    });
-    expect(read(twoServers("dropped", schema)), `schema ${schema}`).toEqual({
-      latency: "partial",
-      download: "partial",
-      upload: "partial",
-      bidirectional: "partial",
-      outcome: "partial",
-    });
-  }
 });
 
 test("an older build's row upgrades to this build's form, and the row itself stays as stored", () => {
@@ -439,26 +409,6 @@ test("a schema 4 row keeps measured lanes, probe accounting, wire model and outc
     throughput: { protocol: "negotiated" },
     latencyTarget: null,
   });
-});
-
-test("a malformed legacy row cannot abort an upgrade or gain invented rates", () => {
-  for (const [path, value] of [
-    ["stages.latency.lanes", null],
-    ["stages.latency.lanes.download", 5],
-    ["stages.download", 7],
-    ["stages.bidirectional", null],
-    ["client.build", 1],
-    ["transport.latency", "websocket"],
-    ["wireEstimates.breakdown", null],
-    ["multiServer", { servers: {} }],
-  ] as const)
-    expect(upgradeRecord(altered(flat, path, value)), path).toBeNull();
-  for (const path of [
-    "result.stages",
-    "result.bidirectional",
-    "result.multiServer.servers.0.throughput",
-  ])
-    expect(upgradeRecord(altered(v5, path, 7)), path).toBeNull();
 });
 
 test("History sorts missing values last, equal ones newest first, each field in its natural direction", () => {

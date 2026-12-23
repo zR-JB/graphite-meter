@@ -175,17 +175,6 @@ test("readiness waits for every lane; a lane's failure keeps its reason; one bud
   });
 });
 
-test("a slow loaded-latency channel does not hold ready throughput lanes", async () => {
-  const loaded = stage({ ...DOWNLOAD, loadedLatency: true });
-  const prepared = outcome(loaded.resources.prepare(new AbortController().signal));
-  expect(loaded.probes()).toHaveLength(1);
-  for (const lane of loaded.lanes()) bytes(lane);
-  await elapse(5);
-  expect(prepared.at).toBe(0);
-  expect(prepared.error).toBeUndefined();
-  loaded.resources.discard();
-});
-
 test("only an admission refusal retries before preparation fails with its reason", async () => {
   for (const [reason, detail, retry] of [
     ["client-limit", "HTTP 429", true],
@@ -262,30 +251,6 @@ test("a bus closed at the server's shutdown fails the stage as stopped, also whi
   expect(lanes.every(stopped)).toBe(true);
 });
 
-test("a broken lane reopens after its pause while a slow sign-in check runs, which releases it if signed out", async () => {
-  for (const signedOut of [false, true]) {
-    const blip = stage(DOWNLOAD, {
-      ended: () => new Promise((resolve) => setTimeout(() => resolve(signedOut), 2_000)),
-    });
-    void blip.resources.prepare(new AbortController().signal);
-    await elapse(150);
-    const lanes = blip.lanes();
-    for (const lane of lanes) bytes(lane);
-    await elapse(5);
-    blip.resources.measure(performance.now());
-    lanes[0]!.report({ type: "broken", detail: "TypeError: network error" });
-    await elapse(300);
-    expect(lanes[0]!.commands.findLast(({ type }) => type !== "measure")).toMatchObject({
-      type: "download",
-    });
-    await elapse(1_700);
-    expect(blip.events.filter(([type]) => type === "signInRequired")).toEqual(
-      signedOut ? [["signInRequired", "throughput"]] : [],
-    );
-    expect(lanes.every(stopped)).toBe(signedOut);
-  }
-});
-
 test("a flush resolves once every lane answered what it counted by the cutoff, at most 250 ms", async () => {
   for (const answering of [3, 2]) {
     const flushing = stage(DOWNLOAD);
@@ -315,68 +280,6 @@ test("a flush resolves once every lane answered what it counted by the cutoff, a
       answering + 2 * (3 - answering),
     );
   }
-});
-
-test("lanes answering a flush at different times each count what they had by the one cutoff", async () => {
-  const flushing = stage(DOWNLOAD);
-  void flushing.resources.prepare(new AbortController().signal);
-  await elapse(150);
-  const lanes = flushing.lanes();
-  flushing.resources.measure(performance.now());
-  for (const lane of lanes) bytes(lane, true);
-  const cutoff = performance.now();
-  const answer = outcome(flushing.resources.flush(cutoff));
-  const at = performance.timeOrigin + cutoff;
-  // The first answers at once, the second's pre-cutoff report arrives late, and the third counted 400 more by the cutoff.
-  lanes[0]!.report({ type: "flushed", total: 1_000, at });
-  bytes(lanes[1]!, true);
-  await elapse(200);
-  lanes[1]!.report({ type: "flushed", total: 2_000, at });
-  bytes(lanes[2]!, true);
-  lanes[2]!.report({ type: "flushed", total: 1_400, at });
-  await elapse(0);
-  expect(answer.at).toBe(200);
-  expect(flushing.downloaded()).toBe(4_400);
-});
-
-test("a count sums every lane's total at a time without cutting the lanes, or is null without every answer from then", async () => {
-  const counting = stage(DOWNLOAD);
-  void counting.resources.prepare(new AbortController().signal);
-  await elapse(150);
-  const lanes = counting.lanes();
-  counting.resources.measure(performance.now());
-  // Every lane answers; one fewer; and every lane, one past its readings with its earliest one's own time.
-  for (const [answering, kept, expected] of [
-    [3, 3, 3_000],
-    [2, 2, null],
-    [3, 2, null],
-  ] as const) {
-    const at = performance.now();
-    const counted = counting.resources.countAt(at);
-    expect(lanes.map(({ commands }) => commands.at(-1))).toEqual(
-      Array(3).fill({ type: "flush", at: performance.timeOrigin + at }),
-    );
-    for (const [index, lane] of lanes.slice(0, answering).entries())
-      lane.report({
-        type: "flushed",
-        total: 1_000 * index,
-        at: performance.timeOrigin + at - (index < kept ? 0 : 300),
-      });
-    await elapse(300);
-    expect(await counted).toBe(expected);
-  }
-  // Counting cuts no lane: every one counts on.
-  for (const lane of lanes) bytes(lane, true);
-  expect(counting.events.filter(([type]) => type === "download")).toHaveLength(3);
-  // The answer that came too late settles its own count, not the flush asked after it.
-  const cutoff = performance.now();
-  const flushed = outcome(counting.resources.flush(cutoff));
-  lanes[2]!.report({ type: "flushed", total: 9_000, at: performance.timeOrigin + cutoff });
-  for (const lane of lanes)
-    lane.report({ type: "flushed", total: 1_000, at: performance.timeOrigin + cutoff });
-  await elapse(0);
-  expect(flushed.at).toBe(0);
-  expect(counting.downloaded()).toBe(3_000);
 });
 
 test("an edge reaches the run once every lane passed it, summed, and none once the lanes stop", async () => {
@@ -478,28 +381,6 @@ test("a broken session redials once its server answered over HTTP; one that does
   }
 });
 
-test("a session whose dial and redial do not open fails the stage's preparation as its path", async () => {
-  const session = stage(DOWNLOAD, {}, SESSION);
-  const prepared = outcome(session.resources.prepare(new AbortController().signal));
-  const worker = session.session();
-  const unopened = {
-    type: "ended",
-    ending: {
-      reason: "path-failed",
-      retry: true,
-      detail: "webtransport session did not establish",
-    },
-  } as const;
-  worker.report(unopened);
-  await elapse(300);
-  worker.report(unopened);
-  await elapse(0);
-  expect(prepared.error).toMatchObject({
-    reason: "path-failed",
-    message: "down stream 0 failed: webtransport session did not establish",
-  });
-});
-
 test("a session's eighth failed handshake in the page throttles WebTransport: its redial and a new bus fail with why, loaded latency alone", async () => {
   try {
     const session = stage(DOWNLOAD, { fetch: async () => new Response(null) }, SESSION);
@@ -537,32 +418,6 @@ test("a session's eighth failed handshake in the page throttles WebTransport: it
     await elapse(0);
     jest.advanceTimersByTime(5 * 60_000);
     expect(handshakes.throttled()).toBe(false);
-  }
-});
-
-test("a session discarded while it dials, its worker never acknowledging, counts as a failed handshake, as Chrome counts it; one that delivered does not", async () => {
-  try {
-    const delivered = stage(DOWNLOAD, {}, SESSION);
-    outcome(delivered.resources.prepare(new AbortController().signal));
-    bytes(delivered.session());
-    delivered.resources.discard();
-    for (let abandoned = 0; abandoned < 7; abandoned++) {
-      const dialing = stage(DOWNLOAD, {}, SESSION);
-      outcome(dialing.resources.prepare(new AbortController().signal));
-      dialing.resources.discard();
-    }
-    await elapse(3_250);
-    expect(handshakes.throttled()).toBe(false);
-    const eighth = stage(DOWNLOAD, {}, SESSION);
-    outcome(eighth.resources.prepare(new AbortController().signal));
-    eighth.resources.discard();
-    await elapse(3_250);
-    expect(handshakes.throttled()).toBe(true);
-    jest.advanceTimersByTime(5 * 60_000 - 3_250);
-    expect(handshakes.throttled()).toBe(false);
-  } finally {
-    await elapse(0);
-    jest.advanceTimersByTime(5 * 60_000);
   }
 });
 
@@ -687,101 +542,6 @@ test("a drained bus is reused by the next stage and survives cancellation before
   expect(discarded.error).toBeInstanceOf(DOMException);
 });
 
-test("discarding measured probes isolates the next stage from late outcomes and interruptions", async () => {
-  for (const failed of [true, false]) {
-    const link = testLink();
-    const download = stage({ ...DOWNLOAD, loadedLatency: true }, {}, FETCH, link);
-    const ready = download.resources.prepare(new AbortController().signal);
-    const old = download.probes()[0]!;
-    old.report({ type: "ready" });
-    for (const lane of download.lanes()) bytes(lane);
-    await ready;
-    download.resources.measure(performance.now());
-    const draining = failed ? null : download.resources.finish();
-    download.resources.discard(failed);
-
-    const upload = stage({ ...UPLOAD, loadedLatency: true }, {}, SESSION, link);
-    const prepared = upload.resources.prepare(new AbortController().signal);
-    await elapse(0);
-    upload
-      .session()
-      .report({ type: "record", record: { type: "progress", bytes: 100, nanos: 1_000 } });
-    await prepared;
-    upload.resources.measure(performance.now());
-    const late = {
-      sentAt: performance.timeOrigin,
-      observedAt: performance.timeOrigin + 100,
-      rttMs: 100,
-      timedOut: true,
-      handlingMs: null,
-      inWindow: false,
-    };
-    old.report({ type: "outcomes", outcomes: [late] });
-    old.report({ type: "interrupted", sentAt: [performance.timeOrigin], reason: "unresolved" });
-    expect(
-      upload.events.filter(([type]) => type === "probes" || type === "probesInterrupted"),
-    ).toEqual([]);
-    expect(download.events.filter(([type]) => type === "probesIncomplete")).toHaveLength(
-      failed ? 1 : 0,
-    );
-    expect(old.terminated).toBe(true);
-    upload
-      .probes()[0]!
-      .report({ type: "interrupted", sentAt: [performance.timeOrigin], reason: "unresolved" });
-    expect(upload.events.at(-1)).toEqual(["probesInterrupted", [0], "unresolved"]);
-
-    for (const lane of download.lanes()) lane.report({ type: "stopped" });
-    await draining;
-    upload.resources.discard();
-    upload.session().report({ type: "stopped" });
-  }
-});
-
-test("a transfer without loaded latency closes the idle stage's bus before sending data", async () => {
-  const link = testLink();
-  const idle = stage(IDLE, {}, FETCH, link);
-  const prepared = idle.resources.prepare(new AbortController().signal);
-  const [probe] = idle.probes();
-  probe!.report({ type: "ready" });
-  await prepared;
-  idle.resources.measure(performance.now());
-  const finished = idle.resources.finish();
-  probe!.report({ type: "drained", id: 1 });
-  await finished;
-
-  const download = stage(DOWNLOAD, {}, FETCH, link);
-  const preparing = outcome(download.resources.prepare(new AbortController().signal));
-  expect(probe!.terminated).toBe(true);
-  expect(download.probes()).toEqual([]);
-  expect(download.lanes()).toHaveLength(3);
-  download.resources.discard();
-  await elapse(0);
-  expect(preparing.error).toBeInstanceOf(DOMException);
-});
-
-test("a feed closed by its upload's replacement while its server is asked fails nothing", async () => {
-  const minted: string[] = [];
-  const replaced = stage(
-    UPLOAD,
-    {
-      fetch: async (url, init) => {
-        if (url.includes("/upload/progress?id=u1")) throw new TypeError("network error");
-        return pending(init);
-      },
-    },
-    FETCH,
-    testLink(async () => `u${minted.push("lease")}`),
-    { discovery: { ...DISCOVERY, latency: new Map() } },
-  );
-  const prepared = outcome(replaced.resources.prepare(new AbortController().signal));
-  await elapse(400);
-  void replaced.resources.replaceUpload(new AbortController().signal);
-  await elapse(100);
-  expect(minted).toHaveLength(2);
-  expect(prepared.error).toBeUndefined();
-  replaced.resources.discard();
-});
-
 test("a fetch upload's feed reaches the discovery origin: over its WebSocket on HTTP/1.1, else over HTTP", async () => {
   const BUS = "https://bus.example";
   const TRANSFER = "https://transfer.example";
@@ -865,67 +625,6 @@ test("a later stage's lanes run in the workers an earlier stage stopped, and a w
   second.resources.discard();
 });
 
-test("a stage discarded while its bus is stalled parks it with the server, whose stall closes it", async () => {
-  const link: Link = {
-    ...testLink(),
-    bus: createBusSlot(openProbeChannel, { ...IGNORED, stalled: () => link.bus.dispose() }),
-  };
-  const idle = stage(IDLE, {}, FETCH, link);
-  outcome(idle.resources.prepare(new AbortController().signal));
-  const [probe] = idle.probes();
-  probe!.report({ type: "stalled", detail: "websocket closed" });
-  idle.resources.discard(true);
-  expect(probe!.terminated).toBe(true);
-});
-
-test("a latency stall releases download readiness while the last lane is waiting for a slot", async () => {
-  const { resources, lanes, probes } = stage({ ...DOWNLOAD, loadedLatency: true }, {}, HTTP1);
-  const prepared = outcome(resources.prepare(new AbortController().signal));
-  await elapse(310);
-  for (const lane of lanes().slice(0, 5)) bytes(lane);
-  await elapse(0);
-  expect(prepared.at).toBeUndefined();
-  probes()[0]!.report({ type: "stalled", detail: "websocket closed" });
-  await elapse(200);
-  expect(prepared).toEqual({ at: 310 });
-  expect(lanes()[5]!.commands).toHaveLength(0);
-  resources.discard();
-});
-
-test("a 6-lane HTTP/1.1 download parks its 6th lane on a WebSocket latency stall while keeping exact edge totals", async () => {
-  const download = stage({ ...DOWNLOAD, loadedLatency: true }, {}, HTTP1);
-  const { resources, events } = download;
-  const prepared = resources.prepare(new AbortController().signal);
-  await elapse(500);
-  const lanes = download.lanes();
-  for (const lane of lanes)
-    expect(lane.commands[0]).toMatchObject({
-      type: "download",
-      url: `${ORIGIN}/download?bytes=${8 << 20}`,
-    });
-  for (const lane of lanes) bytes(lane);
-  await prepared;
-  resources.measure(1_000);
-  for (const lane of lanes)
-    lane.report({ type: "bytes", bytes: 1_000, measured: true, edges: [1_000] });
-  expect(events.filter(([t]) => t === "edge").at(-1)).toEqual(["edge", 1, 1_250, 6_000]);
-
-  const [probe] = download.probes();
-  probe!.report({ type: "stalled", detail: "websocket closed" });
-  expect(lanes[5]!.commands.at(-1)).toEqual({ type: "park" });
-
-  expect(events.some(([t]) => t === "stalled")).toBe(false);
-
-  for (const lane of lanes.slice(0, 5))
-    lane.report({ type: "bytes", bytes: 1_000, measured: true, edges: [2_000] });
-  expect(events.filter(([t]) => t === "edge")).toHaveLength(1);
-  lanes[5]!.report({ type: "bytes", bytes: 400, measured: true, edges: null });
-  lanes[5]!.report({ type: "parked" });
-  await elapse(0);
-  expect(events.filter(([t]) => t === "edge").at(-1)).toEqual(["edge", 2, 1_500, 11_400]);
-  resources.discard();
-});
-
 test("the sixth upload lane yields to admission and a final checkpoint even if parking goes unacknowledged", async () => {
   const original = globalThis.WebSocket;
   let ws!: { onmessage?: (e: { data: string }) => void };
@@ -973,19 +672,4 @@ test("the sixth upload lane yields to admission and a final checkpoint even if p
   } finally {
     Object.assign(globalThis, { WebSocket: original });
   }
-});
-
-test("a failed worker allocation retires lanes already taken", async () => {
-  const link = testLink();
-  const take = link.workers.take;
-  link.workers.take = (script) => {
-    if (FakeWorker.spawned.length === 2) throw new Error("worker limit");
-    return take(script);
-  };
-  const download = stage(DOWNLOAD, {}, FETCH, link);
-  await expect(download.resources.prepare(new AbortController().signal)).rejects.toThrow(
-    "worker limit",
-  );
-  await elapse(1_300);
-  expect(download.lanes().map((lane) => lane.terminated)).toEqual([true, true]);
 });

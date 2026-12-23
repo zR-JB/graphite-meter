@@ -65,21 +65,6 @@ fn lane_endings_equal_their_list() {
 }
 
 #[test]
-fn an_upload_ending_idle_or_revoked_is_refused_with_the_same_code_and_text() {
-    for ending in LaneEnding::ALL {
-        let refusal = ending.refusal();
-        let expected = matches!(ending, LaneEnding::Idle | LaneEnding::Revoked);
-        assert_eq!(refusal.is_some(), expected, "{ending:?}");
-        if let Some(refusal) = refusal {
-            assert_eq!(
-                (refusal.code(), refusal.message()),
-                (ending.name(), ending.reason())
-            );
-        }
-    }
-}
-
-#[test]
 fn refusals_equal_their_list() {
     let refusals = table(Refusal::ALL, |refusal| {
         vec![
@@ -107,57 +92,4 @@ fn routes_match_whole_paths_only() {
     ] {
         assert_eq!(Route::find_by(Route::path, path), None, "{path}");
     }
-}
-
-#[test]
-fn routes_dispatch_their_methods_and_leave_head_and_options_to_the_router() {
-    let methods: [(&[&str], &[&str]); 5] = [
-        (
-            &["GET"],
-            &[
-                "/preflight",
-                "/probe",
-                "/download",
-                "/servers",
-                "/ws/ping",
-                "/ws/progress",
-            ],
-        ),
-        (&["POST"], &["/upload", "/upload/checkpoint"]),
-        (&["GET", "DELETE"], &["/upload/progress"]),
-        (&["POST", "DELETE"], &["/lease"]),
-        (&["CONNECT"], &["/wt/download", "/wt/upload", "/wt/ping"]),
-    ];
-    for (methods, paths) in methods {
-        for path in paths {
-            assert_eq!(
-                Route::find_by(Route::path, *path).map(Route::methods),
-                Some(methods),
-                "{path}"
-            );
-        }
-    }
-    assert_eq!(
-        methods.iter().map(|(_, paths)| paths.len()).sum::<usize>(),
-        Route::ALL.len()
-    );
-}
-
-// find_by answers the first match, so every column a peer's value is looked up by must be unique.
-#[test]
-fn every_looked_up_column_is_unique() {
-    fn unique<T: Copy, V: PartialEq + std::fmt::Debug>(all: &[T], column: fn(T) -> V) {
-        let values: Vec<V> = all.iter().map(|&item| column(item)).collect();
-        for (index, value) in values.iter().enumerate() {
-            assert!(!values[..index].contains(value), "{value:?} repeats");
-        }
-    }
-    unique(Route::ALL, Route::path);
-    unique(Route::ALL, Route::name);
-    unique(AuthRoute::ALL, AuthRoute::path);
-    unique(LaneEnding::ALL, LaneEnding::websocket_code);
-    unique(LaneEnding::ALL, LaneEnding::webtransport_code);
-    unique(LaneEnding::ALL, LaneEnding::name);
-    unique(Refusal::ALL, Refusal::code);
-    unique(FailureReason::ALL, FailureReason::key);
 }

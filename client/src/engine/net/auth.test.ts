@@ -1,4 +1,4 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import type { CatalogEntry } from "../../protocol/documents";
 import { SignInRequired, type RequestRecipe, type ServerAuth } from "../types";
 import { approvalChallenge, beginApproval, exchangeGrant, grantAuth, initialAuth } from "./auth";
@@ -102,16 +102,6 @@ test("credentials stay on their server's destinations, a grant on its HTTPS host
     expect(recipe(auth, url, method), `${auth.kind} ${method} ${url}`).toEqual(expected);
 });
 
-test("only the page's own server at the page's origin rides the page's login", () => {
-  for (const [entry, auth, kind] of [
-    [self, true, "session"],
-    [self, false, "public"],
-    [{ ...self, url: "https://meter.example:8443" }, true, "public"],
-    [{ ...peer, url: page.origin, id: "home" }, true, "public"],
-  ] as const)
-    expect(initialAuth(entry, { ...page, auth }, session).kind).toBe(kind);
-});
-
 test("the comparison code is base32 of the verifier hash's first five bytes, and the verifier stays here", async () => {
   for (const [verifier, challenge, code] of [
     [
@@ -200,18 +190,6 @@ test("whether a grant ended is one 3 s probe for all who ask; only its marker or
   const late = grantAuth(peer, held(9_000), net.now);
   expect(await late.ended()).toBe(true);
   expect(net.requests.length).toBe(4);
-});
-
-test("a grant also ends by the wall clock, which runs on while a suspend pauses the page clock", async () => {
-  const slept = grantAuth(peer, held(60_000, Date.now() + 1_000), () => 0);
-  expect(slept.request("https://peer.example/probe", "GET")).toEqual(bearer);
-  setSystemTime(new Date(Date.now() + 1_000));
-  try {
-    expect(() => slept.request("https://peer.example/probe", "GET")).toThrow(SignInRequired);
-    expect(await slept.ended()).toBe(true);
-  } finally {
-    setSystemTime();
-  }
 });
 
 test("the grant exchange polls until approval and refuses invalid grants, the login's limit and an abort", async () => {

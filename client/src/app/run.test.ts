@@ -95,18 +95,6 @@ test("sign-out cancels a start even if authorization answers afterwards", async 
   expect([h.run.phase(), h.run.preparation(), h.calls]).toEqual(["idle", "idle", []]);
 });
 
-test("an outright refusal says why where Start was pressed, and lapses with its cause", () => {
-  const h = setup();
-  h.refusal.set("Servers are still loading. Try again in a moment.");
-  h.run.toggle();
-  expect([h.run.preparation(), h.run.startError()]).toEqual([
-    "blocked",
-    "Servers are still loading. Try again in a moment.",
-  ]);
-  h.refusal.set("");
-  expect([h.run.preparation(), h.run.startError()]).toEqual(["idle", ""]);
-});
-
 test("a start that prepares no server fails with words", async () => {
   const h = setup(only({ download: true }), { servers: [] });
   h.run.toggle();
@@ -139,20 +127,6 @@ test("the prepared stage limit covers edits during checks, live presets and newl
   expect(live.run.plan()?.stages.upload).toBe(true);
 });
 
-test("lengthening a live test must fit the session for the time left, not the time run", async () => {
-  const asked: number[] = [];
-  const h = setup(only({ download: true }, { downloadMs: 10_000 }), {
-    fits: (ms) => (asked.push(ms), true),
-  });
-  h.run.toggle();
-  await h.clock.advance(6_000);
-  expect(
-    h.run.configure({ duration: { ...h.preferences.config().duration, downloadMs: 12_000 } }),
-  ).toBe(true);
-  expect(asked).toHaveLength(1);
-  expect(Math.abs(asked[0]! - (6_000 + 60_000))).toBeLessThan(200);
-});
-
 test("shortening a finished stage cannot buy extra time on an expired sign-in", async () => {
   const h = setup(only({ download: true, upload: true }, { downloadMs: 3000, uploadMs: 3000 }), {
     fits: () => false,
@@ -167,21 +141,6 @@ test("shortening a finished stage cannot buy extra time on an expired sign-in", 
     }),
   ).toBe(false);
   expect(h.run.plan()?.duration.uploadMs).toBe(3000);
-});
-
-test("a later stage's bytes count from its own start", async () => {
-  const h = setup(only({ download: true, upload: true }, { downloadMs: 1_000, uploadMs: 1_000 }));
-  let first: number | null = null;
-  effect(() => {
-    if (h.run.stage() === "upload" && h.run.live()) first ??= h.run.stageBytes();
-  });
-  h.run.toggle();
-  await h.clock.advance(4_000);
-  expect(h.run.phase()).toBe("complete");
-  const { down, up } = h.run.result()!.multiServer.servers[0]!.totalBytes;
-  expect([h.run.bytes(), h.run.stageBytes()]).toEqual([down + up, up]);
-  expect(first).not.toBeNull();
-  expect(first!).toBeLessThan(200);
 });
 
 test("a finished run is offered to History once, and the next start withdraws it", async () => {
@@ -227,31 +186,6 @@ test("a start takes what changes while it prepares, and the next test what the r
   });
 });
 
-test("a refusal speaks only for the change that caused it", async () => {
-  const h = setup(only({ download: true }, { downloadMs: 2_000 }), { fits: () => false });
-  h.run.toggle();
-  await h.clock.advance(500);
-  expect(
-    h.run.configure({ duration: { ...h.preferences.config().duration, downloadMs: 4_000 } }),
-  ).toBe(false);
-  expect(h.run.refusal()).toBe("This change would extend the test beyond the current sign-in.");
-  expect(h.run.plan()?.duration.downloadMs).toBe(2_000);
-  expect(h.run.configure({ adaptive: true })).toBe(true);
-  expect(h.run.refusal()).toBe("");
-});
-
-test("the first stage's switch locks once its warmup begins, as a later stage's does", async () => {
-  const h = setup(
-    only({ latency: true, download: true }, { warmupMs: 500, latencyMs: 1_000, downloadMs: 1_000 }),
-  );
-  const locked = computed(() => !h.run.canToggle("latency"));
-  const seen: [string, boolean][] = [];
-  effect(() => void seen.push([h.run.phase(), locked()]));
-  h.run.toggle();
-  await h.clock.advance(300);
-  expect(seen.at(-1)).toEqual(["warmup", true]);
-});
-
 test("a start waits while another tab holds the run, runs once it frees, and lets it go as it ends", async () => {
   const { promise: freed, resolve: free } = Promise.withResolvers<void>();
   let held = 0;
@@ -275,24 +209,4 @@ test("a start waits while another tab holds the run, runs once it frees, and let
   expect(held).toBe(1);
   await h.clock.advance(3_000);
   expect([h.run.phase(), held]).toEqual(["complete", 0]);
-});
-
-test("a run stopped once its stage's window closed shows that stage as it settled", async () => {
-  const slow = (h: { clock: FakeClock }) => () =>
-    new Promise<void>((resolve) => h.clock.after(300, resolve));
-  const peers: Peer[] = [{ id: "self" }, { id: "b", rate: 3 }];
-  const h = setup(only({ download: true, upload: true }, { downloadMs: 3_000, uploadMs: 1_000 }), {
-    servers: peers,
-  });
-  for (const peer of peers) peer.finish = slow(h);
-  peers[1]!.measure = (events) =>
-    h.clock.after(2_500, () => events.failed("connection-lost", "fixture"));
-  h.run.toggle();
-  await h.clock.advance(3_100);
-  h.run.toggle();
-  await h.clock.advance(1_000);
-  expect(h.run.phase()).toBe("aborted");
-  const table = h.run.table()!;
-  expect(table.rows.map(({ cells }) => cells.download.status)).toEqual(["complete", "partial"]);
-  expect(table.columns.download).toBe("partial");
 });

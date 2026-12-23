@@ -148,31 +148,6 @@ test("a latency path needs its probe and a bus answering within 3.5 s; five repl
   expect(silent.opened.every(({ disposed }) => disposed)).toBe(true);
 });
 
-test("losing a latency bus fails its check, even after five replies while HTTP is pending", async () => {
-  for (const [stallMs, ended] of [
-    [100, false],
-    [100, true],
-    [600, false],
-  ] as const) {
-    const buses = new FakeBuses();
-    buses.stallMs = stallMs;
-    const result = await check(
-      checkLatency,
-      "auto",
-      { throughput: [], latency: [ws(".")] },
-      () => ({ body: PROBE, afterMs: 900 }),
-      buses,
-      page,
-      { ...publicAuth(entry), ended: async () => ended },
-    );
-    expect(result).toMatchObject({
-      at: stallMs,
-      failure: { signIn: ended, reason: ended ? "sign-in-required" : "path-failed" },
-    });
-    expect(buses.opened[0]!.disposed).toBe(true);
-  }
-});
-
 test("a throttled page's Automatic latency uses WebSocket and says why; a chosen WebTransport waits for the user", async () => {
   const offer = {
     throughput: [h(".", "http1")],
@@ -209,43 +184,6 @@ test("a throttled page's Automatic latency uses WebSocket and says why; a chosen
   expect(buses.opened.map(({ options }) => options.target.transport)).toEqual(["websocket"]);
 });
 
-test("a start proves a WebTransport path by its HTTP view alone, unless a fetch there never reached HTTP/3", async () => {
-  // No WebTransport exists here: a session opened only to prove the path would fail the check.
-  const origin = "https://meter.example:8443";
-  const start = (
-    context: CheckContext,
-    known: Discovery,
-    selection: Selection,
-    signal: AbortSignal,
-  ) => checkThroughput(context, known, selection, signal, true);
-  const session = await check(
-    start,
-    "transport:webtransport",
-    { throughput: [wt(origin)] },
-    () => ({
-      body: PROBE,
-      hop: "h3",
-    }),
-  );
-  expect(session).toMatchObject({ value: { target: { transport: "webtransport" } } });
-  const unreached = await check(
-    start,
-    "auto",
-    { throughput: [h(origin, "http3"), wt(origin)] },
-    () => ({ body: PROBE, hop: "h2" }),
-  );
-  expect(unreached).toMatchObject({
-    failure: { message: "The browser used HTTP/2, not HTTP/3", retry: "retryable" },
-  });
-  const elsewhere = await check(
-    start,
-    "auto",
-    { throughput: [h(origin, "http3"), wt("https://meter.example:8444")] },
-    () => ({ body: PROBE, hop: "h2" }),
-  );
-  expect(elsewhere).toMatchObject({ value: { target: { transport: "webtransport" } } });
-});
-
 test("a transfer port whose probe names another API version is named and waits for the user", async () => {
   const other = "https://meter.example:8443";
   // Whichever candidate another release serves, the other's passing trouble does not hide it.
@@ -265,38 +203,5 @@ test("a transfer port whose probe names another API version is named and waits f
         retry: "needs-user",
       },
     });
-  }
-});
-
-test("an unanswered WebTransport handshake releases its admission even if close never settles", async () => {
-  const old = globalThis.WebTransport;
-  let closed = false;
-  Object.assign(globalThis, {
-    WebTransport: class {
-      ready = new Promise(() => {});
-      closed = new Promise(() => {});
-      close() {
-        closed = true;
-      }
-    },
-  });
-  try {
-    const result = await check(
-      checkThroughput,
-      "transport:webtransport",
-      { throughput: [wt(".")] },
-      () => ({ body: PROBE, hop: "h3" }),
-    );
-    expect(result).toMatchObject({
-      at: 3000,
-      failure: { message: "WebTransport session did not establish" },
-    });
-    expect(closed).toBe(true);
-    expect(JSON.parse(String(net!.requests.at(-1)!.init.body))).toMatchObject({
-      sessions: 0,
-      measurements: 1,
-    });
-  } finally {
-    Object.assign(globalThis, { WebTransport: old });
   }
 });

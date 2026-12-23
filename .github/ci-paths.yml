@@ -1,27 +1,18 @@
 # Every input of a build or check; a change to documentation alone runs only the always-on checks.
-code:
+code: &code
   - '**'
   - '!**/*.md'
   - '!docs/**'
 
 native:
-  - '**'
-  - '!**/*.md'
-  - '!docs/**'
+  - *code
   - '!client/**'
 
+# Ordinary source changes are packaged on main.
 packages:
-  - '**'
-  - '!**/*.md'
-  - '!docs/**'
+  - *code
   - '!client/**'
-  - '!rust/{client,http3,net,proto,server}/src/**/*.rs'
+  - '!rust/{client,http3,net,proto,server}/src/**'
+  - '!rust/{e2e,testkit}/**'
   - '!rust/*/tests/**'
-
-network:
-  - '**'
-  - '!**/*.md'
-  - '!docs/**'
-  - '!client/src/ui/{details,history}/**'
-  - '!client/src/styles/**'
-  - '!client/src/view/**'
+  - '!scripts/ci/test_*.py'

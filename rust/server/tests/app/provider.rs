@@ -26,10 +26,7 @@ use std::{
     },
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::{
-    net::TcpListener,
-    sync::{Semaphore, mpsc, oneshot},
-};
+use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
 pub(super) const CLIENT_ID: &str = "meter";
@@ -52,12 +49,7 @@ struct Shared {
     codes: Mutex<HashMap<String, (String, String)>>,
     twist: Mutex<Twist>,
     key_sets: AtomicUsize,
-    discoveries: Semaphore,
-    /// Where token and user information requests announce themselves while held.
-    held: Mutex<Option<Held>>,
 }
-
-type Held = mpsc::UnboundedSender<(String, oneshot::Sender<()>)>;
 
 /// A provider, and the CA file and empty root directory a server trusts it through.
 pub(super) struct Provider {
@@ -91,8 +83,6 @@ impl Provider {
             codes: Mutex::default(),
             twist: Mutex::default(),
             key_sets: AtomicUsize::new(0),
-            discoveries: Semaphore::new(0),
-            held: Mutex::default(),
         });
         let serving = shared.clone();
         let listener = tokio::spawn(async move {
@@ -129,22 +119,6 @@ impl Provider {
 
     pub fn twist(&self, twist: Twist) {
         *self.shared.twist.lock().unwrap() = twist;
-    }
-
-    /// From now on holds each token and user information answer until the test releases it.
-    pub fn hold(&self) -> mpsc::UnboundedReceiver<(String, oneshot::Sender<()>)> {
-        let (announce, held) = mpsc::unbounded_channel();
-        *self.shared.held.lock().unwrap() = Some(announce);
-        held
-    }
-
-    pub async fn wait_for_discoveries(&self, count: u32) {
-        self.shared
-            .discoveries
-            .acquire_many(count)
-            .await
-            .unwrap()
-            .forget();
     }
 
     pub fn key_sets(&self) -> usize {
@@ -187,16 +161,7 @@ impl Shared {
         let body = body.collect().await.unwrap().to_bytes();
         let agent = head.headers[header::USER_AGENT].to_str().unwrap();
         assert!(agent.starts_with("graphite-meter/"), "{agent}");
-        let held = self.held.lock().unwrap().clone();
-        if let Some(held) = held.filter(|_| matches!(head.uri.path(), "/token" | "/userinfo")) {
-            let (release, released) = oneshot::channel();
-            held.send((head.uri.path().to_owned(), release)).unwrap();
-            let _ = released.await;
-        }
         let issuer = &self.issuer;
-        if head.uri.path() == "/.well-known/openid-configuration" {
-            self.discoveries.add_permits(1);
-        }
         let (status, document) = match head.uri.path() {
             "/.well-known/openid-configuration" => (
                 200,

@@ -36,7 +36,7 @@ Arguments after `--` go to the program, for example `mise run dev -- --h1-addr :
 | `mise run client-ci` | Browser types, formatting, lints and unit tests. |
 | `mise run e2e-server` | Build the test server with production browser assets. |
 | `mise run e2e` | Run browser and network suites against that binary. |
-| `mise run ci` | Include target checks and browser tests. Requires mingw-w64, llvm-mingw, musl-tools and an aarch64 GNU compiler. |
+| `mise run ci` | Developer gate, secret scan and browser tests. |
 | `mise run server-build` | Build `rust/target/release/graphite-meter-server`. |
 | `mise run tui-build` | Build `rust/target/release/graphite-meter-client`. |
 
@@ -47,14 +47,12 @@ license notices and must not be distributed. Run `mise tasks` for the full list.
 ### Browser tests
 
 Install the pinned Chrome for Testing (`BUN_CHROME_PATH`), or Firefox (`GM_E2E_BROWSER=firefox`,
-`GM_FIREFOX_PATH` and `certutil`). Firefox skips Chrome DevTools tests. Run `mise run e2e-server` before
-`mise run e2e [server] [group]`. Groups are `all` (default), `browser` and `network`.
+`GM_FIREFOX_PATH` and `certutil`). Firefox skips Chrome DevTools and engine-neutral tests. Run
+`mise run e2e-server` before `mise run e2e`.
 
-- `browser` uses a local catalog, three public peers and one protected peer. Application tests run in
-  parallel. Isolated checks cover visible stage progress and layout shifts. Use `mise run bench-ui`
+- Application tests use a local catalog, three public peers and one protected peer. Use `mise run bench-ui`
   for frame budgets on a quiet machine.
-- `network` shapes loopback serially in a private namespace. It repeats Automatic across four RTTs,
-  checks forced HTTP/1.1, HTTP/2, HTTP/3 and WebTransport, and tests signed-in runs after idle gaps.
+- Files under `e2e/network` each shape the loopback of a private network namespace and run beside the rest.
   Install `unshare`, `ip`, `ethtool` and `tc`.
 - Each run has its own folder under `client/test-results/webview` and `client/test-results/servers`.
   The runner keeps server logs on failure or cancellation.
@@ -184,7 +182,7 @@ Leave tag creation to the release workflow.
 
 Before release, run `mise run screenshots vX.Y.Z` and merge the updated images, captions and
 `docs/assets/screenshots.json`. The same task updates the version in the guides' download commands. The browser and
-terminal render simulated runs. CI warns on source drift. Stable releases require
+terminal render simulated runs. Stable releases require
 `python3 scripts/ci/screenshots.py check vX.Y.Z` to pass.
 
 ## Toolchain pins
@@ -203,7 +201,7 @@ Rust updates also need a matching manifest hash and builder image.
 | Rust                             | `rust/rust-toolchain.toml`, `vars.rust_manifest_sha256` | rustup, the image builder                 |
 | mise bootstrap, Buildx           | `vars.mise_version`, `vars.buildx_version`              | The SHA-pinned CI actions                 |
 | Chrome for Testing, Firefox      | `vars.browser_*`                                        | CI install and identity check             |
-| llvm-mingw                       | `vars.llvm_mingw`, `vars.llvm_mingw_sha256`             | Windows arm64 client, target checks       |
+| llvm-mingw                       | `vars.llvm_mingw`, `vars.llvm_mingw_sha256`             | Windows arm64 client                      |
 | CodeQL bundle                    | `vars.codeql`                                           | `mise run codeql`                         |
 | Container images                 | `vars.image_*`                                          | Image build, verification and publication |
 | Rust dependencies                | `rust/Cargo.toml`, `rust/Cargo.lock`                    | Cargo, `cargo deny`                       |

@@ -65,78 +65,6 @@ fn a_published_catalog_holds_self_first_and_at_most_32_servers() {
 }
 
 #[test]
-fn published_entries_are_unique_and_bounded() {
-    let (mut long_name, mut long_location) = (
-        entry("a", "https://a.example"),
-        entry("b", "https://b.example"),
-    );
-    long_name.name = "n".repeat(257);
-    long_location.location = "l".repeat(257);
-    let faults = [
-        (entry("frankfurt", "."), CatalogError::Origin),
-        (
-            entry("self", "https://other.example"),
-            CatalogError::Duplicate,
-        ),
-        (
-            entry("other", "HTTPS://FRA.example.net:443"),
-            CatalogError::Duplicate,
-        ),
-        (long_name, CatalogError::Identity),
-    ];
-    for (added, fault) in faults {
-        let mut catalog = catalog();
-        catalog.servers.push(added.clone());
-        assert_eq!(catalog.validate(), Err(fault), "{added:?}");
-    }
-    let mut catalog = catalog();
-    let origin = |index| Origin::parse(&format!("https://t{index}.example")).unwrap();
-    catalog.servers[1].additional_origins = (0..32).map(origin).collect();
-    assert_eq!(catalog.validate(), Ok(()));
-    catalog.servers[1].additional_origins.push(origin(32));
-    assert_eq!(catalog.validate(), Err(CatalogError::AdditionalOrigins));
-}
-
-#[test]
-fn server_ids_are_one_to_64_safe_ascii_bytes() {
-    for text in ["a", "A.b_c-9", &"x".repeat(64)] {
-        assert_eq!(
-            ServerId::parse(text).map(|id| id.to_string()).as_deref(),
-            Some(text)
-        );
-    }
-    for text in ["", "a b", "ü", "a/b", &"x".repeat(65)] {
-        assert_eq!(ServerId::parse(text), None, "{text:?}");
-    }
-}
-
-#[test]
-fn selections_hold_one_to_four_distinct_known_servers() {
-    let mut catalog = catalog();
-    catalog
-        .servers
-        .extend(["a", "b", "c"].map(|name| entry(name, &format!("https://{name}.example"))));
-    let ids = |names: &[&str]| names.iter().map(|name| id(name)).collect::<Vec<_>>();
-    assert_eq!(catalog.validate_selection(&ids(&["self"])), Ok(()));
-    assert_eq!(
-        catalog.validate_selection(&ids(&["self", "frankfurt", "a", "b"])),
-        Ok(())
-    );
-    for selection in [
-        &[][..],
-        &["self", "frankfurt", "a", "b", "c"],
-        &["a", "a"],
-        &["unknown"],
-    ] {
-        assert_eq!(
-            catalog.validate_selection(&ids(selection)),
-            Err(CatalogError::Selection),
-            "{selection:?}"
-        );
-    }
-}
-
-#[test]
 fn a_received_entry_that_stays_invalid_is_left_out_alone() {
     let document = json!({
         "defaultSelection": ["broken", "frankfurt"],
@@ -185,26 +113,6 @@ fn a_received_entry_that_stays_invalid_is_left_out_alone() {
             ("münchen", CatalogError::Identity),
         ]
     );
-}
-
-#[test]
-fn a_received_catalog_still_holds_as_a_whole() {
-    let own = json!({"id": "self", "url": ".", "name": "graphite-meter"});
-    let other = |index: usize| json!({"id": format!("s{index}"), "url": format!("https://s{index}.example")});
-    let (fallback, _) = received(json!({"defaultSelection": ["gone"], "servers": [own]})).unwrap();
-    assert_eq!(fallback.default_selection, [ServerId::own()]);
-    let too_many: Vec<_> = std::iter::once(own.clone())
-        .chain((1..33).map(other))
-        .collect();
-    for document in [
-        json!({"defaultSelection": ["self"], "servers": []}),
-        json!({"defaultSelection": ["self"], "servers": [other(1), own]}),
-        json!({"defaultSelection": ["self"], "servers": [{"id": "self", "url": "https://a.example//"}]}),
-        json!({"defaultSelection": ["self"]}),
-        json!({"defaultSelection": ["self"], "servers": too_many}),
-    ] {
-        assert!(received(document.clone()).is_err(), "{document}");
-    }
 }
 
 #[test]

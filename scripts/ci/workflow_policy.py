@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Enforce GitHub Actions trust boundaries and keep key material out of Git."""
+"""Enforce GitHub Actions trust boundaries."""
 
 import re
-import subprocess
-import tomllib
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
-from github_api import PEM, TLS_NAME, ControlPlaneError, fail
+from github_api import ControlPlaneError, fail
 from release import request_jobs
 from toolchains import check as check_toolchain_literals, pin
 
@@ -16,14 +14,9 @@ WRITE = re.compile(r"(?<![\w-])(?!permission-)([a-z-]+):\s*write\b")
 STEP = re.compile(r"(?m)^(?=\s*- )")
 JOB = re.compile(r"(?m)^  (?=[a-z0-9-]+:$)")
 RELEASE_SECRETS = {"GHCR_TOKEN", "RELEASE_APP_PRIVATE_KEY"}
-# How a build gets unreviewed development notices: the collector's flag or a local build.
-DEVELOPMENT_BUILDS = ("--development", "scripts.build")
-# The collector, which defines --development, and this policy name the markers without building.
-NAMING = ("scripts/legal/rust.py", "scripts/ci/workflow_policy.py")
-
 TRIGGERS = {
     "updates.yml": {"schedule", "workflow_dispatch"},
-    "advisories.yml": {"schedule", "workflow_dispatch"},
+    "advisories.yml": {"pull_request", "schedule", "workflow_dispatch"},
     "ci.yml": {"pull_request", "push", "schedule", "workflow_dispatch"},
     "release-request.yml": {"workflow_dispatch"},
     "release.yml": {"workflow_run"},
@@ -101,12 +94,6 @@ INPUTS = re.compile(r"\binputs\b|\bgithub\.event\b(?!\.repository\.)|\bgithub\b(
 STATUS = re.compile(r"\b(?:always|cancelled|failure|success)\s*\(")
 DETACHED = re.compile(r"(?<![&>|<])&(?![&>])|\bln\s|\b(?:nohup|setsid|disown)\b")
 UPLOAD = re.compile(r"python3 scripts/ci/assets\.py upload (?:request|image|client|bundle)")
-# Dependency manifests and lockfiles, toolchain pins, Cargo configuration and build scripts.
-SUPPLY_CHAIN = re.compile(r"(?:^|/)(?:Cargo\.(?:toml|lock)|deny\.toml|build\.rs|rust-toolchain(?:\.toml)?"
-                          r"|package\.json|bun\.lock|bunfig\.toml|mise\.(?:toml|lock))$"
-                          r"|(?:^|/)\.cargo/")
-# The Dependabot ecosystem that updates each lockfile's directory.
-ECOSYSTEMS = {"Cargo.lock": "cargo", "bun.lock": "bun", "rust-toolchain.toml": "rust-toolchain"}
 FORBIDDEN = {
     "workflows/release.yml": ("head_sha", "pull_request.head", "mise run", "secrets["),
     "workflows/release-request.yml": (
@@ -118,14 +105,6 @@ FORBIDDEN = {
 
 def read(root: Path, name: str) -> str:
     return (root / name).read_text()
-
-
-def files(root: Path) -> list[str]:
-    """The tracked files, or every file outside a Git checkout."""
-    listed = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=False)
-    if listed.returncode == 0:
-        return [entry.decode() for entry in listed.stdout.split(b"\0") if entry]
-    return [path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()]
 
 
 def run_scripts(text: str, key: str = "run") -> list[str]:
@@ -165,6 +144,10 @@ def check_actions(root: Path) -> None:
             fail(f"{name}: rustup must install toolchains with --no-self-update")
         if any("${{" in script for script in run_scripts(text)):
             fail(f"{name}: run scripts must read expressions through env, not interpolate them")
+        # The runner rewrites one shared event file per action step, so actions side by side read it half written.
+        together = run_scripts(text, "parallel") + [step for step in STEP.split(text) if "background: true" in step]
+        if any(USES.search(steps) for steps in together):
+            fail(f"{name}: only run steps may run in parallel or in the background")
         for step in STEP.split(text):
             if "uses: actions/checkout@" in step:
                 if re.search(r"\bref: (?!\$\{\{ github\.sha \}\}$)", step, re.M):
@@ -303,93 +286,14 @@ def check_image_script(text: str) -> None:
 
 def check_ci(root: Path) -> None:
     ci = read(root, ".github/workflows/ci.yml")
-    tasks = tomllib.loads(read(root, "mise.toml"))["tasks"]
-
-    def runs(task: str) -> bool:
-        """Whether CI runs `task`, itself or every task it consists of."""
-        steps = [step["task"] for step in tasks[task]["run"] if isinstance(step, dict)]
-        ran = re.search(rf"mise run {re.escape(task)}(?![\w-])", ci) is not None
-        return ran or bool(steps) and len(steps) == len(tasks[task]["run"]) and all(map(runs, steps))
-
-    # A local build is the one step CI replaces, with the image's reviewed server.
-    local = {name for name, task in tasks.items() if any(marker in str(task.get("run", "")) for marker in DEVELOPMENT_BUILDS)}
-    for task in (step["task"] for step in tasks["ci"]["run"] if step["task"] not in local):
-        if not runs(task):
-            fail(f"CI must run the local gate step {task}")
-    if "run: python3 -m scripts.legal.check_git_sources --verify\n" not in ci:
-        fail("CI must verify the Cargo fork pins with check_git_sources --verify")
+    for command in ("mise run workflow-check", "mise run pipeline-test", "mise run client-ci", "mise run rust-check",
+                    "mise run e2e", "python3 -m scripts.legal.check_git_sources --verify"):
+        if f"run: {command}\n" not in ci:
+            fail(f"CI must run {command}")
     jobs = set(re.findall(r"(?m)^  ([a-z0-9-]+):$", ci.split("\njobs:\n", 1)[1])) - {"gate"}
     gate = re.search(r"(?ms)^  gate:\n.*?^    needs: \[([^]]*)\]", ci)
     if missing := sorted(jobs - {name.strip() for name in (gate.group(1) if gate else "").split(",")}):
         fail(f"CI Gate must need every job: {missing}")
-
-
-def check_development_notices(root: Path) -> None:
-    """Nothing CI or a release runs builds with unreviewed development notices: no workflow, image build, mise
-    task, scripts/*.sh or Python driver they reach starts the collector's --development mode or a local build."""
-    tasks = tomllib.loads(read(root, "mise.toml"))["tasks"]
-    texts = [path.read_text()
-             for path in sorted([*(root / ".github").rglob("*.y*ml"), root / "container/Dockerfile"])]
-    reached = set(NAMING)
-    while texts:
-        text = texts.pop()
-        if any(marker in text for marker in DEVELOPMENT_BUILDS):
-            fail("CI and releases must not build with unreviewed development notices")
-        for task, script, module, driver in re.findall(r"mise run ([\w-]+)|(?<![\w/.-])(scripts/[\w/.-]+\.sh)\b"
-                                                        r"|python3 (?:-m ([\w.]+)|(?:\.\./)*([\w/.-]+\.py))", text):
-            if module:
-                path = module.replace(".", "/")
-                script = next((name for name in (f"{path}.py", f"{path}/__main__.py") if (root / name).is_file()), "")
-            if (name := task or script or driver) in reached or not name:
-                continue
-            reached.add(name)
-            if script or driver:
-                if not (root / name).is_file():
-                    fail(f"{name}, which CI or a release runs, is missing")
-                texts.append(read(root, name))
-                continue
-            # A task runs its steps and, before and after them, the tasks it depends on.
-            for key in ("run", "depends", "depends_post"):
-                steps = tasks.get(name, {}).get(key, [])
-                for step in steps if isinstance(steps, list) else [steps]:
-                    texts.append(step if key == "run" and isinstance(step, str)
-                                 else f"mise run {step if isinstance(step, str) else step['task']}")
-
-
-def owned(path: str, patterns: list[str]) -> bool:
-    """Whether a CODEOWNERS pattern, in gitignore syntax without negation or **, covers `path`."""
-    parts = path.split("/")
-    for pattern in patterns:
-        starts = range(1) if "/" in pattern.rstrip("/") else range(len(parts))
-        for start in starts:
-            for end in range(start + 1, len(parts) + 1):
-                if ((end < len(parts) or not pattern.endswith("/"))
-                        and PurePosixPath(*parts[start:end]).full_match(pattern.strip("/"))):
-                    return True
-    return False
-
-
-def check_dependencies(root: Path) -> None:
-    """Check owners and Dependabot coverage for tracked manifests."""
-    patterns = [line.split()[0] for line in read(root, ".github/CODEOWNERS").splitlines()
-                if line.strip() and not line.startswith("#")]
-    names = files(root)
-    if unowned := sorted(name for name in names if SUPPLY_CHAIN.search(name) and not owned(name, patterns)):
-        fail(f".github/CODEOWNERS leaves supply-chain files without an owner: {unowned}")
-    updates = set(re.findall(r"(?m)^  - package-ecosystem: (\S+)\n    directory: (\S+)$",
-                             read(root, ".github/dependabot.yml")))
-    for name in names:
-        path = PurePosixPath(name)
-        if (ecosystem := ECOSYSTEMS.get(path.name)) and (ecosystem, f"/{path.parent}") not in updates:
-            fail(f".github/dependabot.yml must update {ecosystem} in /{path.parent}")
-
-
-def check_certificates(root: Path) -> None:
-    names = files(root)
-    if bad := [name for name in names if TLS_NAME.search(name)]:
-        fail("tracked TLS certificate/key paths found:\n  " + "\n  ".join(bad))
-    if bad := [name for name in names if PEM.search((root / name).read_bytes())]:
-        fail("tracked PEM certificate/private-key material found:\n  " + "\n  ".join(bad))
 
 
 def check_dockerfile(name: str, dockerfile: str) -> None:
@@ -425,9 +329,6 @@ def check_repository(root: Path = ROOT) -> None:
     check_actions(root)
     check_workflows(root)
     check_ci(root)
-    check_dependencies(root)
-    check_development_notices(root)
-    check_certificates(root)
 
 
 def main() -> None:

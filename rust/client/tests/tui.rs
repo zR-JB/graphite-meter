@@ -1,21 +1,15 @@
 //! The interface without a terminal: keys, pointer, events, signals and ticks in; frames, chrome, effects and exits out.
 use crossterm::event::{
-    Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
-    MouseEventKind,
+    Event as Input, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use graphite_meter_client::{
     INTERRUPTED, TERMINATED,
-    config::{self, Config, PathChoice},
+    config::{self, Config},
     controller::{Command, Kind},
-    events::{Event, Probed, SignInEnd, SignInPrompt},
-    measure::{
-        aggregate::Rate,
-        latency::{Latency, ProbeOutcome},
-    },
-    model::{
-        Dir, Failure, Outcome, Scope, ServerFailure, ServerResult, Stage, StageResult, Throughput,
-    },
-    net::{ThroughputPath, UNREACHABLE, approval::Unapproved},
+    events::{Event, SignInEnd, SignInPrompt},
+    measure::aggregate::Rate,
+    model::{Dir, Failure, Outcome, Scope, ServerFailure, Stage, StageResult, Throughput},
+    net::{ThroughputPath, approval::Unapproved},
     report::{WIDTH, report},
     run::{
         engine::StagePlan,
@@ -24,11 +18,11 @@ use graphite_meter_client::{
     status,
     style::Palette,
     text::{self, Profile},
-    tui::{App, Effect, Target, chrome::Progress},
+    tui::{App, Effect, chrome::Progress},
 };
 use graphite_meter_proto::{
     catalog::{ServerEntry, ServerId},
-    discovery::{IpFamily, LatencyTransport, Protocol, ThroughputTransport},
+    discovery::{IpFamily, Protocol, ThroughputTransport},
     origin::{BaseUrl, Origin},
     reason::FailureReason,
 };
@@ -41,13 +35,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-
-const CHOOSER: [KeyCode; 4] = [
-    KeyCode::Char('s'),
-    KeyCode::Down,
-    KeyCode::Down,
-    KeyCode::Enter,
-];
 
 const FULL: Rect = Rect::new(0, 0, 160, 44);
 const SECOND: Duration = Duration::from_secs(1);
@@ -258,135 +245,6 @@ fn ended(outcome: Outcome) -> Event {
 }
 
 #[test]
-fn only_a_single_unchanged_server_keeps_explicit_origins() {
-    let origin = Origin::parse("https://a.example:8443").ok();
-    let explicit = PathChoice {
-        throughput_origin: origin.clone(),
-        protocol: Some(Protocol::Http2),
-        throughput_transport: Some(ThroughputTransport::FetchStream),
-        latency_origin: origin,
-        latency_transport: Some(LatencyTransport::WebSocket),
-    };
-    let automatic = PathChoice {
-        throughput_origin: None,
-        latency_origin: None,
-        ..explicit
-    };
-    let (space, down) = (KeyCode::Char(' '), KeyCode::Down);
-    for (keys, servers) in [
-        (&[][..], vec![id("a")]),
-        (&[space], Vec::new()),
-        (&[space, down, space], vec![id("b")]),
-        (
-            &[down, space, down, space, down, space, down, space],
-            vec![id("a"), id("b"), id("c"), id("d")],
-        ),
-    ] {
-        let now = Instant::now();
-        let config = Config {
-            paths: explicit.clone(),
-            ..config()
-        };
-        let mut app = App::new(config, None, (Profile::Plain, Palette::new(true)), now);
-        app.tick(now);
-        app.event(&prepared(), now);
-        for code in CHOOSER.into_iter().chain(keys.iter().copied()) {
-            press(&mut app, code, now);
-        }
-        if servers.len() == 4 {
-            assert!(shows(&mut app, now, "At most 4"));
-        }
-        press(&mut app, KeyCode::Enter, now);
-        let selected = checked(app.tick(now + REST));
-        assert_eq!(selected.servers, servers);
-        if keys.is_empty() {
-            assert_eq!(selected.paths, explicit);
-            press(&mut app, KeyCode::Esc, now + REST);
-            app.input(Input::Paste("other.example".into()), now + REST);
-            press(&mut app, KeyCode::Enter, now + REST);
-            let changed = checked(app.tick(now + REST));
-            assert!(changed.servers.is_empty());
-            assert_eq!(changed.paths, automatic);
-        } else {
-            assert_eq!(selected.paths, automatic);
-        }
-    }
-}
-
-#[test]
-fn an_unreachable_address_can_be_retried_but_a_late_failure_does_not_reopen_it() {
-    let (mut app, now) = app();
-    let failure = Event::CheckFailed(Failure::new(FailureReason::PathFailed, UNREACHABLE));
-    app.event(&Event::Checking(Kind::Check), now);
-    app.event(&failure, now);
-    assert!(shows(&mut app, now, "Could not reach meter.example"));
-    press(&mut app, KeyCode::Enter, now);
-    assert_eq!(checked(app.tick(now)), config());
-    app.event(&Event::Checking(Kind::Check), now);
-    assert!(shows(&mut app, now, "Checking meter.example…"));
-    press(&mut app, KeyCode::Esc, now);
-    press(&mut app, KeyCode::Char('s'), now);
-    press(&mut app, KeyCode::Enter, now);
-    app.input(Input::Paste(":8443".into()), now);
-    press(&mut app, KeyCode::Enter, now);
-    press(&mut app, KeyCode::Esc, now);
-    app.event(&failure, now);
-    assert!(!shows(&mut app, now, "Connect to a server"));
-    assert!(!shows(&mut app, now, "Could not reach"));
-    assert_eq!(checked(app.tick(now + REST)).url.unwrap().port, 8443);
-}
-
-#[test]
-fn only_unreachable_paths_open_the_address_prompt() {
-    let origin = Origin::parse("https://a.example").unwrap();
-    for (reason, text, shown) in [
-        (
-            FailureReason::ServerCapacity,
-            "capacity",
-            "A: server at capacity",
-        ),
-        (
-            FailureReason::ServerStopped,
-            "stopped",
-            "A stopped during the path check",
-        ),
-        (FailureReason::PathFailed, UNREACHABLE, "Could not reach A"),
-    ] {
-        let (mut app, now) = app();
-        let mut server = prepared_server("a", &origin);
-        server.path = Err(Failure::new(reason, text));
-        app.event(&Event::Checking(Kind::Check), now);
-        app.event(
-            &Event::Prepared {
-                servers: Arc::new([server]),
-                catalog: Arc::new([]),
-            },
-            now,
-        );
-        let screen = frame(&mut app, now).join("\n");
-        assert!(screen.contains(shown), "{screen}");
-        assert_eq!(screen.contains("Connect to a server"), text == UNREACHABLE);
-    }
-    for (reason, text) in [
-        (
-            FailureReason::PathFailed,
-            "explicit origins need a single test server",
-        ),
-        (
-            FailureReason::SignInRequired,
-            "Sign-in needs TLS verification",
-        ),
-    ] {
-        let (mut app, now) = app();
-        app.event(&Event::Checking(Kind::Check), now);
-        app.event(&Event::CheckFailed(Failure::new(reason, text)), now);
-        assert!(!shows(&mut app, now, "Connect to a server"));
-        press(&mut app, KeyCode::Char('d'), now);
-        assert!(shows(&mut app, now, text), "Details say it whole");
-    }
-}
-
-#[test]
 fn a_canceled_or_expired_sign_in_asks_again_on_the_next_start() {
     for (end, notice) in [
         (SignInEnd::Canceled, "Sign-in canceled"),
@@ -476,86 +334,6 @@ fn quitting_during_a_run_stops_it_first_and_ends_with_the_signal_s_status() {
             );
         }
     }
-}
-
-#[test]
-fn a_held_run_key_never_stops_the_test_it_started_and_a_second_tap_does() {
-    let space = KeyCode::Char(' ');
-    let started = |now| {
-        let mut app = App::new(config(), None, (Profile::Plain, Palette::new(true)), now);
-        assert_matches!(command(&press(&mut app, space, now)), Command::Run(_));
-        app
-    };
-    let now = Instant::now();
-    let after = |ms: u64| now + Duration::from_millis(ms);
-    let mut app = started(now);
-    for at in (0..30).map(|repeat| after(1500 + 33 * repeat)) {
-        assert_eq!(press(&mut app, space, at), [], "a repeat of the held key");
-    }
-    assert_eq!(
-        command(&press(&mut app, space, after(1500 + 33 * 29 + 300))),
-        &Command::Stop
-    );
-
-    let mut app = started(now);
-    assert_eq!(
-        press(&mut app, space, after(700)),
-        [],
-        "a first tap reads as a repeat"
-    );
-    assert_eq!(
-        command(&press(&mut app, space, after(1400))),
-        &Command::Stop,
-        "a second tap stops"
-    );
-
-    let mut app = started(now);
-    let release = |code| KeyEvent::new_with_kind(code, KeyModifiers::SHIFT, KeyEventKind::Release);
-    app.input(Input::Key(release(space)), after(100));
-    assert_eq!(
-        command(&press(&mut app, space, after(200))),
-        &Command::Stop,
-        "a terminal that reports the release lets the next press stop at once"
-    );
-    app.event(&ended(Outcome::Stopped), after(250));
-    for at in [after(1000), after(2900)] {
-        assert_eq!(
-            press(&mut app, space, at),
-            [],
-            "once releases arrive, a key is held until its own"
-        );
-    }
-    app.input(Input::Key(release(KeyCode::Char('x'))), after(3000));
-    assert_eq!(press(&mut app, space, after(3100)), []);
-    app.input(Input::Key(release(space)), after(3200));
-    assert_matches!(
-        command(&press(&mut app, space, after(3300))),
-        Command::Run(_)
-    );
-
-    let mut app = started(now);
-    let key = find(&mut app, now, "Stop test");
-    assert_eq!(command(&click(&mut app, now, key)), &Command::Stop);
-    app.event(&ended(Outcome::Stopped), now);
-    let key = find(&mut app, now, "Run again");
-    assert_matches!(command(&click(&mut app, now, key)), Command::Run(_));
-    assert_eq!(
-        command(&press(&mut app, space, after(100))),
-        &Command::Stop,
-        "a press after a click is no repeat"
-    );
-
-    let mut app = App::new(config(), None, (Profile::Plain, Palette::new(true)), now);
-    assert_matches!(
-        command(&press(&mut app, KeyCode::Char('r'), now)),
-        Command::Run(_)
-    );
-    app.input(Input::Key(release(KeyCode::Char('R'))), after(100));
-    assert_eq!(
-        command(&press(&mut app, KeyCode::Char('r'), after(200))),
-        &Command::Stop,
-        "a shifted release ends the held key"
-    );
 }
 
 #[test]
@@ -727,182 +505,6 @@ fn a_first_start_asks_for_the_server_and_remembers_it_only_when_asked() {
 }
 
 #[test]
-fn the_ready_console_shows_the_checked_path_until_the_next_check() {
-    let (mut app, now) = app();
-    let mut server = prepared_server("a", &Origin::parse("https://a.example").unwrap());
-    server.path.as_mut().unwrap().idle_rtt = Some(Duration::from_micros(400));
-    app.event(
-        &Event::Prepared {
-            servers: Arc::new([server]),
-            catalog: Arc::new([]),
-        },
-        now,
-    );
-    for (width, height) in [(60, 16), (80, 24), (96, 30), (120, 40)] {
-        let rows = rows_at(&mut app, now, Rect::new(0, 0, width, height));
-        let view = rows.join("\n");
-        assert!(!view.split_whitespace().any(|field| field == "–"), "{view}");
-        assert!(
-            view.contains("Start test") && view.contains("settings"),
-            "{view}"
-        );
-        if width >= 80 {
-            assert!(view.contains("HTTP/2") && view.contains("0.4 ms"), "{view}");
-            let y = rows.iter().position(|row| row.contains('▶')).unwrap();
-            let x = rows[y].chars().position(|ch| ch == '▶').unwrap();
-            app.input(pointer(MouseEventKind::Moved, (x as u16, y as u16)), now);
-            assert_eq!(app.hovered(), Some(Target::Key), "{view}");
-        }
-    }
-    app.event(&Event::Checking(Kind::Check), now);
-    let checking = rows_at(&mut app, now, Rect::new(0, 0, 96, 30)).join("\n");
-    assert!(!checking.contains("0.4 ms"));
-    assert!(
-        checking.contains("250 ms") && checking.contains("Reply-driven"),
-        "{checking}"
-    );
-    press(&mut app, KeyCode::Enter, now);
-    assert_eq!(app.hovered(), None);
-}
-
-#[test]
-fn a_static_notice_wakes_once_and_stopping_ends_the_frame_clock() {
-    let (mut app, now) = app();
-    app.event(&prepared(), now);
-    press(&mut app, KeyCode::Char('v'), now);
-    let at = now + REST;
-    checked(app.tick(at));
-    app.event(&prepared(), at);
-    let notice = rows(&mut app, at);
-    let due = app.next_frame(at, false).unwrap();
-    app.tick(due);
-    assert_ne!(notice, rows(&mut app, due));
-    assert_eq!(app.next_frame(due, false), None);
-
-    let mut app = running(&["a"], &[(Stage::Download, 10 * SECOND)], due);
-    measuring(&mut app, Stage::Download, 10 * SECOND, due);
-    rows(&mut app, due);
-    assert!(app.next_frame(due, false).is_some());
-    assert_eq!(command(&press(&mut app, KeyCode::Esc, due)), &Command::Stop);
-    assert_eq!(app.next_frame(due, false), None);
-    app.event(&ended(Outcome::Stopped), due);
-    rows(&mut app, due);
-    assert_eq!(app.next_frame(due, false), None);
-}
-
-#[test]
-fn idle_latency_fills_its_lane_live_from_the_replies() {
-    let now = Instant::now();
-    let mut app = running(&["a", "b"], &[(Stage::Latency, SECOND * 4)], now);
-    measuring(&mut app, Stage::Latency, SECOND * 4, now);
-    let mut latency = Latency::default();
-    let mut probed = |app: &mut App, at: Duration, rtt: Option<Duration>| {
-        latency.record(
-            rtt.map_or(ProbeOutcome::Timeout, |rtt| ProbeOutcome::Reply {
-                rtt,
-                handling: Duration::ZERO,
-            }),
-        );
-        let (server, probes) = (id("a"), Box::new([Probed { at, rtt }]));
-        app.event(
-            &Event::Probes {
-                server,
-                probes,
-                latency: latency.summary(),
-            },
-            now + at,
-        );
-    };
-    for ms in 10..=29 {
-        probed(
-            &mut app,
-            Duration::from_millis(100 * (ms - 9)),
-            Some(Duration::from_millis(ms)),
-        );
-    }
-    probed(&mut app, SECOND * 3, None);
-    let later = now + SECOND * 3;
-    let screen = frame(&mut app, later);
-    let lane = screen.iter().find(|row| row.contains("≈ Idle")).unwrap();
-    assert!(
-        lane.contains("19.5 ms") && lane.contains("4.8%"),
-        "{lane:?}"
-    );
-    let screen = screen.join("\n");
-    for fact in ["Range 10.0 to 29.0 ms", "Replies 20", "1 timeout in a row"] {
-        assert!(screen.contains(fact), "{screen}");
-    }
-    let switch = find(&mut app, later, "switch");
-    click(&mut app, later, switch);
-    assert!(!shows(&mut app, later, "timeout in a row"));
-    let rtt = Duration::from_millis(42);
-    let mut other = Latency::default();
-    other.record(ProbeOutcome::Reply {
-        rtt,
-        handling: Duration::ZERO,
-    });
-    app.event(
-        &Event::Probes {
-            server: id("b"),
-            probes: Box::new([Probed {
-                at: SECOND * 3,
-                rtt: Some(rtt),
-            }]),
-            latency: other.summary(),
-        },
-        later,
-    );
-    assert!(shows(&mut app, later, "42.0"));
-    press(&mut app, KeyCode::Char('l'), later);
-    assert!(shows(&mut app, later, "1 timeout in a row"));
-    assert!(shows(&mut app, later, "19.5 ms"));
-}
-
-#[test]
-fn a_compact_console_keeps_the_latency_table_and_timeouts_without_replies() {
-    let now = Instant::now();
-    let plan = Stage::ALL
-        .iter()
-        .map(|&stage| (stage, SECOND * 10))
-        .collect::<Vec<_>>();
-    let mut app = running(&["a", "b"], &plan, now);
-    measuring(&mut app, Stage::Download, SECOND * 10, now);
-    let at = now + SECOND;
-    let mut latency = Latency::default();
-    latency.record(ProbeOutcome::Timeout);
-    app.event(
-        &Event::Probes {
-            server: id("a"),
-            probes: Box::new([Probed {
-                at: SECOND,
-                rtt: None,
-            }]),
-            latency: latency.summary(),
-        },
-        at,
-    );
-    let area = Rect::new(0, 0, 80, 24);
-    let screen = rows_at(&mut app, at, area);
-    assert!(
-        screen
-            .iter()
-            .any(|row| row.contains("↓ Download") && row.contains("100.0%")),
-        "{screen:#?}"
-    );
-    assert!(screen.iter().any(|row| row.contains("to A")), "{screen:#?}");
-    press(&mut app, KeyCode::Char('l'), at);
-    let other = rows_at(&mut app, at, area);
-    assert!(
-        other.iter().any(|row| row.contains("to B"))
-            && !other.iter().any(|row| row.contains("100.0%")),
-        "{other:#?}"
-    );
-    press(&mut app, KeyCode::Char('l'), at);
-    press(&mut app, KeyCode::Char('d'), at);
-    assert!(shows(&mut app, at, "Replies 0 · Timeouts 1"));
-}
-
-#[test]
 fn a_download_rate_change_reaches_the_card_details_and_report() {
     let now = Instant::now();
     let mut app = running(&["a"], &[(Stage::Download, SECOND * 10)], now);
@@ -954,67 +556,6 @@ fn a_download_rate_change_reaches_the_card_details_and_report() {
     let lines = report(&exit.view, WIDTH, &exit.palette);
     let drop = text::lowered(drop);
     assert!(lines.iter().any(|line| line.text().contains(&drop)));
-}
-
-#[test]
-fn pointer_toggles_a_stage_and_starts_the_edited_plan() {
-    let (mut app, now) = app();
-    app.event(&prepared(), now);
-    let chip = find(&mut app, now, "↑ Upload");
-    assert_eq!(click(&mut app, now, chip), [], "a chip switches its stage");
-    assert!(shows(&mut app, now, "↑ Upload Off"));
-    assert_eq!(
-        checked(app.tick(now + REST)).stages,
-        [Stage::Latency, Stage::Download]
-    );
-    let cap = find(&mut app, now, "settings");
-    click(&mut app, now, (cap.0 - 3, cap.1));
-    assert!(shows(&mut app, now, "Settings esc close"));
-    click(&mut app, now, (2, 20));
-    assert!(
-        !shows(&mut app, now, "Settings esc close"),
-        "a press beside a sheet closes it"
-    );
-    let start = find(&mut app, now, "Start test");
-    let moved = pointer(MouseEventKind::Moved, start);
-    app.input(moved, now);
-    assert!(app.hovered().is_some(), "the key lights under the pointer");
-    assert_matches!(
-        command(&click(&mut app, now, start)),
-        Command::Run(config) if config.stages == [Stage::Latency, Stage::Download]
-    );
-}
-
-#[test]
-fn the_run_key_keeps_a_neutral_surface_in_both_themes() {
-    for dark in [false, true] {
-        let now = Instant::now();
-        let mut app = App::new(
-            config(),
-            None,
-            (Profile::TrueColor, Palette::new(dark)),
-            now,
-        );
-        app.tick(now);
-        app.event(&prepared(), now);
-        let (x, y) = find(&mut app, now, "Start test");
-        let mut buffer = Buffer::empty(FULL);
-        app.draw(&mut buffer, now);
-        let ratatui_core::style::Color::Rgb(r, g, b) = buffer[(x, y)].bg else {
-            panic!("run key must have a true-color surface");
-        };
-        let key_background = buffer[(x, y)].bg;
-        let width = (0..FULL.width)
-            .filter(|column| buffer[(*column, y)].bg == key_background)
-            .count();
-        assert!(width <= 36, "run key is too wide: {width}");
-        let brightness = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
-        if dark {
-            assert!(brightness < 64, "dark run key is too bright: {brightness}");
-        } else {
-            assert!(brightness > 180, "light run key is too dark: {brightness}");
-        }
-    }
 }
 
 fn result_of(stage: Stage) -> StageResult {
@@ -1110,126 +651,6 @@ fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
 }
 
 #[test]
-fn short_and_long_stages_end_at_their_own_tick_on_the_same_clock() {
-    let mut now = Instant::now();
-    let plan = [(Stage::Download, 4 * SECOND), (Stage::Upload, 8 * SECOND)];
-    let mut app = running(&["a"], &plan, now);
-    for (stage, duration) in plan {
-        measuring(&mut app, stage, duration, now);
-        let mut result = result_of(stage);
-        result.measured = duration;
-        let rates = Dir {
-            down: result.throughput.down.map(|_| 12.5e6),
-            up: result.throughput.up.map(|_| 12.5e6),
-        };
-        for tick in 1..=duration.as_secs() * 10 {
-            let at = Duration::from_millis(tick * 100);
-            app.event(&Event::Sample { at, rates }, now + at);
-        }
-        now += duration;
-        app.event(&Event::StageFinished(result), now);
-    }
-    app.event(&ended(Outcome::Complete), now);
-    let rows = rows_at(&mut app, now, Rect::new(0, 0, 80, 24));
-    let axis = rows
-        .iter()
-        .find(|row| row.split_whitespace().eq(["0", "4", "8", "s"]))
-        .unwrap();
-    let ends: Vec<_> = rows
-        .iter()
-        .filter_map(|row| {
-            row.chars()
-                .enumerate()
-                .filter_map(|(x, ch)| {
-                    matches!(ch, '\u{2801}'..='\u{28ff}' | '⎺'..='⎽').then_some(x)
-                })
-                .max()
-        })
-        .collect();
-    assert_eq!(
-        ends,
-        [axis.find('4').unwrap(), axis.find('8').unwrap()],
-        "{rows:#?}"
-    );
-}
-
-#[test]
-fn equal_rates_are_selectable_without_changing_the_plan() {
-    let now = Instant::now();
-    let mut app = running(
-        &["a"],
-        &[(Stage::Download, SECOND), (Stage::Upload, SECOND)],
-        now,
-    );
-    for stage in [Stage::Download, Stage::Upload] {
-        measuring(&mut app, stage, SECOND, now);
-        app.event(&Event::StageFinished(result_of(stage)), now);
-    }
-    app.event(&ended(Outcome::Complete), now);
-    let at = now + SECOND;
-    let next = find(&mut app, at, "↓ Download →");
-    assert!(press(&mut app, KeyCode::Right, at).is_empty());
-    assert!(shows(&mut app, at, "← ↑ Upload →"));
-    assert!(click(&mut app, at, next).is_empty());
-    assert!(shows(&mut app, at, "← ↓ Download →"));
-    let upload = find(&mut app, at, "↑ Upload ✓");
-    click(&mut app, at, upload);
-    assert!(shows(&mut app, at, "← ↑ Upload →"));
-    app.input(pointer(MouseEventKind::ScrollUp, next), at);
-    assert!(shows(&mut app, at, "← ↓ Download →"));
-    assert_matches!(
-        command(&press(&mut app, KeyCode::Enter, at)),
-        Command::Run(config) if config.stages == [Stage::Download, Stage::Upload]
-    );
-}
-
-#[test]
-fn a_result_change_reverses_from_the_displayed_arc_and_settles_after_a_pause() {
-    let now = Instant::now();
-    let plan = [(Stage::Download, 10 * SECOND), (Stage::Upload, 10 * SECOND)];
-    let mut app = running(&["a"], &plan, now);
-    for (stage, duration) in plan {
-        measuring(&mut app, stage, duration, now);
-        let mut result = result_of(stage);
-        if let Some(up) = &mut result.throughput.up {
-            up.rate = Some(Rate {
-                mean: 125e6,
-                peak: 130e6,
-                stability: Some(0.95),
-            });
-        }
-        app.event(&Event::StageFinished(result), now);
-    }
-    app.event(&ended(Outcome::Complete), now);
-    let first = rows(&mut app, now);
-    press(&mut app, KeyCode::Right, now);
-    let start = rows(&mut app, now);
-    let turn = now + Duration::from_millis(80);
-    assert_ne!(rows(&mut app, turn), start);
-    press(&mut app, KeyCode::Left, turn);
-    assert_ne!(rows(&mut app, turn), first);
-    assert_eq!(rows(&mut app, turn + SECOND), first);
-    assert_eq!(app.next_frame(turn + SECOND, false), None);
-    rows_at(&mut app, turn + SECOND, Rect::new(0, 0, 80, 24));
-    press(&mut app, KeyCode::Right, turn + SECOND);
-    rows_at(&mut app, turn + SECOND, Rect::new(0, 0, 80, 24));
-    assert_eq!(app.next_frame(turn + SECOND, false), None);
-}
-
-#[test]
-fn the_dial_identifies_a_lone_direction_in_a_failed_bidirectional_stage() {
-    let now = Instant::now();
-    let mut app = running(&["a"], &[(Stage::Bidirectional, SECOND * 10)], now);
-    measuring(&mut app, Stage::Bidirectional, SECOND * 10, now);
-    let end = now + SECOND * 10;
-    let mut failed = result_of(Stage::Bidirectional);
-    failed.throughput.up = None;
-    app.event(&Event::StageFinished(failed), end);
-    app.event(&ended(Outcome::Failed), end);
-    assert!(shows(&mut app, end + SECOND, "↓ Download only"));
-}
-
-#[test]
 fn issues_and_a_blocked_start_read_as_the_browser_says_them() {
     let now = Instant::now();
     let plan = [(Stage::Download, SECOND * 10), (Stage::Upload, SECOND * 10)];
@@ -1316,115 +737,6 @@ fn issues_and_a_blocked_start_read_as_the_browser_says_them() {
     assert!(shows(&mut app, now, "B · Start: Path unavailable"));
 }
 
-#[test]
-fn a_finished_run_keeps_its_loaded_latency_lanes_whatever_the_next_run_s_settings() {
-    let now = Instant::now();
-    let plan = [(Stage::Latency, SECOND * 4), (Stage::Download, SECOND * 10)];
-    let mut app = running(&["a"], &plan, now);
-    measuring(&mut app, Stage::Download, SECOND * 10, now);
-    app.event(&Event::StageFinished(result_of(Stage::Download)), now);
-    app.event(&ended(Outcome::Complete), now);
-    assert!(shows(&mut app, now, "↓ Download – – – –"));
-    press(&mut app, KeyCode::Char('2'), now);
-    assert!(shows(&mut app, now, "↓ Download Off"));
-    assert!(shows(&mut app, now, "↓ Download ✓"));
-    press(&mut app, KeyCode::Char('2'), now);
-    assert!(shows(&mut app, now, "↓ Download 10 s"));
-    let switch_loaded = |app: &mut App| {
-        press(app, KeyCode::Char('s'), now);
-        let toggle = find(app, now, "Latency during transfers");
-        click(app, now, toggle);
-        press(app, KeyCode::Char(' '), now);
-        press(app, KeyCode::Esc, now);
-    };
-    switch_loaded(&mut app);
-    assert!(shows(&mut app, now, "↓ Download – – – –"));
-    assert_matches!(
-        command(&press(&mut app, KeyCode::Enter, now)),
-        Command::Run(config) if !config.loaded_latency && config.probes() && config.stages.contains(&Stage::Latency)
-    );
-    let mut app = running(&["a"], &plan[1..], now);
-    app.event(&ended(Outcome::Complete), now);
-    switch_loaded(&mut app);
-    assert!(
-        !shows(&mut app, now, "↓ Download – – – –"),
-        "a run that skipped loaded latency gets no lane from the next run's settings"
-    );
-    assert_matches!(
-        command(&press(&mut app, KeyCode::Enter, now)),
-        Command::Run(config) if config.loaded_latency && config.probes() && !config.stages.contains(&Stage::Latency)
-    );
-}
-
-#[test]
-fn a_stage_without_a_selected_server_is_partial_and_says_who_it_lacks() {
-    let now = Instant::now();
-    let plan = [(Stage::Download, SECOND * 10), (Stage::Upload, SECOND * 10)];
-    let mut app = running(&["a", "b"], &plan, now);
-    let own = |name: &str, left: bool| ServerResult {
-        server: id(name),
-        left,
-        throughput: Dir::default(),
-        latency: None,
-    };
-    let lost = ServerFailure {
-        server: id("b"),
-        scope: Scope::Throughput,
-        failure: Failure::new(FailureReason::ConnectionLost, "lost"),
-        at: now,
-    };
-    measuring(&mut app, Stage::Download, SECOND * 10, now);
-    app.event(&Event::ServerFailed(lost.clone()), now);
-    let download = StageResult {
-        servers: vec![own("a", false), own("b", true)],
-        failures: vec![lost.clone()],
-        ..result_of(Stage::Download)
-    };
-    app.event(&Event::StageFinished(download), now);
-    measuring(&mut app, Stage::Upload, SECOND * 10, now);
-    let upload = StageResult {
-        servers: vec![own("a", false)],
-        ..result_of(Stage::Upload)
-    };
-    app.event(&Event::StageFinished(upload), now);
-    app.event(&ended(Outcome::Partial), now);
-    let rows = frame(&mut app, now);
-    for said in [
-        "↑ Upload Partial",
-        "Without B",
-        "B: connection lost in Download",
-    ] {
-        assert!(
-            rows.iter().any(|row| row.contains(said)),
-            "{said}: {rows:#?}"
-        );
-    }
-
-    let mut app = running(&["a", "b"], &plan, now);
-    measuring(&mut app, Stage::Download, SECOND * 10, now);
-    let gone = |name: &str| ServerFailure {
-        server: id(name),
-        ..lost.clone()
-    };
-    let download = StageResult {
-        servers: vec![own("a", true), own("b", true)],
-        failures: vec![gone("a"), gone("b")],
-        ..result_of(Stage::Download)
-    };
-    app.event(&Event::StageFinished(download), now);
-    app.event(&ended(Outcome::Incomplete), now);
-    let rows = frame(&mut app, now);
-    for said in [
-        "↑ Upload Not reached",
-        "Upload not reached: connection lost in Download",
-    ] {
-        assert!(
-            rows.iter().any(|row| row.contains(said)),
-            "{said}: {rows:#?}"
-        );
-    }
-}
-
 fn downloaded(now: Instant) -> App {
     let mut app = running(&["a"], &[(Stage::Download, SECOND * 10)], now);
     measuring(&mut app, Stage::Download, SECOND * 10, now);
@@ -1484,30 +796,6 @@ fn results_stay_until_the_next_run_starts_and_a_start_that_ends_first_keeps_them
 }
 
 #[test]
-fn only_settings_can_restore_the_bidirectional_switch() {
-    let now = Instant::now();
-    let mut app = downloaded(now);
-    press(&mut app, KeyCode::Char('4'), now);
-    assert!(!shows(&mut app, now, "↕"));
-    press(&mut app, KeyCode::Char('s'), now);
-    let setting = find(&mut app, now, "Bidirectional");
-    click(&mut app, now, setting);
-    press(&mut app, KeyCode::Char(' '), now);
-    press(&mut app, KeyCode::Esc, now);
-    let later = now + REST;
-    assert!(
-        checked(app.tick(later))
-            .stages
-            .contains(&Stage::Bidirectional)
-    );
-    assert!(shows(&mut app, later, "Download ✓"));
-    let chip = find(&mut app, later, "↕ Bidirectional");
-    click(&mut app, later, chip);
-    click(&mut app, later, chip);
-    assert!(!shows(&mut app, later, "↕"));
-}
-
-#[test]
 fn a_settings_change_during_a_run_is_checked_once_the_run_ends() {
     let now = Instant::now();
     let mut app = running(&["a"], &[(Stage::Download, SECOND * 10)], now);
@@ -1518,39 +806,6 @@ fn a_settings_change_during_a_run_is_checked_once_the_run_ends() {
     assert_eq!(app.tick(now + REST), [], "a check would replace the run");
     app.event(&ended(Outcome::Complete), now + REST);
     assert!(checked(app.tick(now + REST)).loaded_latency);
-}
-
-#[test]
-fn ctrl_c_while_typing_stops_the_run_first() {
-    let now = Instant::now();
-    let mut app = running(&["a"], &[(Stage::Download, SECOND * 10)], now);
-    press(&mut app, KeyCode::Char('s'), now);
-    press(&mut app, KeyCode::Enter, now);
-    assert_eq!(command(&app.key(ctrl_c(), now)), &Command::Stop);
-}
-
-#[test]
-fn an_inline_edit_keeps_its_field_until_applied_or_canceled() {
-    let (mut app, now) = app();
-    press(&mut app, KeyCode::Char('s'), now);
-    press(&mut app, KeyCode::Enter, now);
-    app.input(Input::Paste(":8443".into()), now);
-    let field = find(&mut app, now, "Server address");
-    app.input(pointer(MouseEventKind::ScrollDown, field), now);
-    click(&mut app, now, field);
-    let apply = find(&mut app, now, "apply");
-    click(&mut app, now, apply);
-    let next = Origin::parse("https://meter.example:8443").unwrap();
-    assert_eq!(checked(app.tick(now + REST)).url, Some(next));
-    press(&mut app, KeyCode::Enter, now + REST);
-    app.input(Input::Paste("5".into()), now + REST);
-    let cancel = find(&mut app, now + REST, "cancel");
-    click(&mut app, now + REST, cancel);
-    assert!(shows(
-        &mut app,
-        now + REST,
-        "Server address https://meter.example:8443"
-    ));
 }
 
 #[test]

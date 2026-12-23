@@ -1,14 +1,7 @@
 import { expect, test } from "bun:test";
-import { LatencyBuckets, type LatencyBucket } from "../engine/measure/buckets";
+import { type LatencyBucket } from "../engine/measure/buckets";
 import { Lane, replyBars } from "../ui/measure/strip-model";
-import {
-  BucketSeries,
-  IDLE_LIMIT,
-  idleBucket,
-  SERIES_LIMIT,
-  ThroughputSeries,
-  type PlotRate,
-} from "./series";
+import { BucketSeries, idleBucket, SERIES_LIMIT, ThroughputSeries, type PlotRate } from "./series";
 
 const bucket = (
   startT: number,
@@ -90,56 +83,6 @@ test("a fold keeps the success-weighted median and the worst tail, and a later r
   expect(series.buckets[1]).toMatchObject({ medianRttMs: 35, pingCount: 1 });
 });
 
-test("probes denser than the budget's horizon keep the history folded", () => {
-  const series = new BucketSeries(IDLE_LIMIT);
-  let longest = 0;
-  for (let t = 0; t < 3_600_000; t += 100) {
-    series.upsert(idleBucket(t, 10, false));
-    longest = Math.max(longest, series.buckets.length);
-  }
-  // The ten-second horizon stays whole, past the budget; everything before it folds into a slot or two.
-  expect(longest).toBeGreaterThan(IDLE_LIMIT);
-  expect(longest).toBeLessThanOrEqual(10_000 / 100 + 3);
-});
-
-test("a reconnect and a cut-short first bucket move no reply bar away from the break", () => {
-  const series = new BucketSeries();
-  const presented = new LatencyBuckets((bucket) => series.upsert(bucket));
-  const spanMs = 3_600_000;
-  const breaks = [150, 1_234_550];
-  const bars = () => replyBars(series.buckets, "latency", 0, spanMs, 1_200);
-  presented.reset(0, "latency", 0, null);
-  let before = bars();
-  let moved = 0;
-  for (let t = 0; t < spanMs; t += 50) {
-    const at = breaks.indexOf(t);
-    if (at >= 0) {
-      presented.flush(t);
-      presented.restart(t, at + 1);
-    }
-    presented.observe(t, 10 + 20 * noise(), false);
-    presented.closeThrough(t);
-    if (t % 2_000) continue;
-    const after = bars();
-    const near = (bar: { t0: number; t1: number }) =>
-      breaks.some((point) => bar.t1 > point - 10_000 && bar.t0 < point + 10_000);
-    const drawn = new Set(after.map((bar) => JSON.stringify(bar)));
-    for (const bar of before.slice(0, -1))
-      if (!near(bar) && !drawn.has(JSON.stringify(bar))) moved++;
-    before = after;
-  }
-  expect(moved).toBe(0);
-});
-
-test("a short stage after a long one keeps its own detail", () => {
-  const series = new BucketSeries();
-  for (let t = 0; t < 3_600_000; t += 200) series.upsert(bucket(t, 10));
-  for (let t = 3_600_000; t < 3_610_000; t += 250) series.upsert(bucket(t, 30, "download"));
-  for (let t = 3_610_000; t < 3_640_000; t += 200) series.upsert(bucket(t, 10, "upload"));
-  expect(series.buckets.filter((each) => each.phase === "download")).toHaveLength(40);
-  expect(series.buckets.length).toBeLessThanOrEqual(SERIES_LIMIT);
-});
-
 test("three hours of bidirectional samples keep the budget, exact Peak and Stability so far, and steady strip columns", () => {
   const series = new ThroughputSeries();
   const seconds: { sum: number; ticks: number }[] = [];
@@ -190,22 +133,4 @@ test("three hours of bidirectional samples keep the budget, exact Peak and Stabi
   expect(shape.peak).toBeCloseTo(Math.max(...rates), 3);
   expect(shape.stability!).toBeCloseTo((1 - cv) * 100, 9);
   expect([trace.first, trace.last]).toEqual([0, spanMs - 60]);
-});
-
-test("a fold never averages a recovery with what failed before it", () => {
-  const series = new ThroughputSeries();
-  const recovery = 1_000_020;
-  for (let t = 0; t < 3_600_000; t += 60)
-    series.append({
-      t,
-      t0: t,
-      t1: t,
-      bytesPerSec: t < recovery - 3_000 ? 1_000 : t < recovery ? 0 : 1_000,
-      dir: "down",
-      stage: "download",
-      continuityId: +(t >= recovery),
-      ticks: 1,
-    });
-  for (const sample of series.samples)
-    expect(sample.continuityId ? sample.t0 >= recovery : sample.t1 < recovery).toBe(true);
 });

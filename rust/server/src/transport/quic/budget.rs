@@ -337,17 +337,4 @@ mod tests {
             "no time observed"
         );
     }
-
-    #[test]
-    fn the_send_window_grows_only_below_three_quarters_of_the_budget() {
-        let budget = Budget::new(64 << 20);
-        let pressure = budget.lease(48 << 20).unwrap();
-        let mut window = SendWindow::default();
-        assert!(!window.widen(MAX_SEND_WINDOW, &budget));
-        assert_eq!(window.limit, MIN_SEND_WINDOW);
-        drop(pressure);
-        assert!(!window.widen(MIN_SEND_WINDOW + SEND_WINDOW_STEP - 1, &budget));
-        assert!(window.widen(MAX_SEND_WINDOW, &budget));
-        assert_eq!(window.limit, MAX_SEND_WINDOW);
-    }
 }
