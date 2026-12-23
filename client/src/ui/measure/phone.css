@@ -273,7 +273,7 @@
     --face-h: max(186px, 100svh - var(--topbar-h) - 36px);
     --plot-h: clamp(88px, 100svh - 320px, 174px);
     grid-template-columns: clamp(204px, 40%, 372px) minmax(0, 1fr);
-    gap: var(--space-2) var(--space-4);
+    gap: var(--space-2);
     max-width: 960px;
     align-content: start;
     grid-template-areas: "dial record" "key plan" "latency latency";
@@ -314,6 +314,7 @@
     & .dial {
       align-self: start;
       height: var(--face-h);
+      margin-inline-end: 0;
     }
     & .gauge-face {
       min-height: 148px;
@@ -324,6 +325,9 @@
     }
     & .result-value {
       font-size: var(--type-sm);
+    }
+    & .quick-duration button {
+      padding-inline: 2px;
     }
   }
   .compact.short .instrument.ready {

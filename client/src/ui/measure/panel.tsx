@@ -42,7 +42,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
   effect(() => {
     const list = section.classList;
     list.toggle("wide", wide());
-    list.toggle("short", width() >= 500 && short());
+    list.toggle("short", width() >= 492 && short());
     list.toggle("tablet", wide() && !desktop());
     list.toggle("compact", !wide());
   });
