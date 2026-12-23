@@ -212,8 +212,8 @@ export function streamNotes(config: TestConfig, servers: readonly PlanServer[]):
   }
   return [...tightest.values()].map(({ server: { server }, capped, lanes }) =>
     capped === "pool"
-      ? `This browser opens up to ${lanes} HTTP/1.1 connections to ${server.name}.`
-      : `${server.name} allows ${lanes} streams per direction.`,
+      ? `Stages may use as few as ${lanes} HTTP/1.1 connections to ${server.name}.`
+      : `Stages may use as few as ${lanes} streams per direction with ${server.name}.`,
   );
 }
 

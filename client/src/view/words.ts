@@ -365,7 +365,8 @@ export const TIP = {
   forcedStreamCount: `Streams per direction\nOpens this many per server where its limits allow\nWebTransport carries at most ${SESSION_MAX_LANES} per session`,
   autoStreamCount:
     "HTTP/1.1 stream limit\nParallel HTTP/1.1 requests per direction\nHTTP/2 and HTTP/3 choose their own",
-  datagramThroughput: "Datagram throughput\nAdds WebTransport datagrams as a path",
+  datagramThroughput:
+    "Datagram throughput\nAdds WebTransport datagrams as a path\nDatagrams that never arrive lower the rate; they do not measure packet loss",
   pathEvidence: "HTTP version\nThe HTTP version the browser and the server each saw",
   uploadFeed: "Upload progress\nHow the server reports the upload bytes it received",
   clientAddress: "Your address\nAs the server saw it",

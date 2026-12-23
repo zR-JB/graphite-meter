@@ -10,7 +10,7 @@ test.chrome(
   async (page) => {
     await open(page, home.http);
     await ready(page);
-    await expect(page.locator(".connection-key .connection-rtt")).toBeVisible();
+    await expect(page.locator(".connection .connection-rtt")).toBeVisible();
     const start = page.button("Start test");
     for (const [width, height] of [
       [320, 568],

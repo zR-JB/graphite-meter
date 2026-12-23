@@ -107,14 +107,17 @@
     grid-template-areas: "dial" "latency" "link" "key";
     padding-bottom: var(--space-2);
     grid-template-rows: minmax(min-content, 1fr) repeat(3, auto);
-    & .connection-key {
+    & .connection {
       grid-area: link;
       height: var(--target-h);
       width: 100%;
       margin-inline: 0;
     }
-    & .connection-name {
-      margin-inline-end: auto;
+    & .several .connection-replies {
+      display: none;
+    }
+    & :is(.connection-replies, .several .connection-rtt) {
+      margin-inline-start: auto;
     }
     & .connection-rtt {
       min-width: 0;
@@ -412,7 +415,18 @@
     grid-template-areas: "dial latency" "dial key";
     grid-template-rows: 1fr auto;
     row-gap: var(--space-3);
-    & .connection-key {
+    &:has(.several) {
+      grid-template-areas: "dial latency latency" "dial link key";
+      grid-template-columns: clamp(204px, 40%, 372px) minmax(0, 1fr) max-content;
+      & .connection {
+        align-self: center;
+      }
+      & .run-button {
+        padding-inline: var(--space-4);
+      }
+    }
+    & .connection:not(.several),
+    & :is(.connection-key, .connection-replies) {
       display: none;
     }
     & .plan {

@@ -218,12 +218,29 @@
       }
     }
   }
-  .connection-key {
+  .connection {
+    display: flex;
     flex: 0 1 auto;
+    align-items: center;
     gap: var(--space-2);
     min-width: 0;
     height: var(--key-height);
     margin-inline-end: auto;
+    & .lens {
+      min-width: 0;
+    }
+    & .lens-mark {
+      display: none;
+    }
+    &.several .connection-key {
+      flex: none;
+    }
+  }
+  .connection-key {
+    flex: 0 1 auto;
+    gap: var(--space-2);
+    min-width: 0;
+    height: 100%;
     color: var(--text-muted);
     font: var(--role-control);
   }
@@ -233,8 +250,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .connection-key .connection-replies {
-    flex: 0 1 auto;
+  .connection-replies {
+    flex: 0 99 128px;
     width: 128px;
     min-width: 32px;
     height: 18px;

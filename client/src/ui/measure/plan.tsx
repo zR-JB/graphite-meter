@@ -13,6 +13,7 @@ import { tip } from "../kit/tip";
 import { DurationGroup, StageStepper } from "../settings/duration";
 import type { Shell } from "../shell/api";
 import { CHIPS, PLAN } from "./copy";
+import { LatencyScope } from "./lanes";
 import type { Live } from "./live";
 import { setAttr, svg } from "./paint";
 
@@ -105,10 +106,8 @@ const BAR_HEIGHT = 18;
 
 export function ConnectionKey(props: { app: App; live: Live; shell: Shell }): Node {
   const { app, live, shell } = props;
-  const name = computed(() => {
-    const servers = live.indicated();
-    return servers.length === 1 ? servers[0]!.name : PLAN.servers(servers.length);
-  });
+  const servers = live.indicated;
+  const several = computed(() => servers().length > 1);
   const newest = computed(() => {
     app.idle.version();
     return app.idle.buckets.at(-1)?.medianRttMs ?? null;
@@ -131,16 +130,25 @@ export function ConnectionKey(props: { app: App; live: Live; shell: Shell }): No
     setAttr(replies, "d", bars.join(""));
   });
   return (
-    <button
-      type="button"
-      class="btn btn-quiet connection-key"
+    <div
+      class={() => (several() ? "connection several" : "connection")}
       data-tone="latency"
       data-flip="connection"
-      ref={tip(PLAN.connection)}
-      onclick={(event) => shell.toggle("settings", event.currentTarget)}
     >
-      <Icon name="server" />
-      <span class="connection-name">{name}</span>
+      <button
+        type="button"
+        class="btn btn-quiet connection-key"
+        ref={tip(PLAN.connection)}
+        onclick={(event) => shell.toggle("settings", event.currentTarget)}
+      >
+        <Icon name="server" />
+        <span class="connection-name">
+          {() => (several() ? PLAN.servers(servers().length) : servers()[0]?.name)}
+        </span>
+      </button>
+      <Show when={() => several() && live.latencyEnabled()}>
+        {() => <LatencyScope app={app} live={live} />}
+      </Show>
       <Show when={() => newest() !== null}>
         {() => (
           <>
@@ -149,6 +157,6 @@ export function ConnectionKey(props: { app: App; live: Live; shell: Shell }): No
           </>
         )}
       </Show>
-    </button>
+    </div>
   );
 }

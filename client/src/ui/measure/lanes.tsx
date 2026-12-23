@@ -420,6 +420,26 @@ function Reading(props: {
   );
 }
 
+/** Whose latency shows when several servers run; every server is probed alike, so it may change at any moment. */
+export function LatencyScope(props: { app: App; live: Live }): Node {
+  const { app, live } = props;
+  const servers = live.indicated;
+  return (
+    <ServerScope
+      quiet
+      label={LANES.picker}
+      servers={servers}
+      value={() => {
+        const focus = live.focus();
+        return servers().some(({ id }) => id === focus)
+          ? (focus ?? "")
+          : (app.servers.latencyServer() ?? "");
+      }}
+      onChange={live.showLatency}
+    />
+  );
+}
+
 /** The live console's lanes, whose server to show when several run, and the idle stage's failure, heard once. */
 export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolean> }): Node {
   const { app, live } = props;
@@ -470,24 +490,7 @@ export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolea
     if (!reason) return "";
     return `${STAGE.latency.label} ${STAGE_STATE.failed.label.toLowerCase()}${reason === STAGE_STATE.failed.label ? "" : `: ${reason}`}`;
   });
-  // Every server is probed; the lanes show one at a time, chosen here at any moment, mid-run included.
-  const picker: LanesHead = {
-    kind: "picker",
-    node: (
-      <ServerScope
-        quiet
-        label={LANES.picker}
-        servers={servers}
-        value={() => {
-          const focus = live.focus();
-          return servers().some(({ id }) => id === focus)
-            ? (focus ?? "")
-            : (app.servers.latencyServer() ?? "");
-        }}
-        onChange={live.showLatency}
-      />
-    ),
-  };
+  const picker: LanesHead = { kind: "picker", node: <LatencyScope app={app} live={live} /> };
   const several = computed(() => servers().length > 1);
   const head = computed<LanesHead>(() => {
     const text = failure();
