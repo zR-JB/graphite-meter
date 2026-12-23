@@ -856,9 +856,6 @@
     line-height: 1;
     white-space: nowrap;
   }
-  .terminal-number.long {
-    font: 500 clamp(16px, var(--face-min) * 0.105, 42px) / 1 var(--font-sans);
-  }
   .gauge-value {
     display: grid;
     place-items: center;
