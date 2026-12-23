@@ -80,7 +80,7 @@
     :is(select, input, .field-unit, .check, .switch-track) {
       border: 1px solid;
     }
-    :is(.reading, .data-surface, .notice, .stepper, .float, .tooltip, .inspect-card) {
+    :is(.data-surface, .notice, .stepper, .float, .tooltip, .inspect-card) {
       outline: var(--hairline) solid CanvasText;
       outline-offset: calc(-1 * var(--hairline));
     }

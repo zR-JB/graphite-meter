@@ -966,7 +966,6 @@
       background: var(--tone-light, none);
       transition: opacity var(--dur-graph) var(--ease-out);
     }
-    /* Firefox without a GPU shades a gradient again with every sample over it: where samples land, the plate is flat. */
     [data-phase]:not([data-phase="idle"], [data-phase="complete"], [data-phase="aborted"]) & {
       background: var(--tone-lit);
       &::before {
@@ -976,11 +975,14 @@
     &::after {
       content: "";
       position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      box-shadow: inset 0 0 0 var(--edge) var(--reading-line);
+      /* A half-scale border keeps fractional edges without repainting a shadow over every sample. */
+      inset: 0 -100% -100% 0;
+      border: calc(2 * var(--edge)) solid var(--reading-line);
+      border-radius: calc(2 * var(--r-surface));
+      transform-origin: top left;
+      scale: 0.5;
       pointer-events: none;
-      transition: box-shadow var(--dur-stage) var(--ease-out);
+      transition: border-color var(--dur-stage) var(--ease-out);
     }
   }
   .latency-card {
