@@ -142,12 +142,14 @@ export function Dial(props: {
     return several > 1 ? SETUP.several(several) : (live.indicated()[0]?.name ?? "");
   };
   const view = computed(() => {
-    if (live.ready())
-      return (last = {
-        reading: restRttMs() === null ? null : "ms",
+    if (live.ready()) {
+      last = null;
+      return {
+        reading: restRttMs() === null ? null : ("ms" as const),
         unit: restUnit(),
         stage: null,
-      });
+      };
+    }
     if (held()) return last!;
     const shown = reading();
     return (last = {
