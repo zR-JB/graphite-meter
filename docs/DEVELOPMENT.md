@@ -52,7 +52,7 @@ Install the pinned Chrome for Testing (`BUN_CHROME_PATH`), or Firefox (`GM_E2E_B
 
 - Application tests use a local catalog, three public peers and one protected peer. Use `mise run bench-ui`
   for frame budgets on a quiet machine.
-- Files under `e2e/network` each shape the loopback of a private network namespace and run beside the rest.
+- Files under `e2e/network` each shape the loopback of a private network namespace and mostly run beside the rest.
   Install `unshare`, `ip`, `ethtool` and `tc`.
 - Each run has its own folder under `client/test-results/webview` and `client/test-results/servers`.
   The runner keeps server logs on failure or cancellation.
@@ -76,7 +76,7 @@ The [shared-link diagnostic](../client/bench/field-reliability.bench.ts) records
 
 ```sh
 cd client
-GM_E2E_NETWORK=1 GM_DIAG_SERVERS=4 GM_DIAG_TARGET=protocol:http1 GM_DIAG_VARY=1 \
+GM_E2E_NETWORK=1 BUN_CHROME_ARGS=--no-sandbox GM_DIAG_SERVERS=4 GM_DIAG_TARGET=protocol:http1 GM_DIAG_VARY=1 \
   unshare -rn bash -ec 'ip link set lo up mtu 1500; ethtool -K lo tso off gso off gro off tx-udp-segmentation off tx-gso-list off; \
     bun run e2e bun test ./bench/field-reliability.bench.ts --no-orphans --timeout=300000'
 ```
@@ -156,8 +156,6 @@ regenerates the embedded sign-in pages and favicon.
 | `engine` | Network, lanes, workers, measurement and schedule. No DOM. |
 | `app` | Preferences, run state, History and application wiring. |
 | `view`, `ui`, `styles` | Formatting, views, shared controls and tokens. |
-
-Follow the [browser interface guide](INTERFACE.md) for composition, shared controls and visual checks.
 
 Preserve existing data and links when changing the shell.
 

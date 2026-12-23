@@ -105,7 +105,7 @@ The defaults suit most servers. See [admission](#admission) and [resources](#res
 | `GM_MAX_OPERATION_DURATION` | `--max-operation-duration` | `6m` | Longest HTTP download or upload and longest latency connection; unset or empty, at least `GM_MAX_STAGE_DURATION` plus 1 minute. |
 | `GM_MAX_SESSION_DURATION` | `--max-session-duration` | `2h` | Longest WebTransport download or upload session; unset or empty, at least the operation lifetime. |
 | `GM_MAX_STAGE_DURATION` | `--max-stage-duration` | `5m` | Longest stage clients may plan, `1s` to `24h`; sent in `/preflight`. |
-| `TOKIO_WORKER_THREADS` | _env only_ | one per CPU | Runtime worker threads ([resources](#resources)). |
+| `TOKIO_WORKER_THREADS` | _env only_ | by CPU count | Runtime and transfer worker threads ([resources](#resources)). |
 
 ### Rules
 
@@ -167,7 +167,7 @@ for HTTP/2, about 0.5 MiB for QUIC, zero for HTTP/1.1), QUIC endpoint buffers an
 With HTTP/2, 4,096 connections need just over 6 GiB. For a smaller host try `GM_MAX_BUFFER_BYTES=1073741824`
 and `GM_MAX_CONNECTIONS=512`. Startup reports limits that fit.
 
-The default is one transfer worker per CPU plus up to two base Tokio workers. `TOKIO_WORKER_THREADS`
+The default is one transfer worker per CPU, at most eight, plus up to two base Tokio workers. `TOKIO_WORKER_THREADS`
 overrides both. Linux transfer workers run five nice steps lower to yield to probes and other services.
 
 ## Logs

@@ -128,7 +128,7 @@ milliseconds:
 
 | Request | Answers |
 | --- | --- |
-| `POST /auth/cli/token` `{"verifier": "…"}` (≤ 128 bytes) | `202 {"status":"pending"}` until approved, also for a malformed body; `200 {"token", "expires"}`; `410` once a repeated exchange's 30 s have passed; `429` at grant capacity. |
+| `POST /auth/cli/token` `{"verifier": "…"}` (32 to 128 bytes) | `202 {"status":"pending"}` until approved, also for a malformed body; `200 {"token", "expires"}`; `410` once a repeated exchange's 30 s have passed; `429` at grant capacity. |
 | `POST /auth/browser/token` `{"verifier": "…"}` (32 to 128 bytes) from an exact HTTPS `Origin` | `202 {"status":"pending"}` until approved; `200 {"token", "expires", "remainingMs", "maximumLifetimeMs"}`; `410` once a repeated exchange's 30 s have passed; `429` at grant capacity; `403` for a malformed body or origin. |
 | `GET /auth/session` with the session cookie | `200 {"name", "provider", "expires", "csrf", "remainingMs", "maximumLifetimeMs"}`; `403` without a session. |
 
