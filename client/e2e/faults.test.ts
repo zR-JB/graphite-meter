@@ -1,33 +1,24 @@
 import { frankfurt, openGroup, phase, run, savedResult, spawnPeer } from "./fleet";
 import { launch } from "./servers";
-import { expect, test, type Page } from "./webview";
-
-async function measured(
-  page: Page,
-  stage: "download" | "upload",
-  stageMs: number,
-  elapsedMs = 300,
-) {
-  await expect(phase(page, stage)).toHaveCount(1, { timeout: 15_000 });
-  // A stage just begun can still show the time its predecessor ended on.
-  const remaining = page.locator(".remaining:not(.handoff-out) .figure");
-  await expect
-    .poll(
-      async () => {
-        const seconds = parseFloat((await remaining.textContent()) ?? "");
-        return seconds > 0 && seconds <= (stageMs - elapsedMs) / 1000;
-      },
-      { timeout: 15_000 },
-    )
-    .toBe(true);
-}
+import { expect, test } from "./webview";
 
 test("a restarted peer resumes the upload under a replacement receiver", async (page) => {
   await using oslo = await spawnPeer("Oslo");
   const uploadMs = 6_000;
   await openGroup(page, { duration: { uploadMs } }, frankfurt, oslo.server);
   await page.button("Start test").click();
-  await measured(page, "upload", uploadMs);
+  await expect(phase(page, "upload")).toHaveCount(1, { timeout: 15_000 });
+  // A stage just begun can still show the time its predecessor ended on.
+  const remaining = page.locator(".remaining:not(.handoff-out) .figure");
+  await expect
+    .poll(
+      async () => {
+        const seconds = parseFloat((await remaining.textContent()) ?? "");
+        return seconds > 0 && seconds <= (uploadMs - 300) / 1000;
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
   oslo.kill("SIGKILL");
   await oslo.exited;
   const started = Date.now();
@@ -45,10 +36,10 @@ test("a restarted peer resumes the upload under a replacement receiver", async (
 
 test.chrome("a frozen page never folds the gap into its download", async (page) => {
   await using oslo = await spawnPeer("Oslo");
-  const downloadMs = 1_500;
-  await openGroup(page, { duration: { downloadMs } }, frankfurt, oslo.server);
+  await openGroup(page, { duration: { downloadMs: 1_500 } }, frankfurt, oslo.server);
   await page.button("Start test").click();
-  await measured(page, "download", downloadMs);
+  // Frozen at once, so even a slow machine has measured less than a result needs.
+  await expect(phase(page, "download")).toHaveCount(1, { timeout: 15_000 });
   await page.cdp("Page.setWebLifecycleState", { state: "frozen" });
   await Bun.sleep(2_000);
   await page.cdp("Page.setWebLifecycleState", { state: "active" });
