@@ -1250,7 +1250,7 @@
     }
     /* A whisker past the axis runs on to the track's end, ends in an arrowhead and names its value inside the axis. */
     & .overflow {
-      width: var(--edge);
+      width: var(--plot-inset);
       &::before,
       &::after {
         position: absolute;
@@ -1258,7 +1258,7 @@
       }
       &::before {
         content: attr(data-max);
-        right: calc(var(--edge) + var(--space-1));
+        right: calc(var(--plot-inset) + var(--space-1));
         bottom: var(--space-1);
         color: var(--text-soft);
         font: 500 var(--type-2xs) / 1 var(--font-mono);
@@ -1386,7 +1386,7 @@
     position: relative;
     grid-column: track;
     height: 16px;
-    margin-inline: var(--edge);
+    margin-inline: var(--plot-inset);
     border-top: var(--hairline) solid var(--border-subtle);
     & span {
       position: absolute;
