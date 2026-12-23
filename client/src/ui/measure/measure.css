@@ -270,8 +270,19 @@
   .ready .dial-art .track {
     stroke: none;
   }
-  .plan-ring path {
-    stroke: color-mix(in oklab, var(--tone) 45%, var(--canvas));
+  .plan-ring {
+    .instrument:not(.ready) & {
+      visibility: hidden;
+    }
+    .motion & {
+      transition: visibility 0s var(--dur-slide);
+    }
+    .ready .motion & {
+      transition: none;
+    }
+    & path {
+      stroke: color-mix(in oklab, var(--tone) 60%, var(--canvas));
+    }
   }
   .gauge-dial.motion .plan-ring path {
     transition:
@@ -279,13 +290,13 @@
       stroke-dasharray var(--dur-slide) var(--ease-out-head);
   }
   .rest-name {
-    --room: calc(var(--face-min) * 0.64);
+    position: absolute;
+    bottom: calc(100% + var(--caption-gap));
     display: -webkit-box;
-    max-width: var(--room);
+    max-width: calc(var(--face-min) * 0.58);
     overflow: hidden;
     color: var(--text);
-    font: var(--w-strong)
-      clamp(15px, var(--room) / var(--chars) / 0.6, min(var(--face-min) * 0.09, 30px)) / 1.2
+    font: var(--w-strong) clamp(var(--type-sm), var(--face-min) * 0.052, 22px) / 1.2
       var(--font-sans);
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
@@ -293,21 +304,21 @@
     text-align: center;
     text-wrap: balance;
   }
-  .rest-name + .gauge-unit {
-    max-width: calc(var(--face-min) * 0.72);
-    margin-block: -0.2em;
-    padding-block: 0.2em;
+  .ready .gauge-unit {
+    max-width: calc(var(--face-min) * 0.62);
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .run-keys {
     display: flex;
+    position: relative;
     grid-area: key;
     anchor-name: --run-keys;
     min-width: 0;
     & > .run-button {
       flex: 1;
       min-width: 0;
+      overflow: clip;
     }
     & > .btn + .btn {
       --hit-pad: 0px;

@@ -27,7 +27,7 @@ test.chrome(
   async (page) => {
     await open(page, home.http);
     await ready(page);
-    await expect(page.locator(".gauge-unit", { hasText: "round trip" })).toBeVisible();
+    await expect(page.locator(".gauge-value")).toHaveText(/\d/);
     const start = page.button("Start test");
     for (const [width, height] of [
       [320, 568],

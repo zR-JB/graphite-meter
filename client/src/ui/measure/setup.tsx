@@ -28,7 +28,7 @@ export function TestSetup(props: { app: App; live: Live }): Node {
   announceChanges(run.refusal);
   return (
     <div class="setup">
-      <section class="setup-stages" data-flip="stages" aria-label={CHIPS.legend}>
+      <section class="setup-stages" aria-label={CHIPS.legend}>
         <h3>{SETUP.stages}</h3>
         <For each={stages} by={(stage) => stage}>
           {(stage) => <StageRow app={app} stage={stage()} />}
@@ -87,6 +87,7 @@ function StageRow(props: { app: App; stage: Stage }): Node {
       type="button"
       class={() => (on() ? "btn btn-quiet setup-row" : "btn btn-quiet setup-row off")}
       data-tone={stage}
+      data-flip={`card-${stage}`}
       role="switch"
       aria-checked={() => String(on())}
       aria-label={`${label} stage`}

@@ -110,14 +110,14 @@ test("the server whose latency shows at Start keeps the saved focus", async (pag
     .toBe(true);
   await scope.fill(second!.id);
   await page.setViewportSize({ width: 1280, height: 800 });
-  await expect(page.locator(".gauge-unit", { hasText: ` to ${second!.name}` })).toBeVisible();
+  await expect(page.locator(".gauge-unit", { hasText: `ms to ${second!.name}` })).toBeVisible();
   await openSettings(page);
   const [ring, start, settings] = await page.evaluate((name) => {
     const row = (selector: string) =>
       [...document.querySelectorAll(selector)].find((el) => el.textContent?.startsWith(name));
     const rtt = (el?: Element | null) => el?.textContent?.match(/(?:< )?[\d.]+(?= ?ms)/)?.[0];
     return [
-      rtt(document.querySelector(".gauge-unit")),
+      document.querySelector(".gauge-value")?.textContent?.trim(),
       rtt(row(".setup-list button")),
       rtt(row(".servers label")),
     ];

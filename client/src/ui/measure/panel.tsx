@@ -1,5 +1,6 @@
 // The console body; width classes come from its measured box, as a size container would restyle every frame.
 import type { App } from "../../app/app";
+import { STAGES } from "../../engine/run/schedule";
 import { Show } from "../../lib/dom";
 import { reducedMotion, STAGE_MS } from "../../lib/motion";
 import { computed, effect, onCleanup } from "../../lib/signal";
@@ -64,11 +65,10 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
         "choices",
         "plan",
         "run",
-        "stages",
         "server",
         "connection",
         "lanes",
-        "record",
+        ...STAGES.map((stage) => `card-${stage}`),
       ]);
       if (play) queueMicrotask(play);
     } else if (!reducedMotion.peek() && !document.hidden) {
@@ -95,7 +95,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
         <Show when={() => !ready()}>
           {() => <StageTrack wide={wide} app={app} live={live} away={away} shell={props.shell} />}
         </Show>
-        <div class="run-keys">
+        <div class="run-keys" data-flip="run" data-flip-resize="">
           <RunButton app={app} shell={props.shell} />
           <Show when={ready}>
             {() => (
@@ -106,7 +106,6 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
       </div>
       <div
         class="record results"
-        data-flip="record"
         data-rates-only={() => (live.shownPlan().loadedLatency ? undefined : "")}
       >
         <ResultCards stages={live.stages} app={app} live={live} away={away} />
