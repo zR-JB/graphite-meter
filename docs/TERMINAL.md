@@ -20,23 +20,23 @@ Windows. On a Raspberry Pi or another ARM machine, replace `amd64` with `arm64`.
 **Linux**
 
 ```sh
-curl -fLO https://github.com/zR-JB/graphite-meter/releases/download/v0.15.0/graphite-meter-client_0.15.0_linux_amd64.tar.gz
-tar -xzf graphite-meter-client_0.15.0_linux_amd64.tar.gz
-./graphite-meter-client_0.15.0_linux_amd64/graphite-meter-client --url http://SERVER_IP:7246
+curl -fLO https://github.com/zR-JB/graphite-meter/releases/download/v0.15.1/graphite-meter-client_0.15.1_linux_amd64.tar.gz
+tar -xzf graphite-meter-client_0.15.1_linux_amd64.tar.gz
+./graphite-meter-client_0.15.1_linux_amd64/graphite-meter-client --url http://SERVER_IP:7246
 ```
 
 **Windows PowerShell**
 
 ```powershell
-curl.exe -fLO https://github.com/zR-JB/graphite-meter/releases/download/v0.15.0/graphite-meter-client_0.15.0_windows_amd64.zip
-Expand-Archive graphite-meter-client_0.15.0_windows_amd64.zip -DestinationPath .
-.\graphite-meter-client_0.15.0_windows_amd64\graphite-meter-client.exe --url http://SERVER_IP:7246
+curl.exe -fLO https://github.com/zR-JB/graphite-meter/releases/download/v0.15.1/graphite-meter-client_0.15.1_windows_amd64.zip
+Expand-Archive graphite-meter-client_0.15.1_windows_amd64.zip -DestinationPath .
+.\graphite-meter-client_0.15.1_windows_amd64\graphite-meter-client.exe --url http://SERVER_IP:7246
 ```
 
 To run it as `graphite-meter-client` from anywhere on Linux, as the examples below do, install it:
 
 ```sh
-sudo install -m 755 graphite-meter-client_0.15.0_linux_amd64/graphite-meter-client /usr/local/bin/
+sudo install -m 755 graphite-meter-client_0.15.1_linux_amd64/graphite-meter-client /usr/local/bin/
 ```
 
 You can [verify the download](DEPLOYMENT.md#verify-the-download) or [build it from source](DEVELOPMENT.md#commands).
