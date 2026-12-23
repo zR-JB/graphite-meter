@@ -218,7 +218,6 @@ export async function discover(context: CheckContext, signal: AbortSignal): Prom
   const version = encodeURIComponent(BUILD.clientVersion);
   const url = `${entry.url}${ROUTES.preflight}?client=web&client_version=${version}&cb=${++requests}`;
   const timing = watchTiming(url);
-  const startedAt = now();
   try {
     const response = await auth.fetch(url, { cache: "no-store", signal });
     if (!response.ok) {
@@ -232,7 +231,6 @@ export async function discover(context: CheckContext, signal: AbortSignal): Prom
       `${CHECK_FAILED} (unreadable discovery)`,
       true,
     );
-    const requestMs = now() - startedAt;
     const { capabilities } = document;
     if (
       [...capabilities.throughput, ...capabilities.latency].some(
@@ -251,7 +249,6 @@ export async function discover(context: CheckContext, signal: AbortSignal): Prom
       origin: entry.url,
       protocol,
       readAt: now(),
-      requestMs,
       ...classify(capabilities, entry.url, page),
     };
   } catch (error) {

@@ -41,6 +41,7 @@ export interface LaneInput {
   current?: number | null;
   /** The stage runs now, its warmup included: the row washes in. */
   active?: boolean;
+  waiting?: boolean;
   failure?: string;
 }
 
@@ -134,7 +135,7 @@ export function LatencyProfileView(props: {
     >
       <header class="card-head">
         <Icon tone name={STAGE.latency.icon} />
-        <h3 ref={tip(TIP.latencyProfile)}>Latency by stage</h3>
+        <h3 ref={tip(TIP.latencyProfile)}>{STAGE.latency.label}</h3>
         {() => {
           const shown = head();
           if (shown.kind === "picker") return <span class="source">{shown.node}</span>;
@@ -333,7 +334,7 @@ function Lane(props: {
   );
   return (
     <div
-      class="lane"
+      class={() => (lane().waiting ? "lane waiting" : "lane")}
       data-flip={`lane-${stage}`}
       data-tone={stage}
       data-active={() => (lane().active ? "true" : "false")}
@@ -463,7 +464,9 @@ export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolea
   let shown: LaneInput[] = [];
   const lanes = computed(() => {
     const next = live.latencyStages().map((stage, index) => {
-      const active = runningStage(live.states()[stage]);
+      const state = live.states()[stage];
+      const active = runningStage(state);
+      const waiting = state === "upcoming" || state === "unreached";
       const summary = live.summaries()[stage] ?? null;
       const current = active ? newest(stage) : null;
       const failure = notes()[stage];
@@ -473,10 +476,11 @@ export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolea
         previous.summary === summary &&
         previous.current === current &&
         previous.active === active &&
+        previous.waiting === waiting &&
         previous.failure === failure
       )
         return previous;
-      return { stage, summary, current, active, failure };
+      return { stage, summary, current, active, waiting, failure };
     });
     if (next.length !== shown.length || next.some((lane, i) => lane !== shown[i])) shown = next;
     return shown;

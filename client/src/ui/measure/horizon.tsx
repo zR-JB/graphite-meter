@@ -60,7 +60,7 @@ export function Horizon(props: {
     const data = rate(tone);
     return { left: data, right: data, tone };
   });
-  const layer = (<div class="horizon" data-tone={() => stage() ?? "latency"} />) as HTMLElement;
+  const layer = (<div class="horizon" data-tone={stage} />) as HTMLElement;
   const active = computed(() => {
     const current = view();
     return Boolean(current?.left || current?.right);

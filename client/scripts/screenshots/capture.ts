@@ -31,21 +31,20 @@ const PHONE = { width: 393, height: 812 };
 const PHONE_AGENT =
   "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36";
 
-/** The app, built with the fakes in place of the lanes, the probes, the run's clock and preflight timing. */
+/** The app, built with the fakes in place of the lanes, the probes and the run's clock. */
 async function fakeApp() {
   const src = resolve("src");
   const fakes = resolve(import.meta.dir, "fakes.ts");
   const swaps: Record<string, Record<string, string>> = {
     [join(src, "app/app.ts")]: { "../engine/lanes/probes": fakes, "../engine/lanes/stage": fakes },
     [join(src, "engine/run/run.ts")]: { "./clock": fakes },
-    [join(src, "engine/net/connection.ts")]: { "./checks": resolve(import.meta.dir, "checks.ts") },
   };
   let swapped = 0;
   const plugin: BunPlugin = {
     name: "screenshot fakes",
     setup(build) {
       build.onResolve(
-        { filter: /^\.\.?\/(engine\/lanes\/(probes|stage)|clock|checks)$/ },
+        { filter: /^\.\.?\/(engine\/lanes\/(probes|stage)|clock)$/ },
         ({ path, importer }) => {
           const swap = swaps[importer]?.[path];
           if (swap) swapped++;
@@ -59,8 +58,8 @@ async function fakeApp() {
   const { workers, app } = await bundles(outdir, { profile: "prod", version: version!, revision }, [
     plugin,
   ]);
-  if (swapped !== 4)
-    throw new Error(`the fakes replaced ${swapped} of 4 imports; an importer above changed them`);
+  if (swapped !== 3)
+    throw new Error(`the fakes replaced ${swapped} of 3 imports; an importer above changed them`);
   const files = new Map<string, Uint8Array>();
   for (const output of workers.outputs)
     files.set(`/assets/${basename(output.path)}`, await Bun.file(output.path).bytes());

@@ -134,8 +134,7 @@
     --dur-graph: 220ms;
     --dur-pulse: 1100ms;
     --transition-control:
-      background-color var(--dur-hover) var(--ease-out),
-      border-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out),
+      background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out),
       box-shadow var(--dur-hover) var(--ease-out), opacity var(--dur-hover) var(--ease-out);
 
     --space-1: 4px;
@@ -153,6 +152,8 @@
     /* A row's wash sits 2 px inside its plate, concentric with it. */
     --r-row: calc(var(--r-chrome) - 2px);
     --hairline: 1px;
+    /* A rounded edge is a shadow ring, since Chrome thins a one-pixel border on its curves. */
+    --edge: 1.5px;
 
     /* Reserve the smallest type for constrained instrument marks. */
     --type-2xs: 10px;
@@ -237,7 +238,6 @@
     --scrim: color-mix(in oklab, var(--canvas) 55%, transparent);
     /* The edge that identifies a field or check holds 3:1 on every surface, no brighter. */
     --field-edge: light-dark(oklch(0.45 0 0 / 0.75), oklch(0.74 0 0 / 0.65));
-    --field-border: 1px solid var(--field-edge);
     --track: color-mix(in oklab, var(--text) 8%, transparent);
     --hover-wash: color-mix(in oklab, var(--text) 6%, transparent);
     --selected-wash: color-mix(in oklab, var(--text) 10%, transparent);
@@ -270,12 +270,14 @@
   @media (min-resolution: 2dppx) {
     :root {
       --hairline: 0.5px;
+      --edge: 0.75px;
     }
   }
   /* A border snaps to a device pixel on 3x phones, where a half-pixel ring would blur. */
   @media (min-resolution: 3dppx) {
     :root {
       --hairline: calc(1px / 3);
+      --edge: 0.5px;
     }
   }
   @media (prefers-contrast: more) {
@@ -290,11 +292,25 @@
 [data-tone] {
   --tone-line: color-mix(in oklab, var(--tone) 38%, var(--border));
   --tone-wash: color-mix(in oklab, var(--tone) 14%, transparent);
-  --tone-fill: light-dark(
-    color-mix(in oklab, var(--tone) 6%, var(--workspace)),
-    color-mix(in oklab, var(--tone) 11%, var(--workspace))
-  );
   --tone-band: color-mix(in oklab, var(--tone) 36%, var(--surface-1));
+  --tone-plate: light-dark(
+    color-mix(in oklab, var(--tone) 5%, var(--surface-1)),
+    color-mix(in oklab, var(--tone) 6%, var(--canvas))
+  );
+  --tone-lit: light-dark(
+    color-mix(in oklab, var(--tone) 10%, var(--surface-1)),
+    color-mix(in oklab, var(--tone) 11%, var(--canvas))
+  );
+  --lit: 20%;
+  [data-theme="dark"] & {
+    --lit: 17%;
+  }
+  --tone-light: radial-gradient(
+    130% 260px at 26% 0,
+    color-mix(in oklab, var(--tone) var(--lit), transparent),
+    color-mix(in oklab, var(--tone) calc(0.36 * var(--lit)), transparent) 46%,
+    transparent
+  );
   /* A light page needs more text in the mix for small type to keep 4.5:1 on a wash. */
   --tone-ink: light-dark(
     color-mix(in oklab, var(--tone) 70%, var(--text)),

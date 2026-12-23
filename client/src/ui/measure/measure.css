@@ -58,10 +58,10 @@
     min-height: 100%;
     align-content: center;
     gap: var(--gap);
-    & .run-button {
+    & .run-keys {
       width: clamp(136px, 22%, 176px);
     }
-    &:not(:has(.latency-panel)) {
+    &:not(.ready, :has(.latency-panel)) {
       grid-template-areas: "dial dial dial" "station station station" "record record record";
       grid-template-rows: minmax(256px, 1fr) auto auto;
       & .dial {
@@ -88,193 +88,297 @@
       }
     }
   }
-  /* Before a test the instrument stands larger, without the cards it has nothing to put in. */
   .ready .record {
     display: none;
   }
   .wide .instrument.ready {
-    max-width: 1440px;
-    grid-template-areas: "dial latency latency" "dial station station";
-    grid-template-rows: auto auto;
+    --gap: var(--space-5);
+    max-width: 1240px;
+    grid-template-areas: "server dial connection" "server station connection" "stages stages stages";
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 1.6fr) minmax(0, 1fr);
+    grid-template-rows: auto var(--key-height) auto;
+    gap: var(--space-5) 40px;
+    --dial-h: clamp(248px, 100svh - 420px, 424px);
     & .dial {
-      min-height: clamp(264px, 44svh, 460px);
+      min-height: var(--dial-h);
+    }
+    & .gauge-footer {
+      min-height: 0;
+      padding-block: 0;
     }
     & .station {
-      align-items: center;
+      justify-content: center;
     }
-  }
-  .plan {
-    --tone: var(--text-soft);
-    display: grid;
-    grid-template-rows: auto 1fr;
-    gap: var(--space-3);
-  }
-  .plan-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2) var(--space-4);
-    & h3 {
-      font: var(--role-panel-title);
+    & .run-keys {
+      width: min(100%, 360px);
     }
-    & .segmented {
-      container: presets / inline-size;
-      flex: 0 1 380px;
-      min-width: min(100%, 288px);
+    & .setup {
+      display: contents;
     }
-  }
-  :is(.plan-head, .presets) .segmented {
-    & button {
-      padding-inline: var(--space-1);
+    & :is(.setup-server, .setup-connection) {
+      margin-top: calc(0.34 * var(--dial-h));
     }
-    & [aria-expanded] svg {
-      display: inline;
-      width: var(--icon-sm);
-      height: var(--icon-sm);
-      margin-inline-start: 2px;
-      vertical-align: text-bottom;
-      rotate: 90deg;
-      transition: rotate var(--dur-graph) var(--ease-settle);
-    }
-    & [aria-expanded="true"] svg {
-      rotate: -90deg;
-    }
-  }
-  .plan-rows {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr) minmax(64px, max-content);
-    grid-template-rows: repeat(var(--stages), minmax(44px, 1fr)) auto;
-    column-gap: var(--space-4);
-  }
-  .plan-row {
-    display: grid;
-    grid-column: 1 / -1;
-    grid-template-columns: subgrid;
-    align-items: center;
-  }
-  .plan-switch {
-    justify-content: start;
-    gap: var(--space-3);
-    margin-inline-start: calc(-1 * var(--space-2));
-    padding-inline: var(--space-2);
-    color: var(--tone-ink);
-    font: var(--role-heading);
-    .off & {
-      color: var(--text-soft);
-    }
-  }
-  .plan-track {
-    position: relative;
-    align-self: stretch;
-    background:
-      linear-gradient(var(--border-subtle) 0 0) 0 0 / 1px 100%,
-      linear-gradient(var(--border-subtle) 0 0) 50% 0 / 1px 100%,
-      linear-gradient(var(--border-subtle) 0 0) 100% 0 / 1px 100%;
-    background-repeat: no-repeat;
-    & i {
-      position: absolute;
-      inset-block: calc(50% - 7px);
-      border-radius: var(--r-mark);
-      background: linear-gradient(
-        var(--tone),
-        color-mix(in oklab, var(--tone) 72%, var(--surface-1))
-      );
-      box-shadow: 0 0 16px color-mix(in srgb, var(--tone) 34%, transparent);
-      transition:
-        left var(--dur-graph) var(--ease-out),
-        width var(--dur-graph) var(--ease-out);
-    }
-    & .plan-warmup {
-      border-radius: var(--r-mark) 0 0 var(--r-mark);
-      background: color-mix(in oklab, var(--tone) 30%, var(--surface-1));
-      box-shadow: none;
-    }
-  }
-  .plan-time {
-    justify-self: end;
-    font: var(--role-figure);
-    font-variant-numeric: tabular-nums;
-    .off & {
-      color: var(--text-soft);
-      text-decoration: line-through;
-    }
-  }
-  .plan-axis {
-    position: relative;
-    grid-column: 2;
-    height: 16px;
-    color: var(--text-soft);
-    font: var(--role-axis);
-    & span {
-      position: absolute;
-      translate: -50% 0;
-      white-space: nowrap;
-      &:first-child {
-        translate: 0 0;
+    & .setup-stages {
+      flex-flow: wrap;
+      gap: var(--space-4);
+      padding-top: var(--space-3);
+      & h3 {
+        display: none;
       }
-      &:last-child {
-        translate: -100% 0;
+      & .track-refusal {
+        flex-basis: 100%;
       }
     }
+    & .setup-row[data-tone] {
+      flex: 1 1 0;
+      min-height: 64px;
+      padding-inline: var(--space-4);
+    }
   }
-  .connection {
+  .wide:not(.roomy) .instrument.ready {
+    grid-template-areas: "dial dial" "station station" "stages server" "stages connection";
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    grid-template-rows: auto var(--key-height);
+    --dial-h: clamp(248px, 100svh - 540px, 424px);
+    & :is(.setup-server, .setup-connection) {
+      margin-top: 0;
+    }
+    & .setup-stages {
+      flex-flow: column;
+      gap: var(--space-2);
+      padding: 0;
+      & h3 {
+        display: flex;
+      }
+    }
+    & .setup-row[data-tone] {
+      flex: none;
+    }
+  }
+  .setup {
+    grid-area: setup;
     display: flex;
-    flex: 0 1 auto;
-    align-items: center;
-    gap: var(--space-2);
+    flex-direction: column;
+    gap: var(--space-5);
     min-width: 0;
-    height: var(--key-height);
-    margin-inline-end: auto;
+    & h3 {
+      display: flex;
+      justify-content: space-between;
+      padding-bottom: var(--space-3);
+      border-bottom: var(--hairline) solid var(--border);
+      color: var(--text-soft);
+      font: var(--role-label);
+    }
+  }
+  .setup-list {
+    max-height: 212px;
+    overflow-y: auto;
+  }
+  .setup-row {
+    --hit-pad: 0px;
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+    gap: var(--space-3);
+    width: 100%;
+    height: auto;
+    min-height: 52px;
+    padding: 0;
+    border-radius: 0;
+    color: var(--text);
+    font: var(--role-row);
+    text-align: start;
+    & + &,
+    .setup-list + & {
+      border-top: var(--hairline) solid var(--border-subtle);
+    }
+    & strong {
+      color: var(--tone-ink);
+      font: var(--role-heading);
+    }
+    &.off :is(strong, .tone-icon) {
+      color: var(--text-soft);
+    }
+    & :is(.setup-value, .lens) {
+      margin-inline-start: auto;
+    }
     & .lens {
       min-width: 0;
+      margin-inline-end: calc(-1 * var(--space-2));
     }
     & .lens-mark {
       display: none;
     }
-    &.several .connection-key {
-      flex: none;
-    }
   }
-  .connection-key {
-    flex: 0 1 auto;
-    gap: var(--space-2);
-    min-width: 0;
-    height: 100%;
-    color: var(--text-muted);
-    font: var(--role-control);
-  }
-  .connection-name {
+  .setup-name {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
   }
-  .connection-replies {
-    flex: 0 99 128px;
-    width: 128px;
-    min-width: 32px;
-    height: 18px;
-    margin-inline-start: var(--space-3);
-    opacity: 0.8;
-  }
-  .connection-rtt {
+  .setup-value {
     flex: none;
-    min-width: 8ch;
-    color: var(--text);
-    font: var(--role-figure);
-    text-align: start;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .setup-facts {
+    display: grid;
+    gap: 10px;
+    padding-top: var(--space-4);
+    font: var(--role-row);
+    & > div {
+      display: grid;
+      grid-template-columns: 80px minmax(0, 1fr);
+      gap: var(--space-2);
+    }
+    & dt {
+      justify-self: start;
+      color: var(--text-soft);
+    }
+    & dd {
+      min-height: 20px;
+      overflow-wrap: anywhere;
+    }
+  }
+  .setup-server {
+    grid-area: server;
+  }
+  .setup-connection {
+    grid-area: connection;
+  }
+  .setup-stages {
+    grid-area: stages;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    & h3 {
+      border: 0;
+      padding-bottom: var(--space-1);
+    }
+    & .setup-row {
+      min-height: 60px;
+      padding-inline: var(--space-3);
+      border: 0;
+      border-radius: var(--r-chrome);
+      background: var(--tone-light), var(--tone-plate);
+      box-shadow: inset 0 0 0 var(--edge) color-mix(in oklab, var(--tone) 28%, transparent);
+      &.off {
+        background: none;
+        box-shadow: inset 0 0 0 var(--edge) var(--border);
+      }
+    }
   }
   .ready .dial-art .track {
     stroke: none;
   }
   .plan-ring path {
-    stroke: var(--tone);
+    stroke: color-mix(in oklab, var(--tone) 45%, var(--canvas));
   }
   .gauge-dial.motion .plan-ring path {
     transition:
       stroke-dashoffset var(--dur-slide) var(--ease-out-head),
       stroke-dasharray var(--dur-slide) var(--ease-out-head);
+  }
+  .rest-name {
+    --room: calc(var(--face-min) * 0.64);
+    display: -webkit-box;
+    max-width: var(--room);
+    overflow: hidden;
+    color: var(--text);
+    font: var(--w-strong)
+      clamp(15px, var(--room) / var(--chars) / 0.6, min(var(--face-min) * 0.09, 30px)) / 1.2
+      var(--font-sans);
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+    text-align: center;
+    text-wrap: balance;
+  }
+  .rest-name + .gauge-unit {
+    max-width: calc(var(--face-min) * 0.72);
+    margin-block: -0.2em;
+    padding-block: 0.2em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .run-keys {
+    display: flex;
+    grid-area: key;
+    anchor-name: --run-keys;
+    min-width: 0;
+    & > .run-button {
+      flex: 1;
+      min-width: 0;
+    }
+    & > .btn + .btn {
+      --hit-pad: 0px;
+      justify-content: space-between;
+      width: 9.5rem;
+      height: var(--key-height);
+      padding-inline: var(--space-4);
+      border-inline-start: var(--hairline) solid
+        color-mix(in oklab, var(--text-inverse) 24%, var(--brand));
+      border-start-start-radius: 0;
+      border-end-start-radius: 0;
+      font-weight: var(--w-normal);
+      & .roll-unit {
+        color: inherit;
+      }
+    }
+    & > .run-button:not(:only-child) {
+      border-start-end-radius: 0;
+      border-end-end-radius: 0;
+    }
+  }
+  [popovertarget^="duration-"] svg {
+    width: var(--icon-sm);
+    height: var(--icon-sm);
+    rotate: 90deg;
+  }
+  .duration-menu {
+    display: grid;
+    gap: var(--space-3);
+    width: min(328px, calc(100vw - 2 * var(--space-4)));
+    padding: var(--space-3);
+    position-anchor: var(--key);
+    position-area: block-end span-inline-start;
+    .run-keys & {
+      position-anchor: --run-keys;
+      width: anchor-size(width);
+      @supports (position-area: block-end) {
+        margin-inline: 0;
+      }
+    }
+    & .duration-times {
+      display: grid;
+      gap: var(--space-2);
+      & > div {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+    }
+    & .stage-name {
+      color: var(--tone-ink);
+      font: var(--role-heading);
+    }
+  }
+  /* A stage without a reading yet keeps its card's shape: a filled chart and named facts, never a column of dashes. */
+  .record .card:is(.pending, .not-run) {
+    & :is(.headline, .facts dd, .art) {
+      visibility: hidden;
+    }
+    & .graph {
+      --axis-width: 0px;
+      --well: color-mix(in oklab, var(--tone) 9%, transparent);
+    }
+    & .plot,
+    & .track {
+      border-radius: var(--r-chrome);
+      background: var(--well);
+    }
+  }
+  .lane.waiting > :not(.lane-name, .track) {
+    visibility: hidden;
   }
 
   /* The dial: the face, the lens in its corner, and the note under the ring. */
@@ -350,9 +454,6 @@
   }
   .gauge-dial {
     pointer-events: none;
-  }
-  .ready .horizon {
-    display: none;
   }
   .horizon {
     overflow: clip;
@@ -453,8 +554,8 @@
       translate: -50% -50%;
       width: var(--pin-length);
       height: var(--pin-length);
-      border: 1px solid var(--needle);
       border-radius: var(--r-full);
+      box-shadow: inset 0 0 0 var(--edge) var(--needle);
       opacity: 0;
     }
   }
@@ -858,28 +959,31 @@
     isolation: isolate;
     padding: var(--space-3) var(--space-4);
     border-radius: var(--r-surface);
-    background: color-mix(in oklab, var(--tone) 6%, var(--surface-1));
-    /* Firefox without a GPU shades it again with every sample under it, so it waits for the run's end. */
+    background: var(--tone-plate, var(--surface-1));
     &::before {
       content: "";
       position: absolute;
       z-index: -1;
       inset: 0;
       border-radius: inherit;
-      background: radial-gradient(140% 180px at 100% 0, var(--tone-wash), transparent) no-repeat;
+      background: var(--tone-light, none);
       transition: opacity var(--dur-graph) var(--ease-out);
     }
-    [data-phase]:not([data-phase="idle"], [data-phase="complete"], [data-phase="aborted"])
-      > *
+    [data-phase]:not([data-phase="idle"], [data-phase="complete"], [data-phase="aborted"]) & {
+      background: var(--tone-lit);
       &::before {
-      opacity: 0;
+        opacity: 0;
+      }
     }
     &::after {
       content: "";
       position: absolute;
-      inset: 0;
-      border: var(--hairline) solid var(--reading-line);
-      border-radius: inherit;
+      /* A half-scale border keeps fractional edges without repainting a shadow over every sample. */
+      inset: 0 -100% -100% 0;
+      border: calc(2 * var(--edge)) solid var(--reading-line);
+      border-radius: calc(2 * var(--r-surface));
+      transform-origin: top left;
+      scale: 0.5;
       pointer-events: none;
       transition: border-color var(--dur-stage) var(--ease-out);
     }
@@ -968,7 +1072,7 @@
     & span:nth-child(2)::before {
       height: var(--space-2);
       background: var(--tone-band);
-      border: var(--hairline) solid var(--tone);
+      box-shadow: inset 0 0 0 var(--edge) var(--tone);
     }
     & span:last-child::before {
       width: 3px;
@@ -1159,7 +1263,7 @@
     & .band {
       top: calc(50% - 7px);
       height: 14px;
-      border: var(--hairline) solid color-mix(in oklab, var(--tone) 65%, transparent);
+      box-shadow: inset 0 0 0 var(--edge) color-mix(in oklab, var(--tone) 65%, transparent);
       border-radius: var(--r-mark);
       background: var(--tone-band);
     }
@@ -1400,13 +1504,19 @@
     min-width: 0;
     padding-inline: var(--space-3);
     border-radius: var(--r-chrome);
-    background: var(--tone-fill);
-    box-shadow: inset 0 0 0 var(--hairline) var(--tone-line);
+    background: var(--tone-light), var(--tone-plate);
+    box-shadow: inset 0 0 0 var(--edge) light-dark(var(--tone-line), var(--border));
+    [data-phase]:not([data-phase="complete"], [data-phase="aborted"]) & {
+      background: var(--tone-lit);
+    }
+    [data-theme="dark"] &:not(.chip--active) {
+      background: var(--tone-plate);
+    }
     text-align: start;
     &.chip--off {
       color: var(--text-soft);
       background: none;
-      box-shadow: inset 0 0 0 var(--hairline) var(--border);
+      box-shadow: inset 0 0 0 var(--edge) var(--border);
     }
     &:not(.chip--off) .chip-label {
       color: var(--tone-ink);
@@ -1591,9 +1701,6 @@
       grid-auto-flow: row;
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-  }
-  .run-button {
-    grid-area: key;
   }
   .wide .run-button .duration {
     display: none;
@@ -1834,6 +1941,7 @@
     width: min(720px, calc(100vw - var(--space-5)));
     max-height: min(480px, calc(100% - var(--space-4)));
     position-area: block-end span-all;
+    position-try-fallbacks: flip-block;
     position-try-order: most-height;
     justify-self: anchor-center;
     @media (max-width: 760px) {
@@ -2525,7 +2633,6 @@
       bottom: calc(var(--statusbar-h) + env(safe-area-inset-bottom, 0px));
       min-width: 0;
       max-width: none;
-      border-width: var(--hairline) 0 0;
       border-radius: 0;
       &.stall {
         animation: linger var(--leave) var(--ease-out) var(--linger) forwards;

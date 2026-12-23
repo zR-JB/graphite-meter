@@ -129,7 +129,7 @@
       gap: var(--space-1);
       white-space: nowrap;
     }
-    & .server-preflight {
+    & .server-rtt {
       grid-column: 4;
       justify-self: end;
       color: var(--text-muted);
@@ -255,7 +255,7 @@
       }
     }
   }
-  :is(.settings, .plan) {
+  :is(.settings, .duration-menu) {
     /* Stepper: the value rolls in a recessed track; while the field has focus it is plain text to edit. */
     & .stepper {
       --key: calc(var(--control-h) - 4px);
@@ -266,9 +266,9 @@
       padding: 2px;
       border-radius: var(--r-chrome);
       background: var(--surface-inset);
-      outline: var(--hairline) solid var(--border-strong);
-      outline-offset: calc(-1 * var(--hairline));
-      box-shadow: var(--elev-recess);
+      box-shadow:
+        inset 0 0 0 var(--edge) var(--border-strong),
+        var(--elev-recess);
       @media (pointer: coarse) {
         --key: var(--hit);
       }
@@ -308,7 +308,7 @@
         caret-color: var(--text);
         text-align: center;
         &:not(:focus-visible) {
-          border-color: transparent;
+          --field-edge: transparent;
           background: none;
           color: transparent;
         }
@@ -392,18 +392,18 @@
         & > :is(.check, .server-name) {
           grid-row: 1 / 3;
         }
-        & > :is(.server-status, .server-preflight) {
+        & > :is(.server-status, .server-rtt) {
           grid-column: 3;
           justify-self: end;
         }
-        & > .server-preflight {
+        & > .server-rtt {
           grid-row: 1;
         }
         & > .server-status {
           grid-row: 2;
         }
-        &:not(:has(.server-status)) .server-preflight,
-        &:not(:has(.server-preflight)) .server-status {
+        &:not(:has(.server-status)) .server-rtt,
+        &:not(:has(.server-rtt)) .server-status {
           grid-row: 1 / 3;
         }
       }

@@ -335,10 +335,10 @@ export const TIP = {
   noData: "Quiet time\nIntervals with no bytes, counted in the average",
   noReplies: "No replies\nThese probes timed out; not packet loss",
   addedLatency: "Added latency\nLoaded minus idle median, same server",
-  latencyProfile: "Latency by stage\nLine: fastest to slowest reply\nBox: P10 to P90\nBar: median",
+  latencyProfile: "Latency\nLine: fastest to slowest reply\nBox: P10 to P90\nBar: median",
   latencyMedian: "Median\nHalf the replies were faster, half slower",
   warmup: `Warmup\nOpens connections before each stage\n${SLOW_START_RTTS} round trips to ${WARMUP_CEILING_MS / 1000} s; never counted`,
-  testServers: `Test servers\nUp to ${MAX_SELECTED}; their speeds add up\nLatency probes cover all servers when enabled`,
+  testServers: `Servers\nUp to ${MAX_SELECTED}; their speeds add up\nLatency probes cover all servers when enabled`,
   stageTime: "Duration\nEach stage's planned length\nUp to the servers' limit, 5 min by default",
   lastStage: "Keep at least one stage enabled",
   bidirectionalStage: "Show bidirectional stage\nDownload and upload at the same time",
@@ -374,8 +374,5 @@ export const TIP = {
     "Server load\nTests on the server, of the most it admits, when its paths were checked\nPast half of them, they share the bandwidth",
   client: "Client\nThis page's build of the browser client",
   serverInstance: "Server\nEngine version; the instance changes on restart",
-  preflight: "Check time: connection setup and the server’s answer",
   pathCheckRoundTrip: `${CHECK_ROUND_TRIP}\nMedian round trip while its paths were checked\nThe latency server's stretches each warmup to ten round trips, up to 4 s`,
 } as const;
-
-export const preflightNote = (ms: string) => `${TIP.preflight}, ${ms} ms`;

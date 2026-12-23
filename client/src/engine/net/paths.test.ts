@@ -37,7 +37,6 @@ function offer(
     origin,
     protocol,
     readAt: 0,
-    requestMs: 0,
     ...classify(capabilities, origin, browser),
   };
 }

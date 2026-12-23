@@ -1,6 +1,16 @@
 import { readHistoryRecord } from "../src/app/history/records";
 import { fmtMs } from "../src/view/format";
-import { latencyOnly, openGroup, phase, run, runButton, savedResult, spawnPeer } from "./fleet";
+import {
+  closeSettings,
+  latencyOnly,
+  openGroup,
+  openSettings,
+  phase,
+  run,
+  runButton,
+  savedResult,
+  spawnPeer,
+} from "./fleet";
 import { browser, expect, test } from "./webview";
 
 // Firefox can starve concurrent loopback POSTs for a few hundred ms.
@@ -53,6 +63,11 @@ test("four servers share one run and keep separate receiver windows", async (pag
   const dialog = page.getByRole("dialog", { name: "Server results" });
   await expect(dialog.getByRole("button", { name: "Close server results" })).toBeFocused();
   await expect(dialog.locator("tbody tr")).toHaveCount(4);
+  const clearance = await dialog.evaluate((panel: HTMLElement) => {
+    const { left, right } = panel.getBoundingClientRect();
+    return Math.min(left, innerWidth - right);
+  });
+  expect(clearance).toBeGreaterThan(0);
   for (const server of saved.result.multiServer.servers) {
     const row = dialog.locator("tbody tr", { hasText: server.server.name });
     await expect(row.locator("td").nth(0)).toHaveText(fmtMs(server.latency!.reportedMs));
@@ -82,10 +97,34 @@ test("the server whose latency shows at Start keeps the saved focus", async (pag
   const [first, second] = await Promise.all(
     ["Oslo", "Lisbon"].map(async (name) => page.resources.use(await spawnPeer(name)).server),
   );
+  await page.setViewportSize({ width: 568, height: 320 });
   await openGroup(page, { duration: { latencyMs: 3000 }, ...latencyOnly }, first!, second!);
   const scope = page.getByRole("combobox", { name: "Show latency to" });
+  await expect
+    .poll(() =>
+      scope.evaluate((picker: HTMLElement) => {
+        const { x, y, width, height } = picker.getBoundingClientRect();
+        return picker.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      }),
+    )
+    .toBe(true);
   await scope.fill(second!.id);
-  await expect(page.locator(".connection .connection-rtt")).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.locator(".gauge-unit", { hasText: ` to ${second!.name}` })).toBeVisible();
+  await openSettings(page);
+  const [ring, start, settings] = await page.evaluate((name) => {
+    const row = (selector: string) =>
+      [...document.querySelectorAll(selector)].find((el) => el.textContent?.startsWith(name));
+    const rtt = (el?: Element | null) => el?.textContent?.match(/(?:< )?[\d.]+(?= ?ms)/)?.[0];
+    return [
+      rtt(document.querySelector(".gauge-unit")),
+      rtt(row(".setup-list button")),
+      rtt(row(".servers label")),
+    ];
+  }, second!.name);
+  expect(ring).toBeTruthy();
+  expect([start, settings]).toEqual([ring, ring]);
+  await closeSettings(page);
   await runButton(page, "Start test").click();
   await expect(phase(page, "latency")).toHaveCount(1);
   await expect(scope).toHaveValue(second!.id);

@@ -5,9 +5,41 @@ import type { CatalogEntry } from "../../protocol/documents";
 import { For, Show } from "../../lib/dom";
 import { computed, onCleanup, signal, type Read } from "../../lib/signal";
 import { fmtMs } from "../../view/format";
-import { preflightNote, READINESS, serverLabel, TIP } from "../../view/words";
+import { CHECK_ROUND_TRIP, READINESS, serverLabel, TIP } from "../../view/words";
 import { announceChanges } from "../kit/announce";
 import { tip } from "../kit/tip";
+
+/** One catalog server as a choice for the next test: what its row shows and what choosing it does. */
+export function serverChoice(servers: App["servers"], entry: Read<CatalogEntry>) {
+  const { id } = entry.peek();
+  const view = computed(() => servers.views().get(id));
+  const server = computed(() => view()?.server ?? entry());
+  const checked = computed(() => servers.upcoming().includes(id));
+  const readiness = computed(() => view()?.readiness);
+  /** The check's median, the one round trip every surface shows for a server at rest. */
+  const rttMs = computed(() => view()?.latency.path?.rttMs ?? null);
+  return {
+    server,
+    checked,
+    fixed: computed(() => {
+      const count = servers.upcoming().length;
+      return checked() ? count === 1 : count >= MAX_SELECTED;
+    }),
+    status: computed(() => {
+      const state = readiness();
+      return !state || state === "unchecked" || (state === "verified" && !checked()) ? null : state;
+    }),
+    rttMs,
+    tip: () => {
+      const { name, url, location } = server();
+      return [name, new URL(url).host, location].filter(Boolean).join("\n");
+    },
+    toggle: () => {
+      const selected = servers.upcoming.peek();
+      servers.apply(checked.peek() ? selected.filter((each) => each !== id) : [...selected, id]);
+    },
+  };
+}
 
 export function ServerSelection(props: { app: App; locked: Read<boolean> }): Node {
   const { servers } = props.app;
@@ -59,56 +91,34 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
   }
 
   const choice = (entry: Read<CatalogEntry>) => {
-    const { id, view, server } = row(entry);
-    const checked = computed(() => servers.upcoming().includes(id));
-    const readiness = computed(() => view()?.readiness);
-    const status = computed(() => {
-      const state = readiness();
-      return !state || state === "unchecked" || (state === "verified" && !checked()) ? null : state;
-    });
-    const preflightMs = computed(() => view()?.discovery?.requestMs);
-    const preflight = computed(() => {
-      const ms = preflightMs();
-      const state = readiness();
-      return ms === undefined || state === "failed" || state === "sign-in" || state === "checking"
-        ? ""
-        : fmtMs(ms);
-    });
+    const { id } = entry.peek();
+    const {
+      server,
+      checked,
+      fixed,
+      status,
+      rttMs,
+      tip: text,
+      toggle,
+    } = serverChoice(servers, entry);
     return (
       <label
         tabindex="-1"
         ref={(row) => {
           rows.set(id, row);
           onCleanup(() => rows.delete(id));
-          tip(() => {
-            const { name, url, location } = server();
-            const ms = preflightMs();
-            return [
-              name,
-              new URL(url).host,
-              location,
-              ms === undefined ? "" : preflightNote(fmtMs(ms)),
-            ]
-              .filter(Boolean)
-              .join("\n");
-          })(row);
+          tip(text)(row);
         }}
       >
         <input
           class="check"
           type="checkbox"
           checked={checked}
-          disabled={() => {
-            const count = servers.upcoming().length;
-            return checked() ? count === 1 : count >= MAX_SELECTED;
-          }}
-          aria-describedby={() => (preflight() ? "settings-preflight-note" : undefined)}
+          disabled={fixed}
           onchange={(event) => {
             // The row shows what the selection keeps.
-            const selected = servers.upcoming.peek();
-            const active = checked.peek();
-            event.currentTarget.checked = active;
-            servers.apply(active ? selected.filter((each) => each !== id) : [...selected, id]);
+            event.currentTarget.checked = checked.peek();
+            toggle();
           }}
         />
         <span class="server-name">
@@ -125,10 +135,10 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
             </small>
           )}
         </Show>
-        <Show when={preflight}>
+        <Show when={() => rttMs() !== null && fmtMs(rttMs())}>
           {(ms) => (
-            <small class="server-preflight">
-              <span class="sr-only">Preflight request </span>
+            <small class="server-rtt">
+              <span class="sr-only">{CHECK_ROUND_TRIP} </span>
               {ms}
               <span class="unit">ms</span>
             </small>
@@ -246,7 +256,7 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
           <div class="servers">
             <div class="list-label">
               <span id="settings-servers-label" ref={tip(TIP.testServers)}>
-                Test servers
+                Servers
               </span>
             </div>
             <div
@@ -259,9 +269,6 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
                 {choice}
               </For>
             </div>
-            <span class="sr-only" id="settings-preflight-note">
-              {TIP.preflight}
-            </span>
           </div>
         )}
       </Show>

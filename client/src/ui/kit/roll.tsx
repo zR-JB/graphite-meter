@@ -4,7 +4,7 @@ import { visible } from "./focus";
 import { reducedMotion } from "../../lib/motion";
 import { effect } from "../../lib/signal";
 
-const ROLL_MS = 320;
+const ROLL_MS = 180;
 const ROLL_PX = 10;
 const CUBIC_OUT = "cubic-bezier(0.33, 1, 0.68, 1)";
 const CUBIC_IN = "cubic-bezier(0.32, 0, 0.67, 0)";

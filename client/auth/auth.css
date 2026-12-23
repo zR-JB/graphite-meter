@@ -20,10 +20,8 @@ body {
   width: min(424px, 100% - 2 * var(--space-4));
   margin-block: var(--space-4);
   padding: clamp(var(--space-4), 5vw, var(--space-6));
-  border: var(--hairline) solid var(--border);
-  border-radius: var(--r-surface);
+  --float-line: var(--border);
   background: var(--sheet);
-  box-shadow: var(--elev-float);
 }
 .card > * + * {
   margin-top: var(--space-3);
@@ -208,9 +206,6 @@ a {
   min-height: var(--row-h);
   margin-inline: 0;
   padding: 7px var(--row-inset);
-  border: var(--hairline) solid var(--border);
-  border-radius: var(--r-chrome);
-  background: var(--surface-1);
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -240,11 +235,14 @@ form {
 }
 /* A saved password keeps the field's fill and ink: autofill's tint would be a hue on a control. */
 .field input:autofill {
-  box-shadow: inset 0 0 0 var(--hit) var(--surface-1);
+  box-shadow:
+    inset 0 0 0 var(--edge) var(--field-edge),
+    inset 0 0 0 var(--hit) var(--surface-1);
   -webkit-text-fill-color: var(--text);
 }
 .field input:autofill:focus-visible {
   box-shadow:
+    inset 0 0 0 var(--edge) var(--field-edge),
     inset 0 0 0 var(--hit) var(--surface-1),
     var(--ring-halo);
 }
@@ -328,6 +326,11 @@ form .btn-primary {
   --label: var(--text-inverse);
 }
 @media (forced-colors: active) {
+  :is(.float, .data-surface, .notice, .field input),
+  .btn::before {
+    outline: var(--hairline) solid CanvasText;
+    outline-offset: calc(-1 * var(--hairline));
+  }
   .field input:focus-visible {
     outline: var(--focus-ring);
   }

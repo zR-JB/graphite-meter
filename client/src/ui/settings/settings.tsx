@@ -302,7 +302,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
         <Show when={() => groups() >= 1}>
           {() => (
             <section class="group">
-              <h3>Latency probes</h3>
+              <h3>Latency</h3>
               <div class="kv">
                 <Switch
                   label="Latency during transfers"

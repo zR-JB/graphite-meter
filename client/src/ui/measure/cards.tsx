@@ -145,9 +145,7 @@ function Card(props: {
       <span class="face">
         <span class="name">
           <Icon tone name={STAGE[stage].icon} />
-          <h3 data-short={STAGE[stage].short}>
-            {stage === "latency" ? LATENCY.idle.label : STAGE[stage].label}
-          </h3>
+          <h3 data-short={STAGE[stage].short}>{STAGE[stage].label}</h3>
           <Show when={word}>
             {(shown) => (
               <span class="status">
@@ -185,7 +183,7 @@ function Card(props: {
             <button
               type="button"
               class="link-row load-reading"
-              aria-description="Show latency by stage"
+              aria-description="Show latency"
               onclick={(event) => {
                 const panel = event.currentTarget.closest(".instrument")!;
                 revealReading(panel.querySelector<HTMLElement>(".latency-card")!);

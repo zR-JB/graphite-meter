@@ -8,6 +8,7 @@ import { HANDOFF_OUT_MS, handoff, reducedMotion } from "../../lib/motion";
 import { computed, effect, type Read } from "../../lib/signal";
 import {
   fmtDuration,
+  fmtLatency,
   fmtMs,
   fmtSpeed,
   fmtTick,
@@ -25,7 +26,7 @@ import { Icon } from "../kit/icon";
 import { roveTo } from "../kit/rove";
 import { tip } from "../kit/tip";
 import { ResultReading } from "./cards";
-import { DIAL, PHASE_HINT } from "./copy";
+import { DIAL, PHASE_HINT, SETUP } from "./copy";
 import {
   ARC_START,
   ARC_SWEEP,
@@ -61,7 +62,7 @@ export function Dial(props: {
   wide: Read<boolean>;
 }): HTMLElement {
   const { app, live } = props;
-  const { run } = app;
+  const { run, servers } = app;
   const phase = run.phase;
   const units = live.rateUnits;
   const unit = computed(() => rateUnit(units(), units().tier ?? 0));
@@ -164,13 +165,13 @@ export function Dial(props: {
         key: arc
           ? `result:${run.result()?.startedAt ?? ""}:${live.lens()}`
           : live.ready()
-            ? "plan"
+            ? "rest"
             : "live",
       };
     },
     (view) => view.key,
     (leaving) =>
-      leaving.terminal ? RESULT_DRAIN_MS : leaving.key === "plan" ? 160 : HANDOFF_OUT_MS,
+      leaving.terminal ? RESULT_DRAIN_MS : leaving.key === "rest" ? 160 : HANDOFF_OUT_MS,
   );
   // The name and figure hand off apart: the name once per stage, the figure on its first value, so a lasting dash never blinks.
   const stageName = handoff<Stage | null>(
@@ -295,9 +296,8 @@ export function Dial(props: {
   // An unseen dial snaps, and runs no transitions.
   const motion = computed(() => seen() && !reducedMotion());
   effect(() => dial.classList.toggle("motion", motion()));
-  // From its warmup on, the track takes a faint tint of the running stage's hue.
   effect(() => {
-    const stage = run.running() ? run.stage() : null;
+    const stage = run.running() && run.stage();
     dial.style.setProperty("--ring", stage ? `var(--phase-${stage})` : "");
   });
 
@@ -447,13 +447,24 @@ export function Dial(props: {
     );
   });
 
-  const planning = computed(() => hero.shown().key === "plan");
-  const estimate = computed(() => {
-    const text = fmtDuration(app.plannedMs(), 0);
-    const [value, unit, more] = text.split(" ");
-    if (more || !unit) return { value: text, unit: "" };
-    const word = unit === "s" ? "second" : unit === "min" ? "minute" : "hour";
-    return { value, unit: value === "1" ? word : `${word}s` };
+  const resting = computed(() => hero.shown().key === "rest");
+  const target = computed(() => {
+    const several = live.indicated().length > 1;
+    const server = servers.views().get(servers.latencyServer() ?? "");
+    const rttMs =
+      server?.readiness === "verified" && server.connectivity !== "offline"
+        ? (server.latency.path?.rttMs ?? null)
+        : null;
+    return {
+      name: several ? SETUP.several(live.indicated().length) : (live.indicated()[0]?.name ?? ""),
+      line: run.preparing()
+        ? statusLabel(live.preparation(), phase(), null)
+        : rttMs === null
+          ? ""
+          : layout().radius < 72
+            ? fmtLatency(rttMs)
+            : SETUP.roundTrip(fmtLatency(rttMs), several ? server!.server.name : null),
+    };
   });
   const spans = computed(() => {
     const total = app.plannedMs() || 1;
@@ -495,17 +506,9 @@ export function Dial(props: {
         `radial-gradient(ellipse ${size} at ${spot.x}% ${spot.y}%, ${tint(1)}, ${tint(0.55)} 35%, ${tint(0.12)} 65%, ${tint(0.02)} 85%, transparent)`,
       );
     };
-    if (live.ready()) {
-      spans().forEach(({ offset, length }, i) => {
-        if (!length) return;
-        illuminate(STAGES[i]!, offset + 0.68 * length, "glint");
-        illuminate(STAGES[i]!, offset + 0.41 * length, "wash");
-      });
-    } else {
-      for (const { stage, fraction, selected } of plotted()) {
-        illuminate(stage, SWEEP_DEG * fraction, "glint", selected ? 1 : 0.45);
-        if (selected) illuminate(stage, SWEEP_DEG * fraction, "wash");
-      }
+    for (const { stage, fraction, selected } of plotted()) {
+      illuminate(stage, SWEEP_DEG * fraction, "glint", selected ? 1 : 0.45);
+      if (selected) illuminate(stage, SWEEP_DEG * fraction, "wash");
     }
     light.hidden = lamps.length === 0;
     light.style.backgroundImage = lamps.join(",");
@@ -517,7 +520,7 @@ export function Dial(props: {
         <path class="ticks" d={() => layout().ticks} />
         <path class="major-ticks" d={() => layout().majorTicks} />
       </g>
-      <Show when={planning}>
+      <Show when={resting}>
         {() => (
           <g class="plan-ring" fill="none" stroke-width={() => layout().arcWidth}>
             {STAGES.map((stage, index) => (
@@ -595,7 +598,7 @@ export function Dial(props: {
           when={terminal}
           fallback={() => (
             <div class="terminal-readout" aria-hidden="true">
-              <Show when={() => (planning() ? null : stageName.shown())}>
+              <Show when={() => (resting() ? null : stageName.shown())}>
                 {(stage) => (
                   <span
                     class={() =>
@@ -610,24 +613,11 @@ export function Dial(props: {
                   </span>
                 )}
               </Show>
-              <Show when={planning} fallback={() => value}>
+              <Show when={resting} fallback={() => value}>
                 {() => (
-                  <>
-                    <span class="terminal-direction">
-                      {() =>
-                        run.preparing()
-                          ? statusLabel(live.preparation(), phase(), null)
-                          : layout().radius < 72
-                            ? "Estimate"
-                            : "Estimated time"
-                      }
-                    </span>
-                    <span
-                      class={() => (estimate().unit ? "terminal-number" : "terminal-number long")}
-                    >
-                      {() => estimate().value}
-                    </span>
-                  </>
+                  <span class="rest-name" style={() => `--chars:${target().name.length}`}>
+                    {() => target().name}
+                  </span>
                 )}
               </Show>
               <span
@@ -635,7 +625,7 @@ export function Dial(props: {
                   figure.out() ? "gauge-unit handoff handoff-out" : "gauge-unit handoff"
                 }
               >
-                {() => (planning() ? estimate().unit : figure.shown().unit)}
+                {() => (resting() ? target().line : figure.shown().unit)}
               </span>
             </div>
           )}
@@ -742,9 +732,7 @@ export function Dial(props: {
         </div>
       )}
     </Show>,
-    <Show
-      when={() => (live.ready() || !planning()) && !!(note.shown().status || note.shown().hint)}
-    >
+    <Show when={() => (live.ready() || !resting()) && !!(note.shown().status || note.shown().hint)}>
       {() => (
         <div
           class={() =>

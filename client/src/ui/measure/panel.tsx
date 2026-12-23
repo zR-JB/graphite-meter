@@ -6,6 +6,7 @@ import { computed, effect, onCleanup } from "../../lib/signal";
 import { prepareFlip } from "../flip";
 import { allServersLabel, OUTCOME } from "../../view/words";
 import { ServerScope } from "../kit/scope";
+import { DurationKey } from "../settings/duration";
 import type { Shell } from "../shell/api";
 import { media, SHORT_SCREEN } from "../shell/layout";
 import { ResultCards, ServerResults } from "./cards";
@@ -16,7 +17,7 @@ import { Dial } from "./dial";
 import { LatencyProfile } from "./lanes";
 import type { Live } from "./live";
 import { measure } from "./paint";
-import { ConnectionKey, TestPlan } from "./plan";
+import { TestSetup } from "./setup";
 
 export function GaugePanel(props: { app: App; shell: Shell }): Node {
   const { app } = props;
@@ -42,6 +43,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
     list.toggle("wide", wide());
     list.toggle("short", width() >= 492 && short());
     list.toggle("tablet", wide() && !desktop());
+    list.toggle("roomy", wide() && width() >= 1040);
     list.toggle("compact", !wide());
   });
 
@@ -57,7 +59,17 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
     live.latencyEnabled();
     if (!section.isConnected || away.peek()) return;
     if (desktop.peek() || (!ready.peek() && wide.peek())) {
-      const play = prepareFlip(["dial", "choices", "plan", "run", "connection", "lanes", "record"]);
+      const play = prepareFlip([
+        "dial",
+        "choices",
+        "plan",
+        "run",
+        "stages",
+        "server",
+        "connection",
+        "lanes",
+        "record",
+      ]);
       if (play) queueMicrotask(play);
     } else if (!reducedMotion.peek() && !document.hidden) {
       const entry = section.animate(
@@ -71,26 +83,26 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
   section.append(
     <div class={() => (ready() ? "instrument ready" : "instrument")}>
       <Dial wide={wide} app={app} live={live} away={away} lens={<Lens app={app} live={live} />} />
-      <Show when={() => ready() || live.latencyEnabled()}>
+      <Show when={ready}>{() => <TestSetup app={app} live={live} />}</Show>
+      <Show when={() => !ready() && live.latencyEnabled()}>
         {() => (
           <div class="latency-panel" data-flip="lanes">
-            <Show
-              when={ready}
-              fallback={() => <LatencyProfile app={app} live={live} away={away} />}
-            >
-              {() => <TestPlan app={app} shell={props.shell} />}
-            </Show>
+            <LatencyProfile app={app} live={live} away={away} />
           </div>
         )}
       </Show>
       <div class="station">
-        <Show
-          when={ready}
-          fallback={() => <StageTrack wide={wide} app={app} live={live} away={away} />}
-        >
-          {() => <ConnectionKey app={app} live={live} shell={props.shell} />}
+        <Show when={() => !ready()}>
+          {() => <StageTrack wide={wide} app={app} live={live} away={away} shell={props.shell} />}
         </Show>
-        <RunButton app={app} shell={props.shell} />
+        <div class="run-keys">
+          <RunButton app={app} shell={props.shell} />
+          <Show when={ready}>
+            {() => (
+              <DurationKey app={app} custom={props.shell.customDuration} class="btn-primary" />
+            )}
+          </Show>
+        </div>
       </div>
       <div
         class="record results"

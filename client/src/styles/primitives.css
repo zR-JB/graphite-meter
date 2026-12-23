@@ -8,8 +8,7 @@
   .data-surface {
     border-radius: var(--r-chrome);
     background: var(--surface-1);
-    outline: var(--hairline) solid var(--border);
-    outline-offset: calc(-1 * var(--hairline));
+    box-shadow: inset 0 0 0 var(--edge) var(--border);
   }
   .panel {
     border: var(--hairline) solid var(--border);
@@ -62,10 +61,10 @@
     content: "";
     position: absolute;
     inset: 0;
-    border: var(--hairline) solid var(--btn-line);
     border-radius: var(--key-radius);
+    box-shadow: inset 0 0 0 var(--edge) var(--btn-line);
     pointer-events: none;
-    transition: border-color var(--dur-hover) var(--ease-out);
+    transition: box-shadow var(--dur-hover) var(--ease-out);
   }
   .btn:active:not(:disabled, [aria-disabled="true"]) {
     background-image: linear-gradient(var(--selected-wash) 0 0);
@@ -271,8 +270,8 @@
     align-items: flex-start;
     gap: var(--space-2);
     padding: var(--space-2) var(--space-3);
-    border: var(--hairline) solid var(--tone-line);
     border-radius: var(--r-chrome);
+    box-shadow: inset 0 0 0 var(--edge) var(--tone-line);
     background: var(--tone-wash);
     color: var(--text);
     font: var(--role-caption);
@@ -546,14 +545,12 @@
     place-content: center;
     width: var(--check);
     height: var(--check);
-    border: var(--field-border);
     border-radius: var(--r-well);
     background: var(--surface-1);
+    box-shadow: inset 0 0 0 var(--edge) var(--field-edge);
     color: var(--brand-strong);
     cursor: inherit;
-    transition:
-      var(--transition-control),
-      border-width var(--dur-slide) var(--ease-out);
+    transition: var(--transition-control);
   }
   :is(input.check[type="radio"], [role="radio"] > .check) {
     border-radius: var(--r-full);
@@ -581,7 +578,7 @@
     }
   }
   :is(input.check[type="checkbox"]:checked, [role="checkbox"][aria-checked="true"] > .check) {
-    border-color: var(--brand);
+    --field-edge: var(--brand);
     background: var(--brand);
     color: var(--text-inverse);
   }
@@ -625,6 +622,18 @@
   }
 
   /* Equal segments, so controls with the same words line up; the thumb slides by the chosen index, unmeasured. */
+  .segmented [aria-expanded] svg {
+    display: inline;
+    width: var(--icon-sm);
+    height: var(--icon-sm);
+    margin-inline-start: 2px;
+    vertical-align: text-bottom;
+    rotate: 90deg;
+    transition: rotate var(--dur-graph) var(--ease-settle);
+  }
+  .segmented [aria-expanded="true"] svg {
+    rotate: -90deg;
+  }
   .segmented {
     position: relative;
     isolation: isolate;
@@ -643,10 +652,11 @@
     z-index: -1;
     inset: 2px auto 2px 2px;
     width: calc((100% - 4px - (var(--n) - 1) * 2px) / var(--n));
-    border: var(--field-border);
     border-radius: var(--r-row);
     background: var(--control-light) var(--control-surface);
-    box-shadow: var(--elev-key);
+    box-shadow:
+      inset 0 0 0 var(--edge) var(--field-edge),
+      var(--elev-key);
     content: "";
     opacity: 0;
     translate: calc(var(--i) * (100% + 2px)) 0;
@@ -730,9 +740,9 @@
     width: var(--hit);
     height: var(--hit);
     margin-bottom: var(--space-1);
-    border: var(--hairline) solid var(--border-strong);
     border-radius: var(--r-surface);
     background: var(--surface-inset);
+    box-shadow: inset 0 0 0 var(--edge) var(--border-strong);
     color: var(--tone, var(--brand));
     font: var(--w-heavy) var(--type-lg) var(--font-mono);
   }
@@ -747,26 +757,28 @@
     background: var(--surface-2);
   }
   .float {
-    border: var(--hairline) solid var(--border-strong);
     border-radius: var(--r-surface);
     color: var(--text);
-    box-shadow: var(--elev-float);
+    box-shadow:
+      0 0 0 var(--edge) var(--float-line, var(--border-strong)),
+      var(--elev-float);
   }
   dialog.float {
     background: var(--surface-1);
   }
   /* Built like a side sheet, it takes a sheet's material and edge, opaque. */
   dialog.float.sheet {
-    border-color: var(--border-subtle);
+    --float-line: var(--border-subtle);
     background: var(--sheet);
   }
 
   .tooltip,
   .inspect-card {
-    border: var(--hairline) solid var(--border-strong);
     border-radius: var(--r-chrome);
     color: var(--text);
-    box-shadow: var(--elev-tooltip);
+    box-shadow:
+      0 0 0 var(--edge) var(--border-strong),
+      var(--elev-tooltip);
     font: var(--role-label);
     letter-spacing: 0;
     text-transform: none;
@@ -807,7 +819,7 @@
     position: fixed;
     inset: auto;
     width: min(240px, calc(100vw - 2 * var(--space-4)));
-    margin: 6px 0;
+    margin: 6px var(--space-2);
     max-height: min(420px, calc(100dvh - 16px));
     overflow: auto;
     overscroll-behavior: contain;
@@ -815,8 +827,19 @@
     position-try-fallbacks:
       flip-block,
       flip-inline,
-      flip-block flip-inline;
+      flip-block flip-inline,
+      --beneath,
+      --beneath flip-block,
+      --centered;
     position-visibility: anchors-visible;
+  }
+  @position-try --beneath {
+    position-area: block-end span-all;
+    justify-self: center;
+  }
+  @position-try --centered {
+    position-area: span-all;
+    place-self: center;
   }
   .popover.align-end {
     position-area: block-end span-inline-start;

@@ -67,12 +67,12 @@
       grid-row: auto;
       margin-top: var(--space-2);
     }
-    & > .station:not(:has(.plan-trigger)) > .run-button,
+    & > .station:not(:has(.plan-trigger)) > .run-keys,
     & .station:has(.plan-trigger) {
       position: sticky;
       z-index: 3;
     }
-    & > .station:not(:has(.plan-trigger)) > .run-button {
+    & > .station:not(:has(.plan-trigger)) > .run-keys {
       bottom: var(--space-2);
       box-shadow:
         var(--elev-key),
@@ -104,61 +104,41 @@
     }
   }
   .compact .instrument.ready {
-    grid-template-areas: "dial" "latency" "link" "key";
+    grid-template-areas: "dial" "setup" "key";
+    grid-template-rows: minmax(min-content, 1fr) auto auto;
     padding-bottom: var(--space-2);
-    grid-template-rows: minmax(min-content, 1fr) repeat(3, auto);
-    & .connection {
-      grid-area: link;
-      height: var(--target-h);
-      width: 100%;
-      margin-inline: 0;
-    }
-    & .several .connection-replies {
-      display: none;
-    }
-    & :is(.connection-replies, .several .connection-rtt) {
-      margin-inline-start: auto;
-    }
-    & .connection-rtt {
-      min-width: 0;
-    }
-    & .plan-rows {
-      column-gap: var(--space-3);
-    }
-    & .plan-axis,
-    & .editing .plan-track {
-      display: none;
-    }
-    & .editing {
-      & .stepper {
-        --field-min: 3.5rem;
-      }
-      & .plan-rows {
-        grid-template-columns: minmax(0, 1fr) max-content;
-        column-gap: 0;
-      }
-      & .plan-switch {
-        gap: var(--space-2);
-      }
-    }
-    & .plan-head .segmented {
-      flex: 1 1 100%;
-    }
-    & .plan-head h3 {
-      display: none;
-    }
     & .gauge-face {
       min-height: clamp(148px, min(72vw, 100svh - 446px), 308px);
     }
-    @media (width < 350px) {
-      & .plan-track,
-      & .plan-head svg,
-      & .editing .tone-icon {
+    & .gauge-footer {
+      min-height: 0;
+      padding-block: 0;
+    }
+    & .dial {
+      margin-inline: calc(-1 * var(--gutter));
+    }
+    & .setup {
+      gap: var(--space-3);
+    }
+    & .setup-stages {
+      order: 1;
+      & h3 {
         display: none;
       }
-      & .plan-rows {
-        grid-template-columns: minmax(0, 1fr) max-content;
-        column-gap: 0;
+    }
+    & .setup-row {
+      min-height: var(--target-h);
+    }
+    & .setup-facts {
+      gap: 6px;
+      padding-top: var(--space-2);
+    }
+    & .setup-connection {
+      display: none;
+    }
+    @media (height < 760px) {
+      & .setup-server:not(:has(.setup-row)) {
+        display: none;
       }
     }
   }
@@ -412,56 +392,55 @@
   }
   .compact.short .instrument.ready {
     --face-h: max(204px, 100svh - var(--topbar-h) - var(--statusbar-h) - 24px);
-    grid-template-areas: "dial latency" "dial key";
+    grid-template-areas: "dial setup" "dial key";
     grid-template-rows: 1fr auto;
     row-gap: var(--space-3);
-    &:has(.several) {
-      grid-template-areas: "dial latency latency" "dial link key";
-      grid-template-columns: clamp(204px, 40%, 372px) minmax(0, 1fr) max-content;
-      & .connection {
+    & .setup {
+      justify-content: center;
+    }
+    & .setup-stages {
+      order: 0;
+    }
+    &:has(.setup-list) {
+      --key-height: var(--hit);
+      --face-h: 100%;
+      height: 100%;
+      min-height: calc(4 * var(--target-h) + var(--space-6) + var(--key-height));
+      contain: size;
+      grid-template-areas: "dial stages" "server stages" "server key";
+      grid-template-rows: minmax(112px, 1fr) minmax(0, auto) var(--key-height);
+      row-gap: var(--space-2);
+      & .gauge-face {
+        min-height: 0;
+      }
+      & .setup {
+        display: contents;
+      }
+      & .setup-stages {
         align-self: center;
       }
-      & .run-button {
-        padding-inline: var(--space-4);
+      & .setup-server {
+        display: grid;
+        grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+        min-height: 0;
+        & h3 {
+          display: none;
+        }
+        & .setup-row {
+          gap: var(--space-1);
+        }
       }
-    }
-    & .connection:not(.several),
-    & :is(.connection-key, .connection-replies) {
-      display: none;
-    }
-    & .plan {
-      padding-block: var(--space-2);
-      gap: 0;
-    }
-    & .plan-rows {
-      grid-template-rows: repeat(var(--stages), minmax(38px, 1fr));
-    }
-    @media (height < 385px) and (width < 700px) {
-      & .plan:not(.editing) .plan-time {
-        display: none;
-      }
-    }
-    @media (height < 385px) {
-      & .plan:not(.editing) .plan-rows {
-        grid-template: none / repeat(2, minmax(0, 1fr));
-      }
-      & .plan:not(.editing) .plan-row {
-        display: flex;
-        grid-column: auto;
-        justify-content: space-between;
-      }
-      & .plan .plan-track,
-      & .plan .tone-icon {
-        display: none;
+      & .setup-list {
+        align-self: center;
+        min-height: min(100%, 2 * var(--target-h));
+        max-height: round(down, 100%, var(--target-h));
       }
     }
   }
   .wide.tablet .instrument {
     grid-template-columns: minmax(222px, 39%) minmax(0, 1fr);
     grid-template-areas: "dial latency" "station station" "record record";
-    &:not(.ready) {
-      grid-template-rows: minmax(min-content, max(206px, 34svh - 104px)) auto auto;
-    }
+    grid-template-rows: minmax(min-content, max(206px, 34svh - 104px)) auto auto;
     gap: var(--space-3);
     & .station {
       padding-inline: var(--space-3);
@@ -476,7 +455,7 @@
     & .reading {
       padding-inline: var(--space-3);
     }
-    &:not(:has(.latency-panel)) {
+    &:not(.ready, :has(.latency-panel)) {
       grid-template-areas: "dial dial" "station station" "record record";
       grid-template-rows: minmax(236px, max(236px, 36svh - 90px)) auto auto;
       & .dial {

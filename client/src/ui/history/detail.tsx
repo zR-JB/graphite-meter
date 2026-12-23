@@ -291,7 +291,7 @@ export function ResultDetail(props: {
             )}
           </Show>
           <section class="group">
-            <h3>Test server</h3>
+            <h3>Server</h3>
             <dl class="kv" ref={tipGroup}>
               {multiple && (
                 <div>
