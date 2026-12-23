@@ -100,11 +100,14 @@ test("the page requires Trusted Types and refuses script it did not make", async
   page.errors.length = 0;
 });
 
-/** A phone's first view shows the current card's figures, `least` of them named, clear of the action pinned below. */
+/** A phone's first view shows the current card's figures, `least` of them named, clear of the action pinned below and its chart's scale legible. */
 async function figuresInView(page: Page, ...least: string[]) {
   for (const [width, height] of [
     [320, 640],
+    [375, 540],
     [375, 553],
+    [375, 620],
+    [375, 621],
     [390, 844],
   ] as const) {
     await page.setViewportSize({ width, height });
@@ -127,12 +130,18 @@ async function figuresInView(page: Page, ...least: string[]) {
                     return !figure.contains(document.elementFromPoint(box.x + 20, box.bottom - 1));
                   })
                   .map((figure) => figure.innerText),
+                crowded: [...card.querySelectorAll<HTMLElement>(".value-axis > *")]
+                  .filter((label) => label.checkVisibility({ visibilityProperty: true }))
+                  .map((label) => label.getBoundingClientRect())
+                  .some((a, i, all) =>
+                    all.some((b, j) => j > i && a.top < b.bottom && b.top < a.bottom),
+                  ),
               };
             }),
           least,
         ),
       )
-      .toEqual([{ missing: [], covered: [] }]);
+      .toEqual([{ missing: [], covered: [], crowded: false }]);
   }
 }
 
@@ -140,7 +149,7 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, home.url, {
     config: {
-      stages: { upload: false },
+      stages: { bidirectional: true },
       duration: { downloadMs: 3000 },
     },
   });
@@ -180,6 +189,8 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await expect(page.locator(".gauge-value")).toHaveText(/^\D*$/);
   const saved = await run(page);
   expect(saved.result.outcome).toBe("complete");
+  await figuresInView(page, ".facts dd", ".wire");
+  await page.locator('.dial-choices button[data-tone="bidirectional"]').click();
   await figuresInView(page, ".facts dd", ".wire");
 });
 
