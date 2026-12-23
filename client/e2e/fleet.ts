@@ -138,7 +138,7 @@ export async function openSettings(page: Page) {
   const panel = page.locator(`${SETTINGS}:not([inert])`);
   if (!(await panel.count())) await page.button("Settings").click();
   await expect(panel).toHaveCount(1);
-  await panel.evaluate(settled);
+  await page.evaluate(settled);
   return panel;
 }
 

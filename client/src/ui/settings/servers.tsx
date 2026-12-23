@@ -173,10 +173,7 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
     announceChanges(message);
     return (
       <div class="server-feedback">
-        <div>
-          <strong>{name}</strong>
-          {() => server().location && <small>{server().location}</small>}
-        </div>
+        <strong>{name}</strong>
         <p class="feedback-message">
           {() => {
             // A retry's message rises in, and so does the outcome that replaces it.
@@ -217,9 +214,7 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
               <a href={flow.renewUrl} target="_blank" rel="noopener noreferrer">
                 Renew your sign-in at {name}
               </a>
-              .{flow.state === "renew" ? " A sign-in here lasts only as long as that one." : ""}{" "}
-              Renewing signs out the other clients that sign-in approved. Then choose Sign in again
-              here.
+              , then sign in again here. Renewing signs out its other clients.
             </p>
           );
         }}
@@ -236,8 +231,7 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
             <p>
               <a href={flow.url} target="_blank" rel="noopener noreferrer">
                 Open sign-in page
-              </a>{" "}
-              if no window opened, then return here.
+              </a>
             </p>
           ) : null;
         }}
@@ -254,15 +248,6 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
               <span id="settings-servers-label" ref={tip(TIP.testServers)}>
                 Test servers
               </span>
-              <small>
-                {() => servers.upcoming().length} selected
-                <Show when={() => entries().length > MAX_SELECTED}>
-                  {() => <span class="selection-limit"> · {MAX_SELECTED} max</span>}
-                </Show>
-              </small>
-              <small class="check-time" ref={tip(TIP.preflight)}>
-                Check time
-              </small>
             </div>
             <div
               class="kv choices"

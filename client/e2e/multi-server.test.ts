@@ -1,6 +1,6 @@
 import { readHistoryRecord } from "../src/app/history/records";
 import { fmtMs } from "../src/view/format";
-import { openGroup, run, savedResult, spawnPeer } from "./fleet";
+import { latencyOnly, openGroup, phase, run, runButton, savedResult, spawnPeer } from "./fleet";
 import { browser, expect, test } from "./webview";
 
 // Firefox can starve concurrent loopback POSTs for a few hundred ms.
@@ -76,4 +76,20 @@ test("four servers share one run and keep separate receiver windows", async (pag
   await picker.fill(first.id);
   await expect(facts).toContainText(new URL(first.url).host);
   expect(await savedResult(page)).toEqual(saved);
+});
+
+test("the server whose latency shows at Start keeps the saved focus", async (page) => {
+  const [first, second] = await Promise.all(
+    ["Oslo", "Lisbon"].map(async (name) => page.resources.use(await spawnPeer(name)).server),
+  );
+  await openGroup(page, { duration: { latencyMs: 3000 }, ...latencyOnly }, first!, second!);
+  const scope = page.getByRole("combobox", { name: "Show latency to" });
+  await scope.fill(second!.id);
+  await expect(page.locator(".connection .connection-rtt")).toBeVisible();
+  await runButton(page, "Start test").click();
+  await expect(phase(page, "latency")).toHaveCount(1);
+  await expect(scope).toHaveValue(second!.id);
+  await scope.fill(first!.id);
+  await expect(phase(page, "complete")).toHaveCount(1, { timeout: 20_000 });
+  expect((await savedResult(page)).result.multiServer.latencyFocus).toBe(second!.id);
 });

@@ -35,7 +35,6 @@ export function Sheet(props: {
       open={props.open}
       inert={() => !props.open()}
       data-rest={untrack(props.open) ? undefined : ""}
-      data-flip={() => (props.docked() ? `sheet-${side}` : undefined)}
     >
       <div class="sheet-handle" aria-hidden="true">
         <span class="sheet-grip" />
@@ -88,7 +87,7 @@ export function Sheet(props: {
     });
     const rest = (): void => {
       if (!live) return;
-      const moving = sheet.getAnimations();
+      const moving = [sheet, sheet.closest("#console")!].flatMap((el) => el.getAnimations());
       if (moving.length)
         return void Promise.allSettled(moving.map((animation) => animation.finished)).then(rest);
       land(sheet);

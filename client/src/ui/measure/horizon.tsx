@@ -158,10 +158,12 @@ export function Horizon(props: {
           themeColors.set(color, resolved);
         }
         fade = ctx.createLinearGradient(320, 0, 0, 0);
-        fade.addColorStop(0, "transparent");
-        fade.addColorStop(0.16, resolved);
-        fade.addColorStop(0.58, resolved);
-        fade.addColorStop(1, "transparent");
+        // A canvas fades to "transparent" through black.
+        const clear = `rgb(from ${resolved} r g b / 0)`;
+        fade.addColorStop(0, clear);
+        fade.addColorStop(0.4, resolved);
+        fade.addColorStop(0.62, resolved);
+        fade.addColorStop(1, clear);
         ctx.lineCap = "round";
         ctx.strokeStyle = fade;
         ink = color;

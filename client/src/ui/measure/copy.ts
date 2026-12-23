@@ -7,7 +7,7 @@ export const PHASE_HINT: Partial<
   Record<ShownPhase, { status?: string; text: string; tip?: string }>
 > = {
   connecting: { text: PHASE.connecting },
-  warmup: { status: PHASE.warmup, text: "Not counted", tip: TIP.warmup },
+  warmup: { text: PHASE.warmup, tip: TIP.warmup },
 };
 
 export const DIAL = {
@@ -40,6 +40,13 @@ export const CHIPS = {
   lockedRunning: "Locked while the test runs",
   lockedStarting: "Locked while the test starts",
   lockedUntilEnd: "Locked until the test ends",
+} as const;
+
+export const PLAN = {
+  title: "Test plan",
+  connection:
+    "Connection\nRound trips as they are now, before the test\nChoose servers and paths in Settings",
+  servers: (count: number) => `${count} servers`,
 } as const;
 
 export const LANES = {

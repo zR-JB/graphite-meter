@@ -162,7 +162,7 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
         .filter(Boolean)
         .join("\n");
     if (last()) return TIP.lastStage;
-    if (!locked()) return run.phase() === "idle" ? CHIPS.purpose[stage] : "";
+    if (!locked()) return "";
     if (selected() && runningStage(current)) return CHIPS.lockedRunning;
     const starting = run.preparing() || run.phase() === "connecting";
     return look() === "pending" && starting ? CHIPS.lockedStarting : CHIPS.lockedUntilEnd;

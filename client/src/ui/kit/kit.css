@@ -35,10 +35,16 @@
   }
 
   .confirm-actions:has(> :nth-child(3)) {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    & > .btn-danger {
+      order: -1;
+      margin-inline-end: auto;
+      border-color: transparent;
+      background: none;
+      box-shadow: none;
+      color: var(--err);
+    }
     & > :last-child {
-      grid-column: 1 / -1;
+      order: 1;
     }
   }
 

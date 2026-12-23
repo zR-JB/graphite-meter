@@ -40,12 +40,9 @@
         flex: 1;
       }
     }
-    & .kv > .presets + .strip-row {
-      border-top: 0;
-      min-height: 0;
-    }
     & .strip-row {
       display: block;
+      min-height: 0;
       padding-block: 0;
     }
     & .stage-row {
@@ -114,9 +111,6 @@
       color: var(--text-soft);
       font: var(--role-caption);
     }
-    & .check-time {
-      margin-inline-start: auto;
-    }
     & .servers .choices > label {
       grid-template-columns: var(--check) minmax(0, 1fr) auto minmax(7ch, max-content);
       &:has(> :disabled:not(:checked)) {
@@ -165,12 +159,7 @@
       & > * {
         grid-column: 1 / -1;
       }
-      & > div {
-        display: flex;
-        grid-column: 1;
-        flex-wrap: wrap;
-        align-items: baseline;
-        gap: 2px var(--space-2);
+      & > strong {
         font: var(--role-title);
       }
     }
@@ -196,10 +185,8 @@
       display: grid;
       grid-template-columns: minmax(0, 1fr);
       min-width: 0;
-      border-top: var(--hairline) solid var(--border);
       padding-inline: var(--row-inset);
       & .choices {
-        border: 0;
         &:has(label) {
           padding-block-start: var(--space-2);
         }
@@ -215,7 +202,7 @@
       text-align: start;
       font: var(--role-row);
       & .path-choice {
-        max-width: 16ch;
+        max-width: 24ch;
         overflow-wrap: anywhere;
         color: var(--text-muted);
         font: var(--role-control);
@@ -240,13 +227,11 @@
         opacity: 0.5;
       }
     }
-    /* The line keeps a control's height with or without a key, so a re-check never moves the rows below. */
     & .validation {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
       gap: var(--space-2);
-      min-height: var(--control-h);
       font: var(--role-label);
       & p {
         display: grid;
@@ -270,7 +255,7 @@
       }
     }
   }
-  :is(.settings, .quick-duration) {
+  :is(.settings, .plan) {
     /* Stepper: the value rolls in a recessed track; while the field has focus it is plain text to edit. */
     & .stepper {
       --key: calc(var(--control-h) - 4px);
@@ -424,9 +409,6 @@
       }
       & .list-label {
         gap: var(--space-2);
-      }
-      & .selection-limit {
-        display: none;
       }
       & .segmented > button {
         padding-inline: 2px;

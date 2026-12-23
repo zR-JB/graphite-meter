@@ -205,18 +205,16 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
     await page.setViewportSize({ width, height });
     await expect
       .poll(() =>
-        page
-          .locator(".quick-duration button, .stage-track .chip, .run-button")
-          .all((controls: HTMLElement[]) =>
-            controls
-              .filter((control) => {
-                const box = control.getBoundingClientRect();
-                return !control.contains(
-                  document.elementFromPoint(box.x + box.width / 2, box.bottom - 2),
-                );
-              })
-              .map((control) => control.innerText),
-          ),
+        page.locator(".plan button, .run-button").all((controls: HTMLElement[]) =>
+          controls
+            .filter((control) => {
+              const box = control.getBoundingClientRect();
+              return !control.contains(
+                document.elementFromPoint(box.x + box.width / 2, box.bottom - 2),
+              );
+            })
+            .map((control) => control.innerText),
+        ),
       )
       .toEqual([]);
   }

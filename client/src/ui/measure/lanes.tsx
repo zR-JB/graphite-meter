@@ -6,7 +6,7 @@ import { For, Show } from "../../lib/dom";
 import { Glide, handoff, reducedMotion } from "../../lib/motion";
 import { computed, effect, signal, type Read } from "../../lib/signal";
 import { fmtAddedMs, fmtLatency, fmtTick, MISSING } from "../../view/format";
-import { POPULATION, reasonLabel, serverLabel, STAGE, STAGE_STATE, TIP } from "../../view/words";
+import { POPULATION, reasonLabel, STAGE, STAGE_STATE, TIP } from "../../view/words";
 import { announceChanges } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { tipGroup } from "../kit/rove";
@@ -420,6 +420,26 @@ function Reading(props: {
   );
 }
 
+/** Whose latency shows when several servers run; every server is probed alike, so it may change at any moment. */
+export function LatencyScope(props: { app: App; live: Live }): Node {
+  const { app, live } = props;
+  const servers = live.indicated;
+  return (
+    <ServerScope
+      quiet
+      label={LANES.picker}
+      servers={servers}
+      value={() => {
+        const focus = live.focus();
+        return servers().some(({ id }) => id === focus)
+          ? (focus ?? "")
+          : (app.servers.latencyServer() ?? "");
+      }}
+      onChange={live.showLatency}
+    />
+  );
+}
+
 /** The live console's lanes, whose server to show when several run, and the idle stage's failure, heard once. */
 export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolean> }): Node {
   const { app, live } = props;
@@ -444,15 +464,8 @@ export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolea
   const lanes = computed(() => {
     const next = live.latencyStages().map((stage, index) => {
       const active = runningStage(live.states()[stage]);
-      // Before a test the idle row reads the connection as it is now.
-      const summary =
-        (live.ready() && stage === "latency" ? app.idle.summary() : live.summaries()[stage]) ??
-        null;
-      const current = active
-        ? newest(stage)
-        : live.ready() && stage === "latency"
-          ? live.replies().rttMs
-          : null;
+      const summary = live.summaries()[stage] ?? null;
+      const current = active ? newest(stage) : null;
       const failure = notes()[stage];
       const previous = shown[index];
       if (
@@ -477,34 +490,16 @@ export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolea
     if (!reason) return "";
     return `${STAGE.latency.label} ${STAGE_STATE.failed.label.toLowerCase()}${reason === STAGE_STATE.failed.label ? "" : `: ${reason}`}`;
   });
-  // Every server is probed; the lanes show one at a time, chosen here at any moment, mid-run included.
-  const picker: LanesHead = {
-    kind: "picker",
-    node: (
-      <ServerScope
-        quiet
-        label={LANES.picker}
-        servers={servers}
-        value={() => {
-          const focus = live.focus();
-          return servers().some(({ id }) => id === focus)
-            ? (focus ?? "")
-            : (app.servers.latencyServer() ?? "");
-        }}
-        onChange={live.showLatency}
-      />
-    ),
-  };
+  const picker: LanesHead = { kind: "picker", node: <LatencyScope app={app} live={live} /> };
   const several = computed(() => servers().length > 1);
   const head = computed<LanesHead>(() => {
     const text = failure();
     if (text) return { kind: "failure", text };
     if (several()) return picker;
-    const only = servers()[0];
-    return only ? { kind: "source", text: serverLabel(only) } : NONE;
+    return NONE;
   });
   return (
-    <div class={() => (live.ready() ? "live-profile resting" : "live-profile")}>
+    <div class="live-profile">
       <LatencyProfileView
         lanes={lanes}
         variant="bare"

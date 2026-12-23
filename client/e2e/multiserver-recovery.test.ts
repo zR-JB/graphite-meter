@@ -50,10 +50,8 @@ test("missing latency on every server skips the empty stage and preserves transf
   expect(saved.result.multiServer.failures.every((f) => f.scope === "latency")).toBe(true);
   await openSettings(page);
   await expect(
-    settings
-      .getByRole("group", { name: "Throughput path" })
-      .locator('.validation .status-dot[data-tone="ok"]'),
-  ).toHaveCount(1);
+    settings.getByRole("group", { name: "Throughput path" }).locator(".validation .status-dot"),
+  ).toHaveCount(0);
   const compare = page.button(/^Server results, .*with issues/);
   await expect(compare.locator(".status-dot")).toBeVisible();
   await expect(page.locator(".server-results:popover-open")).toHaveCount(0);

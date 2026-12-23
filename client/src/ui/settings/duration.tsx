@@ -7,7 +7,6 @@ import { For, Show } from "../../lib/dom";
 import { batch, computed, type Signal } from "../../lib/signal";
 import { compactTime, fmtDuration, fmtStageTime } from "../../view/format";
 import { PHASE, STAGE, stageControls, TIP } from "../../view/words";
-import { flip } from "../flip";
 import { announceChanges } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { Roll } from "../kit/roll";
@@ -21,6 +20,27 @@ import { disclosure, Unfold } from "./unfold";
 
 type DurationKey = keyof TestConfig["duration"];
 const NAME = { short: "Short", medium: "Medium", long: "Long", custom: "Custom" } as const;
+
+export function StageStepper(props: {
+  app: App;
+  field: DurationKey;
+  label: string;
+  edit?: (change: () => boolean) => boolean;
+}) {
+  const { app, field, label, edit = (change) => change() } = props;
+  const { upcoming } = app.run;
+  return (
+    <Stepper
+      label={() => label}
+      value={() => upcoming().duration[field]}
+      field={field}
+      stageLimitMs={() => app.servers.stageLimit().ms}
+      onChange={(value) =>
+        edit(() => app.run.configure({ duration: { ...upcoming.peek().duration, [field]: value } }))
+      }
+    />
+  );
+}
 
 export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?: Edits }) {
   const { app, edits } = props;
@@ -59,28 +79,15 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
       }))}
       value={mode}
       choose={(preset) => {
-        const choose = () => {
-          if (preset === "custom") expand(!custom.peek());
-          else if (edit(() => app.run.configure({ duration: { ...DURATION_PRESETS[preset] } })))
-            expand(false);
-        };
-        if (edits && preset !== "custom") choose();
-        else flip(choose, ["dial", "plan", "run"]);
+        if (preset === "custom") expand(!custom.peek());
+        else if (edit(() => app.run.configure({ duration: { ...DURATION_PRESETS[preset] } })))
+          expand(false);
       }}
     />
   );
-  const ms = (key: DurationKey) => computed(() => duration()[key]);
-  const stageLimitMs = computed(() => app.servers.stageLimit().ms);
+  if (!edits) return presets;
   const stepper = (field: DurationKey, label: string) => (
-    <Stepper
-      label={() => label}
-      value={ms(field)}
-      field={field}
-      stageLimitMs={stageLimitMs}
-      onChange={(value) =>
-        edit(() => app.run.configure({ duration: { ...duration.peek(), [field]: value } }))
-      }
-    />
+    <StageStepper app={app} field={field} label={label} edit={edit} />
   );
   const stageRow = (stage: Stage) => (
     <div class="stage-row">
@@ -93,7 +100,6 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
     </div>
   );
   const warmupMs = app.plannedWarmupMs;
-  const warmup = ms("warmupMs");
 
   const times = () => [
     stageControls(false).map(stageRow),
@@ -104,7 +110,6 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
       <span class="stage-name" data-tone="warmup" ref={tip(TIP.warmup)}>
         <Icon tone name="warmup" />
         {PHASE.warmup}
-        <Show when={() => !!edits}>{() => <small>per stage</small>}</Show>
       </span>
       <Show
         when={custom}
@@ -115,20 +120,6 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
     </div>
   );
 
-  if (!edits)
-    return (
-      <div class="quick-duration" data-flip="duration">
-        {presets}
-        <Show when={custom}>
-          {() => (
-            <div class="quick-times">
-              {times()}
-              {warmupRow()}
-            </div>
-          )}
-        </Show>
-      </div>
-    );
   const windows = computed(() => app.plannedSegments().filter(({ phase }) => phase !== "warmup"));
   const planned = (
     <div class="strip-row">
@@ -203,13 +194,7 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
           onToggle={(adaptive) => edit(() => app.run.configure({ adaptive }))}
         />
       </div>
-      <Show when={() => custom() && warmupMs() > warmup()}>
-        {() => <p class="hint">Adjusted warmup · {() => fmtStageTime(warmupMs())} per stage</p>}
-      </Show>
       {edits.notice("duration", app.limitError)}
-      <Show when={app.run.running}>
-        {() => <p class="hint">Applies to current and upcoming stages.</p>}
-      </Show>
     </section>
   );
 }

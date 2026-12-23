@@ -210,10 +210,10 @@ export function streamNotes(config: TestConfig, servers: readonly PlanServer[]):
       }
     }
   }
-  return [...tightest.values()].map(({ server: { server, discovery }, capped, lanes }) =>
+  return [...tightest.values()].map(({ server: { server }, capped, lanes }) =>
     capped === "pool"
-      ? `HTTP/1.1 allows at most ${lanes} measurement connections to ${server.name} in this browser; ${lanes} will be used.`
-      : `${server.name} admits ${discovery.maxMeasurements} measurements at once for this address or sign-in; as few as ${lanes} streams per direction will be used.`,
+      ? `Stages may use as few as ${lanes} HTTP/1.1 connections to ${server.name}.`
+      : `Stages may use as few as ${lanes} streams per direction with ${server.name}.`,
   );
 }
 

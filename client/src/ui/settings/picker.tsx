@@ -2,7 +2,7 @@ import type { App } from "../../app/app";
 import { ROLES, type Role } from "../../engine/types";
 import { For, Show } from "../../lib/dom";
 import { computed, type Read } from "../../lib/signal";
-import { PATH, PATH_NOTE, PATH_TIP, READINESS } from "../../view/words";
+import { PATH, PATH_NOTE, PATH_TIP, pathLabel, READINESS } from "../../view/words";
 import { Icon } from "../kit/icon";
 import { selectedServers } from "../kit/scope";
 import { tip } from "../kit/tip";
@@ -69,20 +69,32 @@ export function ConnectionPickers(props: { app: App; locked: Read<boolean>; edit
             }}
           />
           <span class="choice-label">
-            {() => option().label}
-            <Show when={() => option().unavailable ?? PATH_NOTE[role][option().group]}>
-              {(note) => <small>{note}</small>}
-            </Show>
+            <span ref={tip(() => PATH_NOTE[role][option().group] ?? "")}>
+              {() => option().label}
+            </span>
+            <Show when={() => option().unavailable}>{(note) => <small>{note}</small>}</Show>
           </span>
         </label>
       );
     };
 
-    const line = computed(() => {
-      const shown = roleLine(role, considered(), servers.selected().length > 1, app.page);
-      return shown && locked() && shown.state === "verified"
-        ? { ...shown, status: READINESS["in-use"] }
-        : shown;
+    const line = computed(() =>
+      roleLine(role, considered(), servers.selected().length > 1, app.page),
+    );
+    // The key names the path itself, so the line below it only speaks of trouble.
+    const troubled = computed(() => {
+      const shown = servers.catalog() ? line() : null;
+      return shown?.status === READINESS.verified || shown?.state === "checking" ? null : shown;
+    });
+    const resolved = computed(() => {
+      if (selected() !== "auto") return "";
+      const names = new Set(
+        considered().flatMap((view) => {
+          const target = view[role].path?.target;
+          return target ? [pathLabel(target, role)] : [];
+        }),
+      );
+      return names.size === 1 ? `, ${[...names][0]}` : "";
     });
     const offerAutomatic = computed(
       () =>
@@ -117,18 +129,16 @@ export function ConnectionPickers(props: { app: App; locked: Read<boolean>; edit
           <span id={labelId} ref={tip(PATH_TIP[role])}>
             {PATH[role]}
           </span>
-          <span class="path-choice">{() => chosen().label}</span>
+          <span class="path-choice">{() => chosen().label + resolved()}</span>
           <Icon name="chevron" />
         </button>
         <div class="validation" id={`${labelId}-status`}>
-          <Show when={() => (servers.catalog() ? line() : null)}>
+          <Show when={troubled}>
             {(shown) => (
               <p>
                 <span class="status-dot inline" data-tone={() => shown().status.tone} />
                 <span>
-                  <Show when={() => shown().status !== READINESS.verified || !shown().summary}>
-                    {() => <strong>{() => shown().status.label}</strong>}
-                  </Show>
+                  <strong>{() => shown().status.label}</strong>
                   {() => (shown().summary ? ` ${shown().summary}` : "")}
                 </span>
               </p>
