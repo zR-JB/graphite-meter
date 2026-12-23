@@ -34,14 +34,13 @@ const dismissals = new WeakMap<HistoryRepository, number>();
 const CONFIRM = {
   delete: {
     title: "Delete this result?",
-    description: (when: number) =>
-      `The result from ${TITLE.format(when)} is permanently removed from this browser.`,
+    description: (when: number) => `From ${TITLE.format(when)}. This cannot be undone.`,
     cancel: "Keep result",
     confirm: "Delete result",
   },
   clear: {
     title: "Clear History?",
-    description: "All results in this browser will be permanently deleted.",
+    description: "Every saved result goes. This cannot be undone.",
     cancel: "Keep History",
     confirm: "Clear History",
   },
@@ -160,18 +159,14 @@ export function HistoryWorkspace(props: {
   }
 
   const issues = {
-    malformed: [
-      "Unreadable saved result",
-      "This saved result is in a format this version cannot read.",
-    ],
-    missing: ["Result not found", "This browser has no saved result for this link."],
-    unread: ["Could not read this result", "Try again or choose another saved result."],
+    malformed: "This version cannot read this result",
+    missing: "Result not found",
+    unread: "Could not read this result",
   } as const;
   const unavailable = (kind: keyof typeof issues) => (
     <div class="detail-pane empty-state">
       <span class="empty-icon">!</span>
-      <h2>{issues[kind][0]}</h2>
-      <p>{issues[kind][1]}</p>
+      <h2>{issues[kind]}</h2>
       {kind === "unread" && (
         <button class="btn btn-accent" type="button" onclick={archive.reread}>
           Retry
@@ -370,18 +365,13 @@ export function HistoryWorkspace(props: {
           <Icon name="history" />
         </span>
         <h2>{shown === "loading" ? "Opening History" : "No saved results"}</h2>
-        {shown === "empty" &&
-          (() =>
-            app.saving() ? (
-              <p>Run a test to save it here.</p>
-            ) : (
-              [
-                <p>Without saving, each test replaces the last.</p>,
-                <button class="btn btn-accent" type="button" onclick={resume}>
-                  Save results in this browser
-                </button>,
-              ]
-            ))}
+        <Show when={() => shown === "empty" && !app.saving()}>
+          {() => (
+            <button class="btn btn-accent" type="button" onclick={resume}>
+              Save results in this browser
+            </button>
+          )}
+        </Show>
       </div>
     );
   };

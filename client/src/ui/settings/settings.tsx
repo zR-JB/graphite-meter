@@ -52,9 +52,7 @@ const CADENCE_ROWS = [
   ["pingCadence", "Idle interval", TIP.idleCadence],
   ["loadedPingCadence", "Loaded interval", TIP.loadedCadence],
 ] as const;
-const DATAGRAM_NOTE = "Datagram delivery, not packet loss.";
-const DATAGRAM_DETAIL =
-  "Datagrams are never resent; expect lower rates than streams, mostly for uploads.";
+const DATAGRAM_NOTE = "Datagrams are never resent, so expect lower rates.";
 
 export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node {
   const config = app.run.upcoming;
@@ -152,7 +150,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
     );
   });
   announceChanges(() => planned().error);
-  announceChanges(() => (datagrams() ? `${DATAGRAM_NOTE} ${DATAGRAM_DETAIL}` : ""));
+  announceChanges(() => (datagrams() ? DATAGRAM_NOTE : ""));
 
   let resetKey: HTMLButtonElement;
   const reset = () => {
@@ -193,7 +191,6 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
     );
   });
   const empty = signal(false);
-  const maximumMatch = computed(() => terms().some((term) => MAXIMUM.toLowerCase().includes(term)));
   let panel: HTMLDivElement;
   const filter = (): void => {
     groups.set(3);
@@ -306,25 +303,11 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
           {() => (
             <section class="group">
               <h3>Latency probes</h3>
-              <Show
-                when={() =>
-                  !config().stages.latency
-                    ? "Enable Latency for idle probes."
-                    : run.onlyStage("latency")
-                      ? "Select a transfer stage for loaded probes."
-                      : !config().loadedLatency
-                        ? "Enable transfer probes to set the loaded interval."
-                        : ""
-                }
-              >
-                {(text) => <p class="hint">{text}</p>}
-              </Show>
               <div class="kv">
                 <Switch
                   label="Latency during transfers"
-                  tip={() => (run.onlyStage("latency") ? TIP.noTransfer : TIP.loadedLatency)}
+                  tip={TIP.loadedLatency}
                   checked={() => config().loadedLatency}
-                  disabled={() => run.onlyStage("latency")}
                   onToggle={(loadedLatency) => configure("probes", { loadedLatency })}
                 />
                 {CADENCE_ROWS.map(([key, label, explained]) => (
@@ -334,11 +317,6 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
                       label={label}
                       options={CADENCES}
                       value={() => config()[key]}
-                      disabled={() =>
-                        key === "pingCadence"
-                          ? !config().stages.latency
-                          : !config().loadedLatency || run.onlyStage("latency")
-                      }
                       choose={(value) => configure("probes", { [key]: value })}
                     />
                   </div>
@@ -386,9 +364,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
               <Show when={datagrams}>
                 {() => (
                   <p class="notice" data-tone="warn">
-                    <span>
-                      <strong>{DATAGRAM_NOTE}</strong> {DATAGRAM_DETAIL}
-                    </span>
+                    {DATAGRAM_NOTE}
                   </p>
                 )}
               </Show>
@@ -399,10 +375,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
           {() => (
             <>
               <section class="group" data-search={MAXIMUM}>
-                <div class="group-head">
-                  <h3>Display</h3>
-                  <span class="aside">{() => rateUnit(units(), MAXIMUM_TIER)}</span>
-                </div>
+                <h3>Display</h3>
                 <div class="kv">
                   <div class="units">
                     <span ref={tip(TIP.rateUnits)}>Rate units</span>
@@ -443,9 +416,6 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
                       scale(auto ? "auto" : Math.max(1, Math.round(scales.peek().chartBytesPerSec)))
                     }
                   />
-                  <Show when={() => maximum() === "auto" && maximumMatch()}>
-                    {() => <p class="hint">Turn off Automatic scale to set the maximum.</p>}
-                  </Show>
                   <Unfold when={() => maximum() !== "auto"}>
                     {() => (
                       <label>
@@ -544,7 +514,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
         open={confirming}
         id="settings-reset-confirm"
         title="Reset settings?"
-        description="Your theme, layout and saved results stay unchanged."
+        description="Theme, layout and saved results stay."
         cancel="Keep settings"
         confirm="Reset settings"
         invoker={() => resetKey}

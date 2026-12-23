@@ -272,12 +272,6 @@ export function ResultDetail(props: {
           showWire={app.preferences.showWireEstimates}
           showAll={() => showServer("")}
         />
-        {() =>
-          !lens() &&
-          Object.keys(plots).length > 0 && (
-            <p class="hint">Charts use grouped samples. Figures use raw data.</p>
-          )
-        }
         <div class="facts">
           <Show when={() => lanes().length > 0}>
             {() => (

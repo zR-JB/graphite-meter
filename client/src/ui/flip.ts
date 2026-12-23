@@ -1,4 +1,4 @@
-// The workspace and docks move together on the compositor. Resizing cards use layout offsets.
+// What a change of state moved glides to its new place. Resizing cards use layout offsets.
 import { reducedMotion, spring, SPRING_MS, STAGE_MS } from "../lib/motion";
 
 /** Neighbors have moved most of the way by then, so an arriving element appears into room already made. */
@@ -19,13 +19,7 @@ function boxes(only?: readonly string[]) {
   const found = new Map<string, { el: HTMLElement; box: DOMRect; size?: number }>();
   for (const el of document.querySelectorAll<HTMLElement>("[data-flip]")) {
     const key = el.dataset.flip!;
-    if (only && !only.includes(key)) {
-      if (
-        !only.includes("stage") ||
-        !el.parentElement?.closest("[data-flip]")?.matches('[data-flip-resize="viewport"]')
-      )
-        continue;
-    }
+    if (only && !only.includes(key)) continue;
     if (!el.checkVisibility({ visibilityProperty: true })) continue;
     const box = el.getBoundingClientRect();
     if (!box.width && !box.height) continue;
@@ -67,7 +61,6 @@ export function prepareFlip(only?: readonly string[]): (() => void) | undefined 
     const arriving: HTMLElement[] = [];
     let moved = false;
     for (const [key, { el, box, size }] of after) {
-      if (only && !only.includes(key)) continue;
       const old = before.get(key);
       if (!old) {
         arriving.push(el);
@@ -97,40 +90,6 @@ export function prepareFlip(only?: readonly string[]): (() => void) | undefined 
       const opened = !resized && dw <= -1;
       if (!shifted && !resized && !opened) continue;
       moved = true;
-      if (el.dataset.flipResize === "viewport") {
-        const ratio = (t: number) => 1 + (dw * t) / box.width;
-        settle(el, (t) => ({
-          transform: `translate(${(x + dw / 2) * t}px, ${y * t}px) scaleX(${ratio(t)})`,
-        }));
-        for (const [id, child] of after) {
-          const prior = before.get(id);
-          const target = child.box;
-          if (
-            !prior ||
-            !target.width ||
-            !target.height ||
-            child.el.parentElement?.closest("[data-flip]") !== el
-          )
-            continue;
-          const cx = target.left + target.width / 2 - box.left;
-          const sx = prior.box.left + prior.box.width / 2 - old.box.left - cx;
-          const sy =
-            prior.box.top -
-            old.box.top -
-            (target.top - box.top) +
-            (prior.box.height - target.height) / 2;
-          const zoom = child.size && prior.size ? prior.size / child.size - 1 : undefined;
-          const sw = zoom ?? prior.box.width / target.width - 1;
-          const sh = zoom ?? prior.box.height / target.height - 1;
-          settle(child.el, (t) => {
-            const tx = (cx + sx * t) / ratio(t) - cx;
-            return {
-              transform: `translate(${tx}px, ${sy * t}px) scale(${(1 + sw * t) / ratio(t)}, ${1 + sh * t})`,
-            };
-          });
-        }
-        continue;
-      }
       settle(el, (t) => ({
         ...(layout
           ? { left: `${x * t}px`, top: `${y * t}px` }

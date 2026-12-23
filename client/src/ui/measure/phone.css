@@ -103,6 +103,62 @@
       }
     }
   }
+  .compact .instrument.ready {
+    grid-template-areas: "dial" "latency" "link" "key";
+    padding-bottom: var(--space-2);
+    grid-template-rows: minmax(min-content, 1fr) repeat(3, auto);
+    & .connection-key {
+      grid-area: link;
+      height: var(--target-h);
+      width: 100%;
+      margin-inline: 0;
+    }
+    & .connection-name {
+      margin-inline-end: auto;
+    }
+    & .connection-rtt {
+      min-width: 0;
+    }
+    & .plan-rows {
+      column-gap: var(--space-3);
+    }
+    & .plan-axis,
+    & .editing .plan-track {
+      display: none;
+    }
+    & .editing {
+      & .stepper {
+        --field-min: 3.5rem;
+      }
+      & .plan-rows {
+        grid-template-columns: minmax(0, 1fr) max-content;
+        column-gap: 0;
+      }
+      & .plan-switch {
+        gap: var(--space-2);
+      }
+    }
+    & .plan-head .segmented {
+      flex: 1 1 100%;
+    }
+    & .plan-head h3 {
+      display: none;
+    }
+    & .gauge-face {
+      min-height: clamp(148px, min(72vw, 100svh - 446px), 308px);
+    }
+    @media (width < 350px) {
+      & .plan-track,
+      & .plan-head svg,
+      & .editing .tone-icon {
+        display: none;
+      }
+      & .plan-rows {
+        grid-template-columns: minmax(0, 1fr) max-content;
+        column-gap: 0;
+      }
+    }
+  }
   .compact:not([data-phase="complete"]) .record .card:not([data-current]) {
     display: none;
   }
@@ -309,9 +365,6 @@
     & .result-value {
       font-size: var(--type-sm);
     }
-    & .quick-duration button {
-      padding-inline: 2px;
-    }
   }
   .compact.short:is([data-phase="complete"], :has(.run-button.running))
     .record
@@ -356,8 +409,38 @@
   }
   .compact.short .instrument.ready {
     --face-h: max(204px, 100svh - var(--topbar-h) - var(--statusbar-h) - 24px);
-    grid-template-areas: "dial plan" "dial key" "dial latency";
-    grid-template-rows: auto auto 1fr;
+    grid-template-areas: "dial latency" "dial key";
+    grid-template-rows: 1fr auto;
+    row-gap: var(--space-3);
+    & .connection-key {
+      display: none;
+    }
+    & .plan {
+      padding-block: var(--space-2);
+      gap: 0;
+    }
+    & .plan-rows {
+      grid-template-rows: repeat(var(--stages), minmax(38px, 1fr));
+    }
+    @media (height < 385px) and (width < 700px) {
+      & .plan:not(.editing) .plan-time {
+        display: none;
+      }
+    }
+    @media (height < 385px) {
+      & .plan:not(.editing) .plan-rows {
+        grid-template: none / repeat(2, minmax(0, 1fr));
+      }
+      & .plan:not(.editing) .plan-row {
+        display: flex;
+        grid-column: auto;
+        justify-content: space-between;
+      }
+      & .plan .plan-track,
+      & .plan .tone-icon {
+        display: none;
+      }
+    }
   }
   .wide.tablet .instrument {
     grid-template-columns: minmax(222px, 39%) minmax(0, 1fr);

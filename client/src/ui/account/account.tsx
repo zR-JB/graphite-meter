@@ -101,8 +101,8 @@ export function AccountControl({ app }: { app: App }): Node {
             title={() => (unsaved() ? "Sign out without saving?" : "Sign out everywhere?")}
             description={() =>
               unsaved()
-                ? "Signing out now discards results that haven’t been saved in History."
-                : `End every session of ${label} on all devices, including this one.`
+                ? "Results not saved in History are lost."
+                : `Ends every session of ${label}, on all devices.`
             }
             cancel="Stay signed in"
             confirm={() => (unsaved() ? "Sign out" : "Sign out everywhere")}

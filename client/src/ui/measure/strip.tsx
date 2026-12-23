@@ -351,7 +351,7 @@ export function StageGraph(props: StripProps): HTMLElement {
     grown = last?.t0;
   });
 
-  // The readout is a plate beside the cursor on a side it fits, in the half of the plot the curve leaves free.
+  // The readout is a plate beside the cursor on a side it fits, in the half the curve leaves free where the reading starts.
   const keys = [...dirs.map((_, index) => (index ? "second" : "line")), "reply"];
   const readout = (
     <span class="inspect-card readout" aria-hidden="true">
@@ -404,9 +404,11 @@ export function StageGraph(props: StripProps): HTMLElement {
         : before >= wide
           ? before
           : Math.min(room, Math.max(wide, now.x + wide / 2));
-    const down = now.values[0] ?? 0;
-    const low = paired ? (now.values[1] ?? 0) > down : down > props.ceiling() / 2;
-    readout.classList.toggle("low", low);
+    if (!placed) {
+      const down = now.values[0] ?? 0;
+      const low = paired ? (now.values[1] ?? 0) > down : down > props.ceiling() / 2;
+      readout.classList.toggle("low", low);
+    }
     readout.style.transition = placed ? "" : "none";
     readout.style.translate = `${Math.round(right - room)}px 0`;
     placed = true;

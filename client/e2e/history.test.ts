@@ -142,9 +142,7 @@ test.chrome(
     expect(await stored(page)).toEqual(upgraded);
     await history(page, readable.id);
     await expect(page.locator(".result-detail .facts")).toContainText("50 resolved");
-    const unreadable = page.getByRole("heading", {
-      name: "Unreadable saved result",
-    });
+    const unreadable = page.getByRole("heading", { name: "This version cannot read this result" });
     for (const id of [broken.id, old[0]!.id]) {
       await history(page, id);
       await expect(unreadable).toBeVisible();
@@ -179,6 +177,23 @@ test.chrome(
   },
 );
 
+test("with History off, starting over can save the result first", async (page) => {
+  await fixturePage(page);
+  await stored(page, { records: [] });
+  await page.goto(home.url);
+  await ready(page);
+  await page.button("Settings").click();
+  await page.locator("label.switch", { hasText: "Save results in this browser" }).click();
+  await page.button("Settings").click();
+  await runButton(page, "Start test").click();
+  await expect(phase(page, "complete")).toHaveCount(1, { timeout: 20_000 });
+  await page.button(/start over$/).click();
+  const ask = page.getByRole("alertdialog", { name: "Save this result?" });
+  await ask.button("Save and start over").click();
+  await expect(runButton(page, "Start test")).toBeVisible();
+  expect((await stored(page)).records).toHaveLength(1);
+});
+
 test.chrome(
   "a result History refused to save says so, and starting over, a new run or leaving asks first",
   async (page) => {
@@ -191,11 +206,11 @@ test.chrome(
     // The warning stays beside the result, past any toast's reading time.
     const notice = page.locator(".phase-toast.visible");
     await expect(notice).toContainText("Not saved", { timeout: 8_000 });
-    const ask = page.getByRole("alertdialog", { name: "Return to Start?" });
+    const ask = page.getByRole("alertdialog", { name: "Discard this result?" });
     await page.button(/start over$/).click();
     await expect(ask).toBeVisible();
-    await expect(ask.button("Enable history")).toHaveCount(0);
-    await ask.button("Cancel").click();
+    await expect(ask.button("Save and start over")).toHaveCount(0);
+    await ask.button("Keep result").click();
     const replace = page.getByRole("alertdialog", { name: "Replace this result?" });
     await runButton(page, "Run again").click();
     await expect(replace).toBeVisible();

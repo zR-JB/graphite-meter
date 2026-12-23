@@ -183,7 +183,7 @@ export const PATH_TIP: Record<Role, string> = {
   latency: `${PATH.latency}\nTransport of the probes, on its own connection`,
 };
 
-/** A path choice's second line: what it does, in a few words. */
+/** What a path choice does, in its tip. */
 export const PATH_NOTE: Record<Role, Record<string, string>> = {
   throughput: {
     auto: "HTTP/1.1, else HTTP/2, HTTP/3 or WebTransport",
@@ -244,9 +244,7 @@ export const READINESS = {
 export const READINESS_TIP = {
   unchecked: `${READINESS.unchecked.label}\nThe last check expired or a path changed\nIt reruns before the test`,
   checking: `${READINESS.checking.label}\nAsking each selected server which paths it offers`,
-  verified:
-    `${READINESS.verified.label}\nThe selected servers and paths passed their check\n` +
-    "Recent checks and successful measurements are reused; changed or expired paths are checked again",
+  verified: `${READINESS.verified.label}\nThe selected servers and paths passed their check`,
   "sign-in": `${READINESS["sign-in"].label}\nA selected server only admits signed-in clients`,
   failed: `${READINESS.failed.label}\nA selected server or path did not answer its check`,
 } satisfies Record<Readiness, string>;
@@ -297,19 +295,25 @@ export function stageLimitError(
 export const START_OVER = {
   running: {
     title: "Stop the running test?",
-    description: "The measurement in progress stops and its results are cleared.",
+    description: "Its measurements are lost.",
     cancel: "Keep running",
     confirm: "Stop test",
   },
   unsaved: {
-    title: "Return to Start?",
-    description: "This result isn’t in History. Clearing it removes it from this screen.",
+    title: "Discard this result?",
+    description: "It is not saved in History.",
+    cancel: "Keep result",
+    confirm: "Discard",
+  },
+  offer: {
+    title: "Save this result?",
+    description: "History is off. Saving turns it on for this browser.",
     cancel: "Cancel",
-    confirm: "Clear result",
+    confirm: "Discard",
   },
   rerun: {
     title: "Replace this result?",
-    description: "History could not save it; a new test replaces it.",
+    description: "History could not save it.",
     cancel: "Keep result",
     confirm: "Run again",
   },
@@ -328,58 +332,49 @@ export const TIP = {
   timeouts:
     "Timeouts\nIdle probes with no reply before their deadline\nA timeout is a missing reply, not packet loss",
   jitter: "Jitter\nMean change between consecutive replies\nTimeouts are left out",
-  noData: "Quiet time\nResults add up intervals with no bytes. These count in the average.",
+  noData: "Quiet time\nIntervals with no bytes, counted in the average",
   noReplies: "No replies\nThese probes timed out; not packet loss",
   addedLatency: "Added latency\nLoaded minus idle median, same server",
-  latencyProfile:
-    "Latency by stage\nThe line spans the fastest to slowest replies. The box spans P10 to P90. The bar marks the median.",
+  latencyProfile: "Latency by stage\nLine: fastest to slowest reply\nBox: P10 to P90\nBar: median",
   latencyMedian: "Median\nHalf the replies were faster, half slower",
   warmup: `Warmup\nOpens connections before each stage\n${SLOW_START_RTTS} round trips to ${WARMUP_CEILING_MS / 1000} s; never counted`,
   testServers: `Test servers\nUp to ${MAX_SELECTED}; their speeds add up\nLatency probes cover all servers when enabled`,
   stageTime: "Duration\nEach stage's planned length\nUp to the servers' limit, 5 min by default",
   lastStage: "Keep at least one stage enabled",
-  bidirectionalStage:
-    "Show bidirectional stage\nAdds a simultaneous download and upload stage. Switch it off on the meter to skip it, or here to remove it.",
+  bidirectionalStage: "Show bidirectional stage\nDownload and upload at the same time",
   earlyFinish:
-    "Early finish\nWaits for at least 52% of each stage. A steady transfer can then finish when the mean’s standard error falls below 0.25%.\nNever after a stall, gap or lost server",
+    "Early finish\nEnds a stage after 52% of its time once the rate is steady\nNever after a stall, gap or lost server",
   rateUnits:
-    "Rate units\nInternet plans usually use bits per second. File transfers often use bytes per second. One byte is eight bits.",
+    "Rate units\nInternet plans use bits, file transfers often bytes\nOne byte is eight bits",
   prefixScale:
-    "Prefix scale\nDecimal steps by 1,000 (k, M, G). Binary steps by 1,024 (Ki, Mi, Gi).",
-  explanations:
-    "Explanations\nOn hover: as the pointer rests on a word or figure\nOn click: only when it is clicked or tapped",
-  wireRate:
-    "Estimated wire rate\nPayload plus the estimated protocol overhead. Inspect a result for the breakdown.",
+    "Prefix scale\nDecimal: steps of 1,000 (k, M, G)\nBinary: steps of 1,024 (Ki, Mi, Gi)",
+  explanations: "Explanations\nWhen these notes appear",
+  wireRate: "Estimated wire rate\nPayload plus the estimated protocol overhead",
   keyShortcuts:
     "Keyboard shortcuts\nS, D, H, R and T act when no field has focus, and Esc stops a test\nTurn off if speech input triggers them",
-  gaugeAuto:
-    "Automatic scale\nThe chart follows the peak. The dial expands low rates, so angles are not percentages of the maximum.",
-  gaugeMax:
-    "Maximum\nSets the upper limit on the chart and dial. Higher rates still count in the result.",
+  gaugeAuto: "Automatic scale\nThe chart and dial follow the peak",
+  gaugeMax: "Maximum\nTop of the chart and dial\nHigher rates still count in the result",
   saveResults: `Save results\nKeeps the newest ${HISTORY_LIMIT.toLocaleString("en-US")} results in this browser\nNothing is uploaded`,
   idleCadence: "Idle interval\nTime between probes before transfers",
   loadedCadence: "Loaded interval\nTime between probes during transfers",
   idleLatencyStage: "Latency stage\nMeasure round trips before transfers",
   loadedLatency:
     "Latency during transfers\nMeasure round trips during each transfer without adding a stage",
-  noTransfer: "Latency during transfers\nSelect a transfer stage to measure latency under load",
   forcedStreams:
     "Streams\nParallel streams per server and direction\nAn exact count opens that many, within browser and server limits",
   forcedStreamCount: `Streams per direction\nOpens this many per server where its limits allow\nWebTransport carries at most ${SESSION_MAX_LANES} per session`,
   autoStreamCount:
     "HTTP/1.1 stream limit\nParallel HTTP/1.1 requests per direction\nHTTP/2 and HTTP/3 choose their own",
-  datagramThroughput:
-    "Datagram throughput\nAdds WebTransport datagrams as a path\nNever resent; expect lower rates than streams",
+  datagramThroughput: "Datagram throughput\nAdds WebTransport datagrams as a path",
   pathEvidence: "HTTP version\nThe HTTP version the browser and the server each saw",
   uploadFeed: "Upload progress\nHow the server reports the upload bytes it received",
-  clientAddress:
-    "Your address\nAs the server saw it: proxy header or socket\nHidden until you press the eye beside it",
+  clientAddress: "Your address\nAs the server saw it",
   serverLoad:
     "Server load\nTests on the server, of the most it admits, when its paths were checked\nPast half of them, they share the bandwidth",
   client: "Client\nThis page's build of the browser client",
   serverInstance: "Server\nEngine version; the instance changes on restart",
-  preflight: "Preflight time includes connection setup and the server response.",
+  preflight: "Check time: connection setup and the server’s answer",
   pathCheckRoundTrip: `${CHECK_ROUND_TRIP}\nMedian round trip while its paths were checked\nThe latency server's stretches each warmup to ten round trips, up to 4 s`,
 } as const;
 
-export const preflightNote = (ms: string) => `Check time ${ms} ms\n${TIP.preflight}`;
+export const preflightNote = (ms: string) => `${TIP.preflight}, ${ms} ms`;

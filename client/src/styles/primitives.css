@@ -396,9 +396,11 @@
   .kv {
     display: grid;
     padding-inline: var(--row-inset);
-    border-top: var(--hairline) solid var(--border);
     font: var(--role-row);
     text-wrap: pretty;
+  }
+  dl.kv {
+    border-top: var(--hairline) solid var(--border);
   }
   .kv > * {
     display: flex;
@@ -431,7 +433,7 @@
   .kv > :is(label, .link-row) {
     flex-wrap: nowrap;
   }
-  .kv:not(.choices) > * + * {
+  dl.kv > * + * {
     border-top: var(--hairline) solid var(--border-subtle);
   }
   /* A locked row dims as one, like a disabled button; a select's own fade would compound it. */

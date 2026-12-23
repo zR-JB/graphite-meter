@@ -2,7 +2,7 @@ import type { App } from "../../app/app";
 import { THEME } from "../../../auth/theme";
 import { reducedMotion } from "../../lib/motion";
 import { batch, computed, effect, onCleanup, signal, untrack, type Signal } from "../../lib/signal";
-import { runAction } from "../../view/words";
+import { runAction, type START_OVER } from "../../view/words";
 import { flip } from "../flip";
 import { activeModal, canFocus, hasFocus, isEditable } from "../kit/focus";
 import { createLive } from "../measure/live";
@@ -43,17 +43,7 @@ const resultOf = (route: Route) =>
   route.kind === "app" && route.workspace.kind === "history" ? (route.workspace.id ?? "") : null;
 
 /** What a route change moves on the spring: the stage and sheets as one surface, or the History panes; null when it applies in place. */
-function moves(
-  current: Route,
-  next: Route,
-  docked: boolean,
-  multiple: boolean,
-): readonly string[] | null {
-  const docks = (route: Route) => {
-    const fit = fitPanels(route, multiple);
-    return docked && fit.kind === "app" ? fit.panels.toSorted().join() : "";
-  };
-  if (docks(next) !== docks(current)) return ["stage", "sheet-left", "sheet-right"];
+function moves(current: Route, next: Route): readonly string[] | null {
   const [from, to] = [resultOf(current), resultOf(next)];
   return from !== null && to !== null && from !== to ? ["history-list", "history-detail"] : null;
 }
@@ -206,7 +196,7 @@ export function createShell(app: App, layout: Layout) {
 
   function commit(next: Route, fromHistory: boolean, wanted?: Focus): void {
     const update = () => apply(next, fromHistory, wanted);
-    const keys = moves(route.peek(), next, docked.peek(), multiple());
+    const keys = moves(route.peek(), next);
     if (!keys) return update();
     flip(update, keys);
   }
@@ -272,7 +262,7 @@ export function createShell(app: App, layout: Layout) {
   }
 
   // Starting over asks first while a run is live or its result unsaved, and a new run first when the result it replaces failed to save.
-  const reset = { open: signal(false), reason: signal<"running" | "unsaved" | "rerun">("running") };
+  const reset = { open: signal(false), reason: signal<keyof typeof START_OVER>("running") };
   const unsavable = () => !!app.run.result.peek() && app.saver.failed.peek();
   function startOver(): void {
     if (workspace.peek() !== "measurement")
@@ -281,7 +271,7 @@ export function createShell(app: App, layout: Layout) {
     if (!running && !(app.run.result.peek() && app.saver.unsaved.peek()))
       return app.run.returnToStart();
     batch(() => {
-      reset.reason.set(running ? "running" : "unsaved");
+      reset.reason.set(running ? "running" : app.saver.canEnable() ? "offer" : "unsaved");
       reset.open.set(true);
     });
   }
@@ -289,6 +279,17 @@ export function createShell(app: App, layout: Layout) {
     reset.open.set(false);
     if (reset.reason.peek() === "rerun") app.run.toggle();
     else app.run.returnToStart();
+  }
+  function saveAndStartOver(): void {
+    const result = app.run.result.peek();
+    reset.open.set(false);
+    app.preferences.set({ resultHistoryPreference: "enabled" });
+    const stop = effect(() => {
+      if (app.saver.unsaved() && !app.saver.failed()) return;
+      queueMicrotask(() => stop());
+      if (!app.saver.failed.peek() && app.run.result.peek() === result)
+        untrack(app.run.returnToStart);
+    });
   }
   function toggleRun(): void {
     const starting = !app.run.running.peek() && !app.run.preparing.peek();
@@ -455,6 +456,7 @@ export function createShell(app: App, layout: Layout) {
     toggleTheme,
     reset,
     confirmStartOver,
+    saveAndStartOver,
     closeLegal,
     legalInvoker: () => legalInvoker,
     /** Renders the location the page loaded with, a named panel taking focus; call once the console is in the page. */

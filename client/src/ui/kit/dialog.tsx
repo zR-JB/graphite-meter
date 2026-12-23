@@ -74,7 +74,7 @@ export function ConfirmDialog(props: {
   description: Child;
   confirm: Child;
   cancel?: Child;
-  alternative?: Child;
+  save?: Child;
   invoker?: () => HTMLElement | null;
   onConfirm: () => void;
   onCancel: () => void;
@@ -98,7 +98,7 @@ export function ConfirmDialog(props: {
           <button class="btn btn-danger btn-solid" type="button" onclick={props.onConfirm}>
             {props.confirm}
           </button>
-          {props.alternative}
+          {props.save}
         </div>
       </div>
     </Dialog>

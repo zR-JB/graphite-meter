@@ -101,9 +101,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
     const id = shownId();
     return table && id !== null ? serverIssues(table, id) : [];
   });
-  // A failed server's missing facts will not arrive.
   const unreachable = computed(() => !issues().length && view()?.readiness === "failed");
-  const unknown = () => (unreachable() ? MISSING : "Known after the check");
 
   const latencyNeeded = computed(() => {
     const frozen = prepared();
@@ -126,11 +124,11 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
   });
   const uploadFeed = () => {
     const shown = target("throughput");
-    if (!shown) return unknown();
+    if (!shown) return MISSING;
     const known = discovery();
     if (shown.transport !== "fetch-stream")
       return `${TRANSPORT.webtransport} over ${describePath(known, "throughput", shown).carrier}`;
-    if (!known) return unknown();
+    if (!known) return MISSING;
     // A fetch upload's feed reaches the discovery origin, whichever origin carries its lanes.
     const socket = feedSocket(known);
     const { carrier } = describePath(known, "throughput", {
@@ -146,7 +144,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
     return (
       probe && {
         ip: probe.clientIp,
-        aside: `IPv${probe.clientIpVersion}, ${probe.clientIpSource === "forwarded" ? "trusted proxy" : "socket peer"}`,
+        aside: `IPv${probe.clientIpVersion}${probe.clientIpSource === "forwarded" ? ", through a proxy" : ""}`,
       }
     );
   });
@@ -256,10 +254,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
       <dd class="list">
         {() => {
           const advertised = items();
-          if (!advertised) return "Waiting for the server";
-          return advertised.length
-            ? advertised.map((item) => <span>{item}</span>)
-            : "None advertised";
+          return advertised?.length ? advertised.map((item) => <span>{item}</span>) : MISSING;
         }}
       </dd>
     </div>
@@ -285,7 +280,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
               </div>
             )}
           </Show>
-          {fact("Name", () => shown()?.name ?? "Waiting for the server")}
+          {fact("Name", () => shown()?.name ?? MISSING)}
           <Show when={shown}>{(server) => fact("Address", () => server().url)}</Show>
           <Show when={() => shown()?.location}>{(where) => fact("Location", where)}</Show>
           <Show when={load}>{(text) => fact("Server load", text, term(TIP.serverLoad))}</Show>
@@ -322,7 +317,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
                   <span>
                     {() => {
                       if (!measured()) return mode() === "live" ? "Not selected" : "Not measured";
-                      return pathSummary(discovery(), role, target(role)) ?? unknown();
+                      return pathSummary(discovery(), role, target(role)) ?? MISSING;
                     }}
                   </span>
                   <Show when={measured}>
@@ -352,7 +347,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
               return evidence(
                 path?.browserProtocol ?? null,
                 path?.probe.protocolNegotiated ?? null,
-                unknown(),
+                MISSING,
               );
             },
             term(TIP.pathEvidence),
@@ -370,7 +365,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
                 CHECK_ROUND_TRIP,
                 () => {
                   const rttMs = facts().latency?.rttMs;
-                  return rttMs == null ? unknown() : fmtLatency(rttMs);
+                  return rttMs == null ? MISSING : fmtLatency(rttMs);
                 },
                 tip(TIP.pathCheckRoundTrip),
               )
@@ -378,7 +373,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
           </Show>
           <div>
             <dt ref={tip(TIP.clientAddress)}>Your address</dt>
-            <Show when={address} fallback={() => <dd>{unknown}</dd>}>
+            <Show when={address} fallback={() => <dd>{MISSING}</dd>}>
               {(known) => (
                 <dd class="secret">
                   <span class="secret-text">

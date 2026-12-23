@@ -58,8 +58,6 @@ export function Dial(props: {
   live: Live;
   away: Read<boolean>;
   lens: Node;
-  /** Stands under the ring until a test starts. */
-  plan: Node;
   wide: Read<boolean>;
 }): HTMLElement {
   const { app, live } = props;
@@ -777,7 +775,6 @@ export function Dial(props: {
       {props.lens}
       {face}
       {footer}
-      {props.plan}
     </div>
   ) as HTMLElement;
 }

@@ -1288,9 +1288,7 @@ impl App {
                 }
             }
             (State::Ended(_), Some(changes)) => Line::styled(changes, palette.text),
-            (State::Warmup, _) => {
-                Line::styled(self.spinner(), palette.accent).and(" Not counted", palette.muted)
-            }
+            (State::Warmup, _) => Line::styled(self.spinner(), palette.accent),
             _ => quiet,
         };
         [value, quiet.fit(usize::from(width))]

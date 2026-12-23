@@ -3,22 +3,20 @@ import type { App } from "../../app/app";
 import { Show } from "../../lib/dom";
 import { reducedMotion, STAGE_MS } from "../../lib/motion";
 import { computed, effect, onCleanup } from "../../lib/signal";
-import { fmtCounted } from "../../view/format";
 import { prepareFlip } from "../flip";
 import { allServersLabel, OUTCOME } from "../../view/words";
-import { Icon } from "../kit/icon";
 import { ServerScope } from "../kit/scope";
 import type { Shell } from "../shell/api";
 import { media, SHORT_SCREEN } from "../shell/layout";
 import { ResultCards, ServerResults } from "./cards";
 import { causeAt } from "./cards-model";
-import { DurationGroup } from "../settings/duration";
 import { RunButton, StageTrack } from "./chips";
 import { LENS } from "./copy";
 import { Dial } from "./dial";
 import { LatencyProfile } from "./lanes";
 import type { Live } from "./live";
 import { measure } from "./paint";
+import { ConnectionKey, TestPlan } from "./plan";
 
 export function GaugePanel(props: { app: App; shell: Shell }): Node {
   const { app } = props;
@@ -59,7 +57,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
     live.latencyEnabled();
     if (!section.isConnected || away.peek()) return;
     if (desktop.peek() || (!ready.peek() && wide.peek())) {
-      const play = prepareFlip(["dial", "choices", "plan", "run", "duration", "lanes", "record"]);
+      const play = prepareFlip(["dial", "choices", "plan", "run", "connection", "lanes", "record"]);
       if (play) queueMicrotask(play);
     } else if (!reducedMotion.peek() && !document.hidden) {
       const entry = section.animate(
@@ -72,27 +70,26 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
 
   section.append(
     <div class={() => (ready() ? "instrument ready" : "instrument")}>
-      <Dial
-        wide={wide}
-        app={app}
-        live={live}
-        away={away}
-        lens={<Lens app={app} live={live} shell={props.shell} />}
-        plan={
-          <Show when={ready}>
-            {() => <DurationGroup app={app} custom={props.shell.customDuration} />}
-          </Show>
-        }
-      />
-      <Show when={live.latencyEnabled}>
+      <Dial wide={wide} app={app} live={live} away={away} lens={<Lens app={app} live={live} />} />
+      <Show when={() => ready() || live.latencyEnabled()}>
         {() => (
           <div class="latency-panel" data-flip="lanes">
-            <LatencyProfile app={app} live={live} away={away} />
+            <Show
+              when={ready}
+              fallback={() => <LatencyProfile app={app} live={live} away={away} />}
+            >
+              {() => <TestPlan app={app} shell={props.shell} />}
+            </Show>
           </div>
         )}
       </Show>
       <div class="station">
-        <StageTrack wide={wide} app={app} live={live} away={away} />
+        <Show
+          when={ready}
+          fallback={() => <StageTrack wide={wide} app={app} live={live} away={away} />}
+        >
+          {() => <ConnectionKey app={app} live={live} shell={props.shell} />}
+        </Show>
         <RunButton app={app} shell={props.shell} />
       </div>
       <div
@@ -108,7 +105,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
 }
 
 /** One lens over a multi-server result: every server together, or one; a running stage has only all servers' rate. */
-function Lens(props: { app: App; live: Live; shell: Shell }): Node {
+function Lens(props: { app: App; live: Live }): Node {
   const { app, live } = props;
   const { run } = app;
   const servers = live.indicated;
@@ -135,36 +132,20 @@ function Lens(props: { app: App; live: Live; shell: Shell }): Node {
     <ServerResults result={run.result} table={run.table} units={live.rateUnits} />
   );
   return (
-    <Show when={() => servers().length > 1} fallback={comparison}>
+    <Show when={() => servers().length > 1 && !live.ready()} fallback={comparison}>
       {() => (
         <div class="server-indicator">
-          <Show
-            when={live.ready}
-            fallback={() => (
-              <ServerScope
-                quiet
-                label={LENS}
-                servers={servers}
-                value={live.lens}
-                onChange={live.showServer}
-                aggregate={() => allServersLabel(servers().length, stayed(), measured())}
-                note={note}
-                issues={issues}
-                disabled={run.running}
-              />
-            )}
-          >
-            {() => (
-              <button
-                type="button"
-                class="btn btn-quiet"
-                onclick={(event) => props.shell.toggle("settings", event.currentTarget)}
-              >
-                <Icon name="server" />
-                {() => fmtCounted(servers().length, "server")}
-              </button>
-            )}
-          </Show>
+          <ServerScope
+            quiet
+            label={LENS}
+            servers={servers}
+            value={live.lens}
+            onChange={live.showServer}
+            aggregate={() => allServersLabel(servers().length, stayed(), measured())}
+            note={note}
+            issues={issues}
+            disabled={run.running}
+          />
           {comparison()}
         </div>
       )}

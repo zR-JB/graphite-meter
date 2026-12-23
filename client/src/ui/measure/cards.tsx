@@ -21,7 +21,7 @@ import {
   type RateUnits,
 } from "../../view/format";
 import { replyTrackMs } from "../../view/scales";
-import { compactStage, LATENCY, PATH, pathLabel, STAGE, TIP, type Word } from "../../view/words";
+import { compactStage, LATENCY, STAGE, TIP, type Word } from "../../view/words";
 import { announce } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { tipGroup } from "../kit/rove";
@@ -64,8 +64,6 @@ function Card(props: {
   strip: () => Node | null;
   ratesOnly?: boolean;
   load?: () => { label: string; value: string } | null;
-  /** The path a waiting stage will take. */
-  path?: Read<{ label: string; value: string } | null>;
 }) {
   const { card, strip, reason, change } = props;
   const stage = card.peek().stage;
@@ -198,13 +196,6 @@ function Card(props: {
             </button>
           )}
         </Show>
-        <Show when={() => props.path?.() ?? null}>
-          {(path) => (
-            <span class="wire">
-              <span class="label">{() => path().label}</span> {() => path().value}
-            </span>
-          )}
-        </Show>
         <Show when={wire}>
           {(shown) => (
             <span class="wire">
@@ -212,7 +203,7 @@ function Card(props: {
                 {CARDS.wire}
               </span>{" "}
               <span class="rate">{() => shown().value}</span>{" "}
-              <span class="delta">{() => shown().overhead} overhead</span>
+              <span class="delta">+{() => shown().overhead}</span>
             </span>
           )}
         </Show>
@@ -694,17 +685,6 @@ export function ResultCards(props: {
           ? { label: LATENCY.loaded.label, value: fmtLatency(loaded) }
           : { label: "Added latency", value: `${fmtAddedMs(added)} ms` };
       },
-      path: computed(() => {
-        if (state() !== "upcoming") return null;
-        const role = stage === "latency" ? "latency" : "throughput";
-        const names = new Set(
-          live.targets().flatMap(({ id }) => {
-            const target = app.servers.views().get(id)?.[role].path?.target;
-            return target ? [pathLabel(target, role)] : [];
-          }),
-        );
-        return names.size ? { label: PATH[role], value: [...names].join(", ") } : null;
-      }),
       reason: computed(() => live.reason(stage)),
       change: computed(() =>
         settled(evidence().status[stage])

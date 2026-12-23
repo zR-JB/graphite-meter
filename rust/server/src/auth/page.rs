@@ -122,7 +122,7 @@ const FACE: &str = concat!(
     r##"<div class="face" aria-hidden="true"><svg viewBox="0 0 120 104"><path class="ticks" d="M23.94 96.06L21.11 98.89M9.98 69.95L6.06 70.73M12.88 40.48L9.19 38.95M31.67 17.60L29.44 14.27M60 9L60 5M88.33 17.60L90.56 14.27M107.12 40.48L110.81 38.95M110.02 69.95L113.94 70.73M96.06 96.06L98.89 98.89"/><defs><path id="ring" d="M28.89 91.11A44 44 0 1 1 91.11 91.11" pathLength="400"/></defs>"##,
     r##"<use href="#ring" class="track idle"/><use href="#ring" class="track down"/><use href="#ring" class="track up"/><use href="#ring" class="track both"/>"##,
     r#"<path class="sweep" d="M28.89 91.11A44 44 0 1 1 91.11 91.11" pathLength="1"/><g class="needle"><circle cx="28.89" cy="91.11" r="5"/></g><path class="lock" d="M54 55v-5a6 6 0 0 1 12 0v5M51.5 55h17v12h-17z"/></svg></div>"#,
-    r#"<h1>Sign in</h1><p>This measurement server is private.</p><p class="host" data-host></p>"#,
+    r#"<h1>Sign in</h1><p class="host" data-host></p>"#,
 );
 
 /// The approval page: an approval to confirm, a refusal, or a login at its client limit.

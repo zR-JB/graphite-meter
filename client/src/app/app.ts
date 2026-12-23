@@ -1,5 +1,4 @@
 // The application, wired once at boot; views read its signals and call its methods.
-import { Population } from "../engine/measure/latency";
 import { planStreams } from "../engine/net/streams";
 import { readPageConfig, createPageSession } from "../engine/net/page";
 import { createServers } from "../engine/net/servers";
@@ -69,9 +68,7 @@ export function createApp() {
   const online = signal(navigator.onLine);
   const latencyPin = signal<string | null>(null);
   const idle = new BucketSeries(IDLE_LIMIT);
-  let idlePopulation = new Population();
   const clearIdle = () => {
-    idlePopulation = new Population();
     idle.clear();
   };
   let idleServer: string | null = null;
@@ -96,10 +93,8 @@ export function createApp() {
           idleServer = id;
           clearIdle();
         }
-        for (const outcome of outcomes) {
-          idlePopulation.observe({ ...outcome, inWindow: true });
-          idle.upsert(idleBucket(outcome.observedAt, outcome.rttMs, outcome.timedOut));
-        }
+        for (const { observedAt, rttMs, timedOut } of outcomes)
+          idle.upsert(idleBucket(observedAt, rttMs, timedOut));
       });
     },
     now: pageMs,
@@ -238,11 +233,10 @@ export function createApp() {
     plannedWarmupMs,
     plannedSegments,
     latencyPin,
-    /** The idle probes between runs; `summary` is a live reading, never a result. */
+    /** The idle probes between runs: a live reading, never a result. */
     idle: {
       buckets: idle.buckets,
       version: idle.version as Read<number>,
-      summary: () => (idle.version(), idlePopulation.summary()),
     },
     boot() {
       if (booted.peek()) return;

@@ -4,6 +4,7 @@ import type { App } from "../../app/app";
 import { markDocument } from "./document";
 import { Show } from "../../lib/dom";
 import { nextFrame } from "../../lib/frame";
+import { reducedMotion } from "../../lib/motion";
 import { insert } from "../../lib/jsx-runtime";
 import { computed, effect, onCleanup, scope, type Read } from "../../lib/signal";
 import { START_OVER } from "../../view/words";
@@ -66,10 +67,30 @@ export function mountConsole(
     const ctl = createShell(app, layout);
     const { shell } = ctl;
 
-    // Only the grid's columns change as a dock opens or a handle moves.
+    // A dock resizes the workspace for real, so nothing in it is stretched and a reversal goes on from where it is.
+    let shown = "";
+    let sliding: Animation | undefined;
     effect(() => {
       const { left, right } = ctl.docks();
-      frame.style.gridTemplateColumns = `${left.column}px minmax(0, 1fr) ${right.column}px`;
+      const columns = `${left.column}px minmax(0, 1fr) ${right.column}px`;
+      const next = `${left.column > 0} ${right.column > 0}`;
+      const now =
+        shown &&
+        next !== shown &&
+        !reducedMotion.peek() &&
+        !document.hidden &&
+        layout.mode.peek() !== "flyout"
+          ? getComputedStyle(frame).gridTemplateColumns
+          : "";
+      shown = next;
+      sliding?.cancel();
+      frame.style.gridTemplateColumns = columns;
+      if (!now) return;
+      const [from, , to] = now.split(" ");
+      sliding = frame.animate(
+        { gridTemplateColumns: [`${from} minmax(0, 1fr) ${to}`, columns] },
+        { duration: 320, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
     });
 
     const { away } = shell;
@@ -83,8 +104,6 @@ export function mountConsole(
         }
         aria-label="Measurement workspace"
         tabindex="-1"
-        data-flip={() => (away() ? undefined : "stage")}
-        data-flip-resize="viewport"
         aria-hidden={() => (away() ? "true" : undefined)}
         inert={() => ctl.flyout() || away()}
       >
@@ -96,7 +115,7 @@ export function mountConsole(
       if (away()) land(measurement);
     });
 
-    const offerHistory = () => ctl.reset.reason() === "unsaved" && app.saver.canEnable();
+    const asking = computed(() => START_OVER[ctl.reset.reason()]);
     insert(frame, [
       <TopBar app={app} shell={shell} ctl={ctl} connectivity={views.connectivity(shell)} />,
       sheet(app, ctl, "settings", "Settings", () => views.settings(shell)),
@@ -104,8 +123,6 @@ export function mountConsole(
         {() => (
           <section
             class="stage history-stage"
-            data-flip="stage"
-            data-flip-resize="viewport"
             inert={ctl.flyout}
             ref={(node) => {
               ctl.elements.history = node;
@@ -120,15 +137,9 @@ export function mountConsole(
       </Show>,
       <Show when={() => ctl.workspace() === "not-found"}>
         {() => (
-          <section
-            class="stage history-stage"
-            data-flip="stage"
-            data-flip-resize=""
-            inert={ctl.flyout}
-          >
+          <section class="stage history-stage" inert={ctl.flyout}>
             <div class="empty-state">
               <h1>Page not found</h1>
-              <p>That client route does not exist.</p>
               <a class="btn btn-accent" href="#/">
                 Return to measurement
               </a>
@@ -147,30 +158,19 @@ export function mountConsole(
       <ConfirmDialog
         open={ctl.reset.open}
         id="reset-confirm"
-        title={() => (offerHistory() ? "Save this result?" : START_OVER[ctl.reset.reason()].title)}
-        description={() =>
-          offerHistory()
-            ? "History is off. Enable it to save this result and future tests in this browser, or clear this result to start over."
-            : START_OVER[ctl.reset.reason()].description
-        }
-        alternative={
-          <Show when={offerHistory}>
+        title={() => asking().title}
+        description={() => asking().description}
+        cancel={() => asking().cancel}
+        confirm={() => asking().confirm}
+        save={
+          <Show when={() => ctl.reset.reason() === "offer"}>
             {() => (
-              <button
-                type="button"
-                class="btn btn-accent"
-                onclick={() => {
-                  ctl.reset.open.set(false);
-                  app.preferences.set({ resultHistoryPreference: "enabled" });
-                }}
-              >
-                Enable history
+              <button type="button" class="btn btn-primary" onclick={ctl.saveAndStartOver}>
+                Save and start over
               </button>
             )}
           </Show>
         }
-        cancel={() => START_OVER[ctl.reset.reason()].cancel}
-        confirm={() => START_OVER[ctl.reset.reason()].confirm}
         onCancel={() => ctl.reset.open.set(false)}
         onConfirm={ctl.confirmStartOver}
       />,
