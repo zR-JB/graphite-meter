@@ -167,7 +167,6 @@ export function speedChange(
   return `${verb} from ${speed(from)} to ${speed(to)} ${rateUnit(units, tier)} at ${fmtDuration(change.atMs)}`;
 }
 
-/** A stage's planned time as the steppers show it: 0.5 s, 45 s, 1 min 30 s, 2 h. */
 export const fmtClock = guarded((ms) => {
   const seconds = Math.round(ms / 1000);
   const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
@@ -177,6 +176,7 @@ export const fmtClock = guarded((ms) => {
     .join(":");
 });
 
+/** A stage's planned time as the steppers show it: 0.5 s, 45 s, 1 min 30 s, 2 h. */
 export const fmtStageTime = guarded((ms) => {
   const seconds = Math.max(0, ms) / 1000;
   return belowMinute(seconds, 1) ? `${Number(fixed(seconds, 1))} s` : fmtDuration(ms);

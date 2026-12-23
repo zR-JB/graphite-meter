@@ -5,7 +5,7 @@ import { STAGES, type Stage } from "../../engine/run/schedule";
 import { For, Show } from "../../lib/dom";
 import { pageMs } from "../../lib/frame";
 import { HANDOFF_OUT_MS, handoff, reducedMotion } from "../../lib/motion";
-import { computed, effect, type Read } from "../../lib/signal";
+import { computed, effect, untrack, type Read } from "../../lib/signal";
 import {
   fmtClock,
   fmtDuration,
@@ -121,7 +121,13 @@ export function Dial(props: {
 
   const liveStage = computed(() => (run.running() || stopped() ? run.stage() : null));
   // While a stage opens and warms up, the finished one's reading stays until the new one has its own.
-  let last: { reading: "rate" | "ms" | null; unit: string; stage: Stage | null } | null = null;
+  type View = {
+    reading: "rate" | "ms" | null;
+    restMs?: number | null;
+    unit: string;
+    stage: Stage | null;
+  };
+  let last: View | null = null;
   const held = computed(() => warming() && reading() === null && !!last?.reading);
   const muted = computed(() => (warming() && !held()) || stopped());
   const restRttMs = computed(() => {
@@ -141,14 +147,11 @@ export function Dial(props: {
     const several = live.indicated().length;
     return several > 1 ? SETUP.several(several) : (live.indicated()[0]?.name ?? "");
   };
-  const view = computed(() => {
+  const view = computed((): View => {
     if (live.ready()) {
       last = null;
-      return {
-        reading: restRttMs() === null ? null : ("ms" as const),
-        unit: restUnit(),
-        stage: null,
-      };
+      const restMs = restRttMs();
+      return { reading: restMs === null ? null : "ms", restMs, unit: restUnit(), stage: null };
     }
     if (held()) return last!;
     const shown = reading();
@@ -164,8 +167,12 @@ export function Dial(props: {
   let scale: Scale = { of: "time", labels: [] };
   const ticks = handoff(
     (): Scale => {
-      if (live.ready())
-        return { of: "time", labels: DIAL_LABELS.map((f) => fmtClock(f * app.plannedMs())) };
+      if (live.ready()) {
+        const ms = app.plannedMs();
+        const tenths = (f: number) => `${Math.round((f * ms) / 100) / 10}${f === 1 ? " s" : ""}`;
+        const time = ms < 10_000 ? tenths : (f: number) => fmtClock(f * ms);
+        return { of: "time", labels: DIAL_LABELS.map(time) };
+      }
       if (held()) return scale;
       const ms = live.msScale();
       const label = (f: number) =>
@@ -210,7 +217,10 @@ export function Dial(props: {
   );
   // A screen reader hears the unanimated value: the receiver's accounting, or the round trip shown.
   const spoken = computed(() => {
-    if (live.ready()) return "";
+    if (live.ready()) {
+      const rtt = restRttMs();
+      return rtt === null ? restName() : `${restName()}, ${fmtMs(rtt)} ${restUnit()}`;
+    }
     const arc = headline();
     if (arc) return `${rate(arc.bytesPerSec)} ${unit()}, ${arcLabel(arc)}`;
     const shown = reading();
@@ -363,6 +373,18 @@ export function Dial(props: {
   let drawn = Number.NaN;
   let lit = false;
   let written = Number.NaN;
+  function write(now: number) {
+    const { reading: shown, restMs } = figure.shown.peek();
+    const unit = units.peek();
+    const amount =
+      shown === "rate"
+        ? toRateUnit(live.down.at(now) + live.up.at(now), unit, unit.tier ?? 0)
+        : (restMs ?? live.completedRtt.peek() ?? live.rtt.at(now));
+    const key = shown === null ? -1 : amount;
+    if (key === written) return;
+    written = key;
+    number.set(shown === null ? MISSING : shown === "ms" ? fmtMs(amount) : fmtSpeed(amount));
+  }
   function draw(now: number): boolean | number {
     const kind = pointing.peek();
     const target =
@@ -389,19 +411,7 @@ export function Dial(props: {
     const on = needle.lit(visible.peek(), motion.peek());
     if (on !== lit) needleLayer.classList.toggle("visible", (lit = on));
     // The figure draws on the cards' frames, so one quantity never reads two values at once.
-    if (!page.waits(now)) {
-      const shown = figure.shown.peek().reading;
-      const unit = units.peek();
-      const amount =
-        shown === "rate"
-          ? toRateUnit(live.down.at(now) + live.up.at(now), unit, unit.tier ?? 0)
-          : (restRttMs.peek() ?? live.completedRtt.peek() ?? live.rtt.at(now));
-      const key = shown === null ? -1 : amount;
-      if (key !== written) {
-        written = key;
-        number.set(shown === null ? MISSING : shown === "ms" ? fmtMs(amount) : fmtSpeed(amount));
-      }
-    }
+    if (!page.waits(now)) write(now);
     // A needle at rest looks for its next move at the drift's pace.
     return turned || (needle.moving(now) || live.active(now) ? drift.rest : false);
   }
@@ -420,10 +430,9 @@ export function Dial(props: {
   });
   effect(() => {
     figure.shown();
-    restRttMs();
     units();
     written = Number.NaN;
-    page.redraw();
+    untrack(() => write(pageMs()));
     wake();
   });
   effect(() => {

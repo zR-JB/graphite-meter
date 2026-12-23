@@ -1219,7 +1219,7 @@
   /* A row's box plot in its hue, each mark placed by percentages of the axis within the marks' margin, edges on whole pixels. */
   .lane-art {
     position: absolute;
-    inset: 0 var(--edge);
+    inset: 0 var(--plot-inset);
     contain: layout style;
     isolation: isolate;
     pointer-events: none;

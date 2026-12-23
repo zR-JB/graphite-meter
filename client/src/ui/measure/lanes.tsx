@@ -85,7 +85,7 @@ export function LatencyProfileView(props: {
   const motion = computed(() => seen() && !reducedMotion());
   // A reading follows the pointer or the keyboard, on one row at a time.
   const reading = signal<{ stage: Stage; metric: Metric } | null>(null);
-  lanes.style.setProperty("--edge", `${EDGE}px`);
+  lanes.style.setProperty("--plot-inset", `${EDGE}px`);
   effect(() => lanes.style.setProperty("--lanes", String(rows().length)));
 
   lanes.append(

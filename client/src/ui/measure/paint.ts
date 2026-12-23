@@ -25,9 +25,6 @@ const pace = (gapMs: number, rest: true | number, base?: { waits(now: number): u
       at = now;
       return false;
     },
-    redraw() {
-      at = Number.NEGATIVE_INFINITY;
-    },
   };
 };
 /** Ten frames a second for all that repaints the page, on the same ones; between them only layers move. */
