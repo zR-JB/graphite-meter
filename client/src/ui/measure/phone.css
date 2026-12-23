@@ -60,7 +60,7 @@
         }
       }
       & .strip {
-        height: calc(var(--plot-h) - 20px - var(--space-1));
+        height: max(64px, var(--plot-h) - 20px - var(--space-1));
       }
     }
     & .card .facts {
@@ -247,20 +247,15 @@
     }
   }
   @media (max-height: 620px) {
+    .compact .card:is(.active, .complete)[data-tone="bidirectional"] .graph {
+      gap: var(--space-1);
+    }
     .compact:not(.short) {
       & .instrument {
         --action-pad: var(--space-2);
       }
       & .record .card {
         padding-top: var(--space-2);
-      }
-      & .instrument .card:is(.active, .complete)[data-tone="bidirectional"] {
-        & .strip {
-          height: calc(var(--plot-h) - var(--space-2));
-        }
-        & .graph {
-          gap: var(--space-1);
-        }
       }
       & .gauge-footer:has(.dial-choices) {
         min-height: 0;
@@ -309,6 +304,13 @@
     }
     & .record .card {
       padding-top: var(--space-2);
+      &.active[data-tone="bidirectional"] {
+        padding-bottom: var(--space-1);
+        row-gap: 2px;
+        & .strip {
+          margin-top: 0;
+        }
+      }
     }
     & .result-value {
       font-size: var(--type-sm);

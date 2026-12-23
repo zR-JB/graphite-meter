@@ -100,25 +100,38 @@ test("the page requires Trusted Types and refuses script it did not make", async
   page.errors.length = 0;
 });
 
-/** A phone's first view shows the current card's figures, `least` of them named, clear of the action pinned below and its chart's scale legible. */
-async function figuresInView(page: Page, ...least: string[]) {
-  for (const [width, height] of [
-    [320, 640],
-    [375, 540],
-    [375, 553],
-    [375, 620],
-    [375, 621],
-    [390, 844],
-  ] as const) {
+const UPRIGHT = [
+  [320, 640],
+  [375, 540],
+  [375, 553],
+  [375, 620],
+  [375, 621],
+  [390, 844],
+] as const;
+const SIDEWAYS = [
+  [568, 320],
+  [640, 360],
+  [740, 360],
+  [844, 390],
+] as const;
+
+/** A phone's first view shows the current card's figures, `least` of them named, clear of the controls and its chart's scale legible. */
+async function figuresInView(
+  page: Page,
+  sizes: readonly (readonly [number, number])[],
+  ...least: string[]
+) {
+  for (const [width, height] of sizes) {
     await page.setViewportSize({ width, height });
     await expect
       .poll(() =>
         page.locator(".results .card[data-current]").all(
           (cards: HTMLElement[], least: string[]) =>
             cards.map((card) => {
-              const shown = [...card.querySelectorAll<HTMLElement>(".facts dd, .wire")].filter(
-                (figure) => figure.getBoundingClientRect().height,
-              );
+              const shown = [
+                ...card.querySelectorAll<HTMLElement>(".facts dd, .wire"),
+                ...document.querySelectorAll<HTMLElement>(".stage-track .chip"),
+              ].filter((figure) => figure.getBoundingClientRect().height);
               return {
                 missing: least.filter(
                   (name) =>
@@ -150,7 +163,7 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await open(page, home.url, {
     config: {
       stages: { bidirectional: true },
-      duration: { downloadMs: 3000 },
+      duration: { downloadMs: 3000, bidirectionalMs: 3000 },
     },
   });
   await ready(page);
@@ -160,7 +173,7 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await expect(page.locator('.results .card[data-tone="download"] .headline .num')).toHaveText(
     /\d/,
   );
-  await figuresInView(page, ".facts dd");
+  await figuresInView(page, UPRIGHT, ".facts dd");
   const { x, y } = await runButton(page, "Stop test").hover();
   await page.click(x, y);
   await expect(phase(page, "aborted")).toHaveCount(1);
@@ -187,11 +200,17 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await runButton(page, "Stop test").click();
   await expect(phase(page, "aborted")).toHaveCount(1);
   await expect(page.locator(".gauge-value")).toHaveText(/^\D*$/);
-  const saved = await run(page);
+  const startedAt = Date.now();
+  await runButton(page, /^(Start test|Run again)$/).click();
+  await expect(phase(page, "bidirectional")).toHaveCount(1, { timeout: 20_000 });
+  await figuresInView(page, SIDEWAYS, ".facts dd");
+  await expect(phase(page, "bidirectional")).toHaveCount(1);
+  const saved = await savedResult(page, startedAt);
   expect(saved.result.outcome).toBe("complete");
-  await figuresInView(page, ".facts dd", ".wire");
+  await expect(phase(page, "complete")).toHaveCount(1);
+  await figuresInView(page, UPRIGHT, ".facts dd", ".wire");
   await page.locator('.dial-choices button[data-tone="bidirectional"]').click();
-  await figuresInView(page, ".facts dd", ".wire");
+  await figuresInView(page, UPRIGHT, ".facts dd", ".wire");
 });
 
 test.chrome("reduced motion still updates every readout and completes", async (page) => {
