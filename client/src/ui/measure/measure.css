@@ -1479,6 +1479,17 @@
       font-variant-numeric: tabular-nums;
     }
   }
+  @container chip (width < 72px) {
+    .chip-row {
+      --switch-thumb: 8px;
+    }
+    .chip-label {
+      font-size: var(--type-sm);
+    }
+    .chip-tag.chip-reading {
+      letter-spacing: -0.03em;
+    }
+  }
   @container plan (width < 480px) {
     .chip {
       padding-inline: var(--space-1);

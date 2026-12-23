@@ -272,17 +272,34 @@
     --action-pad: var(--space-2);
     --face-h: max(186px, 100svh - var(--topbar-h) - 36px);
     --plot-h: clamp(88px, 100svh - 320px, 174px);
-    grid-template-columns: clamp(228px, 40%, 372px) minmax(0, 1fr);
+    grid-template-columns: clamp(204px, 40%, 372px) minmax(0, 1fr);
     gap: var(--space-2) var(--space-4);
     max-width: 960px;
     align-content: start;
     grid-template-areas: "dial record" "key plan" "latency latency";
     grid-template-rows: auto auto auto;
-    &:is(.ready, :has(.run-button.running)) {
+    &:has(.run-button.running) {
       --face-h: max(158px, 100svh - var(--topbar-h) - var(--statusbar-h) - 94px);
-      --plot-h: clamp(72px, 100svh - 276px, 160px);
       & .stage-track {
         align-self: end;
+      }
+      /* The chart takes what the figures leave of the dial's height, so the plan below stays put. */
+      & .record .card[data-current] {
+        display: flex;
+        flex-direction: column;
+        height: var(--face-h);
+        padding-bottom: var(--space-1);
+        gap: 2px;
+        & .strip {
+          flex: 1 1 0;
+          align-self: stretch;
+          height: auto;
+          min-height: 36px;
+          margin-top: 0;
+        }
+        &[data-tone="bidirectional"] .strip {
+          min-height: 64px;
+        }
       }
       & .run-button {
         align-self: end;
@@ -304,21 +321,15 @@
     }
     & .record .card {
       padding-top: var(--space-2);
-      &.active[data-tone="bidirectional"] {
-        padding-bottom: var(--space-1);
-        row-gap: 2px;
-        & .strip {
-          margin-top: 0;
-        }
-      }
     }
     & .result-value {
       font-size: var(--type-sm);
     }
   }
   .compact.short .instrument.ready {
-    grid-template-areas: "dial latency" "key plan";
-    grid-template-rows: auto auto;
+    --face-h: max(204px, 100svh - var(--topbar-h) - var(--statusbar-h) - 24px);
+    grid-template-areas: "dial plan" "dial key" "dial latency";
+    grid-template-rows: auto auto 1fr;
   }
   .wide.tablet .instrument {
     grid-template-columns: minmax(222px, 39%) minmax(0, 1fr);
