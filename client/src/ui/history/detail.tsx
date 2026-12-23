@@ -19,6 +19,7 @@ import {
   POPULATION,
   transportLabel,
 } from "../../view/words";
+import { fact } from "../kit/fact";
 import { Icon } from "../kit/icon";
 import { tipGroup } from "../kit/rove";
 import { ServerScope } from "../kit/scope";
@@ -139,17 +140,8 @@ export function ResultDetail(props: {
   const table = grid(result);
   const title = `result-${encodeURIComponent(record.id)}-title`;
 
-  const fact = (label: string, value: string, aside = "", hint?: string) => (
-    <div>
-      <dt ref={hint ? tip(hint) : undefined}>{label}</dt>
-      <dd>
-        {value}
-        {aside && <span class="aside">{aside}</span>}
-      </dd>
-    </div>
-  );
   const pathFact = (role: Role, { value, aside }: typeof UNMEASURED) =>
-    fact(PATH[role], value, aside, PATH_TIP[role]);
+    fact(PATH[role], value, tip(PATH_TIP[role]), aside);
 
   const inspected = signal("");
   const showServer = (id: string) =>
