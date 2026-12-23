@@ -29,13 +29,15 @@ runs:
     - name: Cache Firefox
       if: inputs.browser == 'firefox' && github.ref == 'refs/heads/main'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with: &firefox
+      with:
         path: ${{ runner.temp }}/firefox
         key: firefox-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-${{ inputs.firefox-sha256 }}
     - name: Restore cached Firefox
       if: inputs.browser == 'firefox' && github.ref != 'refs/heads/main'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with: *firefox
+      with:
+        path: ${{ runner.temp }}/firefox
+        key: firefox-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-${{ inputs.firefox-sha256 }}
     - id: firefox
       name: Install Firefox
       if: inputs.browser == 'firefox'
