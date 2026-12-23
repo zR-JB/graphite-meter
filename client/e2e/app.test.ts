@@ -136,6 +136,11 @@ async function figuresInView(
         page.locator(".results .card[data-current]").all(
           (cards: HTMLElement[], least: string[]) =>
             cards.map((card) => {
+              const range = '.card[data-tone="latency"] .facts > :nth-child(2) .figure';
+              document
+                .querySelector<HTMLElement>(`.results ${range}`)
+                ?.style.setProperty("inline-size", `${"< 0.1 to 129.0 ms".length}ch`);
+              const key = document.querySelector(".run-button")!.getBoundingClientRect();
               const shown = [
                 ...card.querySelectorAll<HTMLElement>(".facts dd, .wire"),
                 ...document.querySelectorAll<HTMLElement>(".stage-track .chip"),
@@ -148,16 +153,35 @@ async function figuresInView(
                 covered: shown
                   .filter((figure) => {
                     const box = figure.getBoundingClientRect();
-                    return !figure.contains(
-                      document.elementFromPoint(box.x + box.width / 2, box.bottom - 4),
+                    const underKey =
+                      box.left < key.right &&
+                      box.right > key.left &&
+                      box.top < key.bottom &&
+                      box.bottom > key.top - 7;
+                    return (
+                      underKey ||
+                      !figure.contains(
+                        document.elementFromPoint(box.x + box.width / 2, box.bottom - 4),
+                      )
                     );
                   })
                   .map((figure) => figure.innerText),
-                crowded: [...card.querySelectorAll<HTMLElement>(".value-axis > *")]
+                crowded: [
+                  ...card.querySelectorAll<HTMLElement>(
+                    ".value-axis > *, .facts dt, .facts .figure",
+                  ),
+                ]
                   .filter((label) => label.checkVisibility({ visibilityProperty: true }))
                   .map((label) => label.getBoundingClientRect())
                   .some((a, i, all) =>
-                    all.some((b, j) => j > i && a.top < b.bottom && b.top < a.bottom),
+                    all.some(
+                      (b, j) =>
+                        j > i &&
+                        a.top < b.bottom &&
+                        b.top < a.bottom &&
+                        a.left < b.right &&
+                        b.left < a.right,
+                    ),
                   ),
               };
             }),
@@ -198,7 +222,7 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   }
   await runButton(page, "Start test").click();
   await expect(phase(page, "latency")).toHaveCount(1, { timeout: 10_000 });
-  await figuresInView(page, SIDEWAYS, ".facts dd");
+  await figuresInView(page, [...SIDEWAYS, [320, 540], [320, 640], [340, 621]], ".facts dd");
   await expect(phase(page, "latency")).toHaveCount(1);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(phase(page, "download")).toHaveCount(1, { timeout: 10_000 });
