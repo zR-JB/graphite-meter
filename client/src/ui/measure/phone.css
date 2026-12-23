@@ -283,7 +283,6 @@
       & .stage-track {
         align-self: end;
       }
-      /* The chart takes what the figures leave of the dial's height, so the plan below stays put. */
       & .record .card[data-current] {
         display: flex;
         flex-direction: column;

@@ -143,7 +143,7 @@ async function figuresInView(
                   .filter((figure) => {
                     const box = figure.getBoundingClientRect();
                     return !figure.contains(
-                      document.elementFromPoint(box.x + box.width / 2, box.bottom - 1),
+                      document.elementFromPoint(box.x + box.width / 2, box.bottom - 4),
                     );
                   })
                   .map((figure) => figure.innerText),
