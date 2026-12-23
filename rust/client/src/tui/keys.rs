@@ -35,6 +35,7 @@ pub enum Action {
     Details,
     Help,
     Stage,
+    Duration,
     Latency,
     Gauge,
     Recheck,
@@ -133,9 +134,10 @@ pub const HELP: Binding = Binding::new(&[char('?')], Action::Help, "?", "keys");
 const STAGES: Binding = Binding::new(
     &[char('1'), char('2'), char('3'), char('4')],
     Action::Stage,
-    "stage number",
-    "toggle stage",
+    "1 to 4",
+    "switch stages",
 );
+const DURATION: Binding = Binding::new(&[char('t')], Action::Duration, "t", "test length");
 const GAUGE: Binding = Binding::new(&[LEFT, RIGHT], Action::Gauge, "←→", "gauge result");
 const LATENCY: Binding = Binding::new(&[char('l')], Action::Latency, "l", "latency server");
 const RECHECK: Binding = Binding::new(&[char('v')], Action::Recheck, "v", "check the server again");
@@ -183,6 +185,7 @@ pub const CONSOLE: &[Binding] = &[
     SETTINGS,
     DETAILS,
     STAGES,
+    DURATION,
     LATENCY,
     GAUGE,
     RECHECK,

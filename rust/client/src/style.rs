@@ -123,6 +123,14 @@ impl Palette {
         self.canvas
     }
 
+    pub fn key(&self, hovered: bool) -> Style {
+        let ink = self.accent.fg.unwrap_or(self.canvas);
+        Style {
+            bg: Some(mix(ink, self.canvas, if hovered { 0.85 } else { 1.0 })),
+            ..Style::fg(self.canvas)
+        }
+    }
+
     pub fn stage(&self, stage: Stage) -> Style {
         Style::fg(STAGES[stage.index()][usize::from(self.dark)])
     }

@@ -25,7 +25,7 @@ use crate::{
     net::approval,
     report,
     style::Palette,
-    text::{self, Line, Profile, Style},
+    text::{self, Line, Profile},
 };
 use crossterm::event::{
     Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
@@ -173,6 +173,8 @@ pub struct App {
     /// Whether keys are a late OSC 11 answer, which starts as Alt+].
     answering: bool,
     setup: Setup,
+    /// The lengths the presets replaced, which the length key comes back to.
+    custom: Option<settings::Lengths>,
     live: run::Live,
     toast: Option<Toast>,
     held: Option<Held>,
@@ -213,6 +215,7 @@ impl App {
             overlay: Overlay::None,
             answering: false,
             setup: Setup::default(),
+            custom: None,
             live: run::Live::default(),
             toast: None,
             held: None,
@@ -546,6 +549,7 @@ impl App {
                     self.switch(stage);
                 }
             }
+            Action::Duration => self.next_length(),
             Action::Latency => self.next_latency_server(),
             Action::Gauge => self.change_reading(key.step()),
             Action::Recheck => {
@@ -569,7 +573,7 @@ impl App {
     }
 
     fn switch(&mut self, stage: Stage) {
-        if self.running() || !self.stage_controls().contains(&stage) {
+        if self.running() {
             return;
         }
         self.change_setting(Row::Stage(stage), Action::Toggle, 1);
@@ -688,7 +692,7 @@ impl App {
     fn offers(&self, action: Action) -> bool {
         match action {
             Action::Stop => self.running(),
-            Action::Start | Action::Stage => !self.running(),
+            Action::Start | Action::Stage | Action::Duration => !self.running(),
             Action::Latency => {
                 self.latency_server().is_some() && self.view.participants().nth(1).is_some()
             }
@@ -746,16 +750,12 @@ impl App {
         self.view.servers.iter().map(label).collect()
     }
 
-    /// A key and what it does as a bar's cap: the key on a raised plate, its deed beside it.
     fn cap(&self, key: &str, does: &str, hovered: bool) -> Line {
-        let plate = Style {
-            bg: Some(if hovered {
-                self.palette.selected
-            } else {
-                self.palette.raised
-            }),
-            ..self.palette.text
+        let ink = if hovered {
+            self.palette.text
+        } else {
+            self.palette.muted
         };
-        Line::styled(format!(" {key} "), plate).and(format!(" {does}"), self.palette.muted)
+        Line::styled(key, self.palette.text).and(format!(" {does}"), ink)
     }
 }

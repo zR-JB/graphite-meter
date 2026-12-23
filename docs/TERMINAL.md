@@ -131,7 +131,8 @@ graphite-meter-client --url https://meter.example.com --stages download --skip-l
 ## Console
 
 Click a transfer result or scroll over the gauge
-to choose its reading. Hold Shift to select text. **Next test** changes leave the displayed result intact.
+to choose its reading. Hold Shift to select text. Switching stages or the
+test length leaves the displayed result intact.
 
 The console starts with the command-line choices. In Settings, **Latency during transfers** controls
 loaded probes independently of the **Latency** stage. Enable both to see added latency.
@@ -139,7 +140,8 @@ loaded probes independently of the **Latency** stage. Enable both to see added l
 | Where | Keys | Action |
 | --- | --- | --- |
 | Console | Enter, Space, r | Start or rerun. During a test use Esc, Space or r to stop. |
-| Console | 1, 2, 3, 4 | Toggle a visible stage. Enable Bidirectional in Settings with Space. |
+| Console | 1, 2, 3, 4 | Switch a stage on or off for the next test. |
+| Console | t | Next test length: Short, Medium, Long or your own. |
 | Console | ← →, l, v | Cycle transfer results, change the displayed latency server, recheck the server. |
 | Console | s, d, ? | Settings, Details, Keys. Esc closes the panel. |
 | Settings | ↑ ↓ or k j or Tab, ← → | Move focus, change a value. |

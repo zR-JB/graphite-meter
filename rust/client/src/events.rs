@@ -120,7 +120,6 @@ pub struct Point {
     pub at: Duration,
     /// The mean of the merged values; none for a gap.
     pub value: Option<f64>,
-    pub low: f64,
     pub peak: f64,
     pub count: u32,
 }
@@ -143,7 +142,7 @@ impl Series {
         {
             last.count += 1;
             last.value = Some(mean + (value - mean) / f64::from(last.count));
-            (last.low, last.peak) = (last.low.min(value), last.peak.max(value));
+            last.peak = last.peak.max(value);
             return;
         }
         if self.points.len() == POINTS {
@@ -153,7 +152,6 @@ impl Series {
         self.points.push(Point {
             at,
             value,
-            low: peak,
             peak,
             count: 1,
         });
@@ -165,7 +163,7 @@ impl Series {
         for index in 0..kept {
             let mut point = self.points[2 * index];
             if let Some(next) = self.points.get(2 * index + 1) {
-                (point.low, point.peak) = (point.low.min(next.low), point.peak.max(next.peak));
+                point.peak = point.peak.max(next.peak);
                 point.value = match (point.value, next.value) {
                     (Some(mean), Some(other)) => {
                         let (count, others) = (f64::from(point.count), f64::from(next.count));

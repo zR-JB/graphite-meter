@@ -415,6 +415,7 @@ mod tests {
             stage_limit,
             idle_rtt,
             ip_family: IpFamily::V4,
+            load: None,
         };
         let (id, name) = (ServerId::parse(name).unwrap(), name.to_uppercase());
         let path = failure.map_or(Ok(paths), Err);
@@ -424,6 +425,7 @@ mod tests {
             location: String::new(),
             origin,
             offered: None,
+            version: None,
             path,
         }
     }

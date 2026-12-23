@@ -12,9 +12,7 @@ use std::cell::RefCell;
 const CELL: (f64, f64) = (9.0, 20.0);
 const START: f64 = 225.0;
 const TURN: f64 = 270.0;
-const MARGIN: u16 = 6;
-const BAND: f64 = 0.08;
-const TRACK: f64 = 0.03;
+const BAND: f64 = 0.1;
 const BEAD: f64 = 0.16;
 
 pub struct Arc {
@@ -31,7 +29,6 @@ pub enum Track {
 pub struct Dial {
     pub arc: Option<Arc>,
     pub track: Track,
-    pub ticks: [String; 5],
     pub label: Line,
     pub value: String,
     pub unit: String,
@@ -39,7 +36,7 @@ pub struct Dial {
 }
 
 /// A ring is drawn in at least this area. A smaller dial shows only its readout.
-pub const SMALLEST: (u16, u16) = (40, 14);
+pub const SMALLEST: (u16, u16) = (24, 9);
 
 /// Keeps the ring's centre, sizes and the dots within its reach for one area. Only a resize changes them.
 pub struct Ring {
@@ -47,7 +44,6 @@ pub struct Ring {
     cx: f64,
     cy: f64,
     radius: f64,
-    band: f64,
     bead: f64,
     dots: Vec<RingDot>,
 }
@@ -59,8 +55,6 @@ struct RingDot {
     py: f64,
     fraction: f64,
     in_band: bool,
-    on_track: bool,
-    tick: Option<usize>,
 }
 
 impl Ring {
@@ -71,32 +65,13 @@ impl Ring {
 
     fn new(area: Rect) -> Self {
         let (w, h) = (
-            f64::from(area.width - 2 * MARGIN) * CELL.0,
-            f64::from(area.height - 3) * CELL.1,
+            f64::from(area.width) * CELL.0,
+            f64::from(area.height) * CELL.1,
         );
-        let radius = (w / 2.0 - 8.0).min((h - 12.0) / (1.0 + std::f64::consts::FRAC_1_SQRT_2));
-        // The label over the crown, the ring, and the note two rows under its ends stand centred in the area.
-        let tall = CELL.1 + radius * (1.0 + std::f64::consts::FRAC_1_SQRT_2) + 16.0 + 2.0 * CELL.1;
-        let top = ((f64::from(area.height) * CELL.1 - tall) / 2.0 / CELL.1)
-            .floor()
-            .max(0.0)
-            * CELL.1;
-        let (cx, cy) = (
-            f64::from(area.width) * CELL.0 / 2.0,
-            top + CELL.1 + radius + 8.0,
-        );
-        let (band, track, bead) = (
-            (radius * BAND).max(9.0),
-            (radius * TRACK).max(4.5),
-            (radius * BEAD).max(14.0),
-        );
-        let ticks: Vec<_> = (0..9)
-            .map(|tick| {
-                (START - f64::from(tick) / 8.0 * TURN)
-                    .to_radians()
-                    .sin_cos()
-            })
-            .collect();
+        let tall = 1.0 + std::f64::consts::FRAC_1_SQRT_2;
+        let radius = (w / 2.0).min(h / tall) - 7.0;
+        let (cx, cy) = (w / 2.0, (h - radius * tall) / 2.0 + radius);
+        let (band, bead) = ((radius * BAND).max(14.0), (radius * BEAD).max(18.0));
         let (across, down) = Dots::new(area).size();
         let mut dots = Vec::new();
         for y in 0..down {
@@ -107,15 +82,10 @@ impl Ring {
                 );
                 let (dx, dy) = (px - cx, cy - py);
                 let distance = dx.hypot(dy) - radius;
-                if distance.abs() > bead.max(radius * 0.2) {
+                if distance.abs() > bead {
                     continue;
                 }
                 let fraction = (START - dy.atan2(dx).to_degrees()).rem_euclid(360.0) / TURN;
-                let tick = ticks.iter().position(|&(sin, cos)| {
-                    let (along, across) = (dx * cos + dy * sin, (dy * cos - dx * sin).abs());
-                    let from = radius + band / 2.0 + 4.0;
-                    (from..=from + radius * 0.07).contains(&along) && across <= 2.4
-                });
                 dots.push(RingDot {
                     x: x as isize,
                     y: y as isize,
@@ -123,8 +93,6 @@ impl Ring {
                     py,
                     fraction,
                     in_band: distance.abs() <= band / 2.0,
-                    on_track: fraction <= 1.0 && distance.abs() <= track / 2.0,
-                    tick,
                 });
             }
         }
@@ -133,7 +101,6 @@ impl Ring {
             cx,
             cy,
             radius,
-            band,
             bead,
             dots,
         }
@@ -154,11 +121,10 @@ pub fn draw(
 ) {
     let mut kept = ring.borrow_mut();
     let ring = Ring::for_area(area, &mut kept);
-    let (cx, cy, radius, band) = (ring.cx, ring.cy, ring.radius, ring.band);
     let head = dial
         .arc
         .as_ref()
-        .map(|arc| ring.point(arc.to.clamp(0.0, 1.0), radius));
+        .map(|arc| ring.point(arc.to.clamp(0.0, 1.0), ring.radius));
     let reach = ring.bead / 2.0;
     let mut dots = Dots::new(area);
     for dot in &ring.dots {
@@ -190,17 +156,10 @@ pub fn draw(
                 })
             }
             _ if let Track::Solid(color) = dial.track
-                && dot.on_track =>
+                && dot.in_band
+                && dot.fraction <= 1.0 =>
             {
                 Some((color, 1))
-            }
-            _ if let Some(tick) = dot.tick => {
-                let style = if tick % 2 == 0 {
-                    palette.muted
-                } else {
-                    palette.border
-                };
-                style.fg.map(|color| (color, 2))
             }
             _ => None,
         };
@@ -209,42 +168,12 @@ pub fn draw(
         }
     }
     canvas.dots(&dots);
-    let middle = area.y + (cy / CELL.1) as u16;
-    let point = |fraction, reach| ring.point(fraction, reach);
-    // The labels sit beyond the ticks, the half's over the crown and the others beside their ticks.
-    for (index, tick) in dial.ticks.iter().enumerate() {
-        let (lx, ly) = point(
-            index as f64 / 4.0,
-            radius + band / 2.0 + radius * 0.17 + 4.0,
-        );
-        let text = Line::styled(tick, palette.muted);
-        let width = text.width() as f64;
-        let column = match index {
-            2 => lx / CELL.0 - width / 2.0,
-            _ if lx < cx => lx / CELL.0 - width + 0.5,
-            _ => lx / CELL.0 - 0.5,
-        };
-        let row = (ly / CELL.1).floor().clamp(0.0, f64::from(area.height - 2));
-        let column = column.round().clamp(0.0, f64::from(area.width) - width);
-        canvas.line(
-            area.x + column as u16,
-            area.y + row as u16,
-            width as u16,
-            &text,
-        );
-    }
     stack(
         canvas,
-        Rect::new(area.x, middle.saturating_sub(3), area.width, 7),
+        area,
+        area.y + (ring.cy / CELL.1) as u16,
         palette,
         dial,
-    );
-    let under = ((cy + radius * std::f64::consts::FRAC_1_SQRT_2) / CELL.1).ceil() as u16 + 1;
-    canvas.center(
-        area.x,
-        (area.y + under).min(area.bottom() - 1),
-        area.width,
-        &dial.note,
     );
 }
 
@@ -252,6 +181,10 @@ pub fn draw(
 pub fn readout(canvas: &mut Canvas, area: Rect, palette: &Palette, dial: &Dial) {
     let unit = Line::styled(&dial.unit, palette.muted);
     let end = canvas.line(area.x, area.y, area.width, &dial.label);
+    if dial.value.is_empty() && area.height > 1 {
+        canvas.line(area.x, area.y + 1, area.width, &unit);
+        return;
+    }
     if area.height < 4 {
         let value = Line::styled(&dial.value, palette.value)
             .and(" ", Style::default())
@@ -285,19 +218,19 @@ fn value_style(palette: &Palette, dial: &Dial) -> Style {
     }
 }
 
-fn stack(canvas: &mut Canvas, area: Rect, palette: &Palette, dial: &Dial) {
-    canvas.center(area.x, area.y, area.width, &dial.label);
-    let style = value_style(palette, dial);
-    for (row, figure) in (2..).zip(figures(&dial.value)) {
-        canvas.center(
-            area.x,
-            area.y + row,
-            area.width,
-            &Line::styled(figure, style),
-        );
-    }
+fn stack(canvas: &mut Canvas, area: Rect, middle: u16, palette: &Palette, dial: &Dial) {
+    let mut put = |y, line: &Line| canvas.center(area.x + 3, y, area.width - 6, line);
     let unit = Line::styled(&dial.unit, palette.muted);
-    canvas.center(area.x, area.y + 6, area.width, &unit);
+    if dial.value.is_empty() {
+        put(middle - 1, &dial.label);
+        return put(middle, &unit);
+    }
+    let apart = u16::from(area.height >= 13);
+    put(middle - 3 - apart, &dial.label);
+    for (y, figure) in (middle - 2..).zip(figures(&dial.value)) {
+        put(y, &Line::styled(figure, value_style(palette, dial)));
+    }
+    put(middle + 1 + apart, &unit);
 }
 
 /// Draws `text` in figures three rows tall with heavy lines, a cell between them. Characters without one are skipped.

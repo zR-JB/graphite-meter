@@ -20,6 +20,22 @@ use std::{num::NonZero, ops::RangeInclusive, time::Duration};
 use unicode_width::UnicodeWidthChar;
 
 const MAX_TEXT: usize = 4096;
+/// The warmup and each stage's time.
+pub(super) type Lengths = (Duration, [Duration; 4]);
+/// The browser's presets (`client/src/app/preferences.ts`).
+const LENGTHS: [(&str, Lengths); 3] = [
+    ("Short", lengths(600, 2_500, 5_000)),
+    ("Medium", lengths(800, 4_000, 10_000)),
+    ("Long", lengths(1_200, 6_000, 20_000)),
+];
+
+const fn lengths(warmup: u64, idle: u64, transfer: u64) -> Lengths {
+    let transfer = Duration::from_millis(transfer);
+    (
+        Duration::from_millis(warmup),
+        [Duration::from_millis(idle), transfer, transfer, transfer],
+    )
+}
 
 impl App {
     pub(super) fn change_setting(&mut self, row: Row, action: Action, step: isize) -> Vec<Effect> {
@@ -47,6 +63,20 @@ impl App {
             self.recheck_soon();
         }
         Vec::new()
+    }
+
+    pub(super) fn next_length(&mut self) {
+        let now = (self.config.warmup, self.config.durations);
+        let at = LENGTHS.iter().position(|&(_, preset)| preset == now);
+        if at.is_none() {
+            self.custom = Some(now);
+        }
+        let next = at.map_or(0, |at| at + 1);
+        let custom = self.custom.map(|own| ("Custom", own));
+        let (name, lengths) = LENGTHS.get(next).copied().or(custom).unwrap_or(LENGTHS[0]);
+        (self.config.warmup, self.config.durations) = lengths;
+        self.notify(Line::styled(name, self.palette.text));
+        self.recheck_soon();
     }
 
     /// A click on row `index`: the first focuses it, a second does what space does.
@@ -94,6 +124,7 @@ impl App {
                     servers,
                     ..Config::default()
                 };
+                self.custom = None;
                 self.notify(Line::styled(
                     "Settings reset to their defaults.",
                     self.palette.muted,

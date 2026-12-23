@@ -1,143 +1,139 @@
-//! Draws a stage's traces in braille: the rate as a line, the replies as one bar a cell, fastest to slowest.
-use super::paint::{Canvas, Dots};
+//! Draws a stage's traces as columns of blocks: a bright edge at the value, the area under it filled in a deeper tone.
+use super::paint::Canvas;
 use crate::{
     events::Point,
+    style::mix,
     text::{Color, Line, Style},
 };
 use ratatui_core::layout::Rect;
 
-/// Draws `points` over `window` seconds as a line up to `head`, its tip in `tip`, the area under it fading into `field`.
-pub fn line(
+const EIGHTHS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+
+/// A trace's scale in its own unit, its window in seconds, and the color of its edge over the canvas's.
+pub struct Scale {
+    pub top: f64,
+    pub window: (f64, f64),
+    pub color: Color,
+    pub canvas: Color,
+}
+
+impl Scale {
+    fn body(&self) -> Color {
+        mix(self.color, self.canvas, 0.28)
+    }
+
+    /// How many eighths of a row `value` fills in `rows`, at least one.
+    fn eighths(&self, value: f64, rows: u16) -> u16 {
+        let share = (value / self.top).clamp(0.0, 1.0);
+        ((share * f64::from(rows) * 8.0).round() as u16).max(1)
+    }
+}
+
+/// Draws the rate through `points` as each column's mean, on to `head`; hanging from the top when `downward`.
+pub fn rate(
     canvas: &mut Canvas,
     area: Rect,
     points: &[Point],
     head: Option<(f64, f64)>,
-    (top, window): (f64, (f64, f64)),
-    (color, tip, field): (Color, Color, Color),
+    scale: &Scale,
     downward: bool,
 ) {
-    let mut dots = Dots::new(area);
-    let (across, down) = dots.size();
-    let span = (window.1 - window.0).max(f64::EPSILON);
-    let height = |value: f64| {
-        let share = (value / top).clamp(0.0, 1.0);
-        (down - 1) as isize - (share * (down - 1) as f64).round() as isize
-    };
-    let row = |y| if downward { (down - 1) as isize - y } else { y };
+    const SAMPLES: usize = 4;
+    let (from, to) = scale.window;
+    let step = (to - from).max(f64::EPSILON) / (f64::from(area.width) * SAMPLES as f64);
     let last = points
         .last()
         .map_or(f64::NEG_INFINITY, |point| point.at.as_secs_f64());
     let head = head.filter(|&(at, _)| at > last);
-    let (mut next, mut previous, mut tipped) = (0, None::<isize>, None);
-    // Tracks each cell column's highest dot of the line.
-    let mut crests = vec![None::<isize>; usize::from(area.width)];
-    for x in 0..across {
-        let at = window.0 + (x as f64 + 0.5) / across as f64 * span;
+    let mut next = 0;
+    let mut value = |at: f64| {
         while next < points.len() && points[next].at.as_secs_f64() <= at {
             next += 1;
         }
-        let before = next.checked_sub(1).map(|index| &points[index]);
-        let value = match (before, points.get(next)) {
-            (Some(before), _) if before.value.is_none() => None,
-            (Some(before), Some(after)) => {
-                Some(between(before, after.at.as_secs_f64(), after.value, at))
-            }
-            (Some(before), None) => match head {
-                Some((head_at, head_value)) if at <= head_at => {
-                    Some(between(before, head_at, Some(head_value), at))
-                }
-                _ if at <= last + span / across as f64 => before.value,
-                _ => None,
-            },
-            (None, _) => None,
-        };
-        let Some(value) = value else {
-            previous = None;
-            continue;
-        };
-        let y = height(value);
-        let crest = &mut crests[x / 2];
-        *crest = Some(crest.map_or(y, |crest| crest.min(y)));
-        // A steep step fills the column between, so the line stays whole.
-        let from = previous.map_or(y, |previous| {
-            if (previous - y).abs() > 1 {
-                previous
-            } else {
-                y
-            }
+        let before = &points[next.checked_sub(1)?];
+        let start = (before.at.as_secs_f64(), before.value?);
+        let end = points.get(next).map_or(head, |after| {
+            Some((after.at.as_secs_f64(), after.value.unwrap_or(start.1)))
         });
-        for dot in from.min(y)..=from.max(y) {
-            dots.set(x as isize, row(dot), color, 1);
+        match end {
+            Some(end) if at <= end.0 => {
+                let share = (at - start.0) / (end.0 - start.0).max(f64::EPSILON);
+                Some(start.1 + (end.1 - start.1) * share)
+            }
+            _ => (at <= last + step * SAMPLES as f64).then_some(start.1),
         }
-        (previous, tipped) = (Some(y), Some((x, y)));
-    }
-    if let Some((x, y)) = tipped.filter(|_| head.is_some()) {
-        dots.set(x as isize, row(y), tip, 2);
-    }
-    let rows = area.height;
-    for (column, crest) in crests.iter().enumerate() {
-        let Some(crest) = *crest else { continue };
-        let first = (crest / 4 + isize::from(crest % 4 > 1)) as u16;
-        for offset in first..rows {
-            let share = 0.03 + 0.10 * (1.0 - f64::from(offset) / f64::from(rows));
-            let y = if downward { rows - 1 - offset } else { offset };
-            let cell = Rect::new(area.x + column as u16, area.y + y, 1, 1);
-            canvas.fill(cell, crate::style::mix(color, field, share));
-        }
-    }
-    canvas.trace(&dots);
-}
-
-fn between(before: &Point, after_at: f64, after: Option<f64>, at: f64) -> f64 {
-    let (from, to) = (before.at.as_secs_f64(), after_at);
-    match (before.value, after) {
-        (Some(a), Some(b)) if to > from => {
-            a + (b - a) * ((at - from) / (to - from)).clamp(0.0, 1.0)
-        }
-        (Some(a), _) => a,
-        _ => 0.0,
-    }
-}
-
-/// Draws `points` as one bar a cell from fastest to slowest, scaled to `top`; a bar past it ends in an arrowhead.
-pub fn bars(
-    canvas: &mut Canvas,
-    area: Rect,
-    points: &[Point],
-    (top, window): (f64, (f64, f64)),
-    color: Color,
-) {
-    let mut dots = Dots::new(area);
-    let (_, down) = dots.size();
-    let span = (window.1 - window.0).max(f64::EPSILON);
-    let cells = usize::from(area.width);
-    let mut ranges = vec![None::<(f64, f64)>; cells];
-    for point in points.iter().filter(|point| point.value.is_some()) {
-        let share = (point.at.as_secs_f64() - window.0) / span;
-        let Some(range) = ranges.get_mut((share * cells as f64).floor().max(0.0) as usize) else {
-            continue;
-        };
-        let (low, high) = range.get_or_insert((point.low, point.peak));
-        (*low, *high) = (low.min(point.low), high.max(point.peak));
-    }
-    let row = |value: f64| {
-        (down - 1) as isize - ((value / top).clamp(0.0, 1.0) * (down - 1) as f64).round() as isize
     };
-    let mut over = Vec::new();
-    for (cell, range) in ranges.iter().enumerate() {
-        let Some(&(low, high)) = range.as_ref() else {
+    for column in 0..area.width {
+        let first = usize::from(column) * SAMPLES;
+        let samples =
+            (first..first + SAMPLES).filter_map(|x| value(from + (x as f64 + 0.5) * step));
+        let (sum, count) = samples.fold((0.0, 0), |(sum, count), value| (sum + value, count + 1));
+        if count > 0 {
+            let column = Rect::new(area.x + column, area.y, 1, area.height);
+            edge(canvas, column, sum / f64::from(count), scale, downward);
+        }
+    }
+}
+
+/// Draws the replies sent in each column's time: filled up to the slowest, the edge at their mean, `▴` for one past the
+/// scale. A column without a reply stays empty.
+pub fn replies(canvas: &mut Canvas, area: Rect, points: &[Point], scale: &Scale) {
+    let (from, to) = scale.window;
+    let mut columns = vec![(0.0, 0.0, 0.0_f64); usize::from(area.width)];
+    for point in points {
+        let share = (point.at.as_secs_f64() - from) / (to - from).max(f64::EPSILON);
+        let at = (share * f64::from(area.width)).max(0.0) as usize;
+        if let (Some(value), Some((sum, count, peak))) = (point.value, columns.get_mut(at)) {
+            *sum += value * f64::from(point.count);
+            *count += f64::from(point.count);
+            *peak = peak.max(point.peak);
+        }
+    }
+    for (x, (sum, count, peak)) in (area.x..).zip(columns) {
+        if count == 0.0 {
             continue;
-        };
-        for dot in row(high)..=row(low) {
-            dots.set(2 * cell as isize, dot, color, 1);
         }
-        if high > top {
-            over.push(cell as u16);
+        let column = Rect::new(x, area.y, 1, area.height);
+        blocks(
+            canvas,
+            column,
+            scale.eighths(peak, area.height),
+            scale.body(),
+            scale.body(),
+        );
+        edge(canvas, column, sum / count, scale, false);
+        if peak > scale.top {
+            canvas.line(x, area.y, 1, &Line::styled("▴", Style::fg(scale.color)));
         }
     }
-    canvas.dots(&dots);
-    let arrow = Line::styled("▴", Style::fg(color));
-    for cell in over {
-        canvas.line(area.x + cell, area.y, 1, &arrow);
+}
+
+fn edge(canvas: &mut Canvas, column: Rect, value: f64, scale: &Scale, downward: bool) {
+    let height = scale.eighths(value, column.height);
+    if !downward {
+        return blocks(canvas, column, height, scale.body(), scale.color);
     }
+    // Only the eighth and the half block hang from a cell's top.
+    let crest = (height - 1) / 8;
+    let body = Rect {
+        height: crest,
+        ..column
+    };
+    canvas.fill(body, scale.body());
+    let glyph = match height - crest * 8 {
+        0..=2 => "▔",
+        3..=6 => "▀",
+        _ => "█",
+    };
+    let glyph = Line::styled(glyph, Style::fg(scale.color));
+    canvas.line(column.x, column.y + crest, 1, &glyph);
+}
+
+/// Fills `column` from its foot in `body`, the last of `height` eighths in `crest`.
+fn blocks(canvas: &mut Canvas, column: Rect, height: u16, body: Color, crest: Color) {
+    let full = (height - 1) / 8;
+    let top = column.bottom() - full;
+    canvas.fill(Rect::new(column.x, top, 1, full), body);
+    let glyph = EIGHTHS[usize::from(height - full * 8)];
+    canvas.line(column.x, top - 1, 1, &Line::styled(glyph, Style::fg(crest)));
 }

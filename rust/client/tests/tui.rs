@@ -6,8 +6,8 @@ use graphite_meter_client::{
     INTERRUPTED, TERMINATED,
     config::{self, Config},
     controller::{Command, Kind},
-    events::{Event, SignInEnd, SignInPrompt},
-    measure::aggregate::Rate,
+    events::{Event, Probed, SignInEnd, SignInPrompt},
+    measure::{aggregate::Rate, latency::Latency},
     model::{Dir, Failure, Outcome, Scope, ServerFailure, Stage, StageResult, Throughput},
     net::{ThroughputPath, approval::Unapproved},
     report::{WIDTH, report},
@@ -146,6 +146,7 @@ fn paths(origin: &Origin) -> Paths {
         stage_limit: SECOND * 300,
         idle_rtt: None,
         ip_family: IpFamily::V4,
+        load: None,
     }
 }
 
@@ -156,6 +157,7 @@ fn prepared_server(name: &str, origin: &Origin) -> ServerPath {
         location: String::new(),
         origin: origin.clone(),
         offered: None,
+        version: None,
         path: Ok(paths(origin)),
     }
 }
@@ -273,7 +275,7 @@ fn a_canceled_or_expired_sign_in_asks_again_on_the_next_start() {
             !shows(&mut app, now, "Connect to a server"),
             "a lapsed sign-in leaves the address alone"
         );
-        assert!(frame(&mut app, now)[0].ends_with("● Sign in"), "{end:?}");
+        assert!(frame(&mut app, now)[0].contains("● Sign in"), "{end:?}");
         if end == SignInEnd::Canceled {
             assert_matches!(
                 command(&press(&mut app, KeyCode::Char('r'), now)),
@@ -410,8 +412,8 @@ fn a_first_start_asks_for_the_server_and_remembers_it_only_when_asked() {
     assert!(shows(&mut app, now, "Connect to a server"));
     assert!(shows(&mut app, now, "Remember this server ○ off"));
     press(&mut app, KeyCode::Esc, now);
-    assert!(frame(&mut app, now)[0].ends_with("○ No server"));
-    assert!(shows(&mut app, now, "Start test needs a server"));
+    assert!(frame(&mut app, now)[0].contains("○ No server"));
+    assert!(shows(&mut app, now, "Add a server"));
     assert_eq!(press(&mut app, KeyCode::Char('r'), now), []);
     assert!(shows(&mut app, now, "Connect to a server"));
     assert_eq!(
@@ -520,7 +522,7 @@ fn a_download_rate_change_reaches_the_card_details_and_report() {
         if tick == 30 {
             let frame = frame(&mut app, now + at).join("\n");
             assert!(
-                frame.contains("↓ Download Running") && frame.contains("100.0 Mbit/s"),
+                frame.contains("2 ↓ Download 3.0 / 10 s") && frame.contains("100.0 Mbit/s"),
                 "{frame}"
             );
         }
@@ -534,7 +536,7 @@ fn a_download_rate_change_reaches_the_card_details_and_report() {
         "Peak 104.0 Mbit/s",
         "Transferred 125.0 MB",
         "Rate stability 95.0%",
-        "Run again ~11 s enter",
+        "Run again │ ~11 s t",
         "Complete",
         drop,
     ] {
@@ -599,21 +601,10 @@ fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
         .map(|(width, height)| rows_at(app, at, Rect::new(0, 0, width, height)).join("\n"))
     };
     for frame in frames(&mut app, now + SECOND * 5) {
-        let compact = frame.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            compact.contains("↕ Bidirectional Running") || compact.contains("↕ Bi-dir Running"),
-            "{frame}"
-        );
         assert!(
             frame
                 .lines()
-                .zip(frame.lines().skip(1))
-                .any(|(above, row)| {
-                    row.contains("↕ Bi")
-                        && (row.contains("5.0 s")
-                            || row.contains("5.0 / 10 s")
-                            || above.trim_end().ends_with("5.0 s"))
-                }),
+                .any(|row| row.contains("4 ↕ Bi") && row.contains("5.0 / 10 s")),
             "{frame}"
         );
     }
@@ -622,12 +613,13 @@ fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
     app.event(&Event::StageFinished(result), end);
     app.event(&ended(Outcome::Complete), end);
     let small = rows_at(&mut app, end, Rect::new(0, 0, 60, 16));
-    let key = small
-        .iter()
-        .position(|row| row.contains("Run again"))
-        .unwrap();
-    assert!(small[key + 1].contains("Next test"), "{small:#?}");
-    assert!(small[key + 2].contains("4 ↕"), "{small:#?}");
+    assert!(
+        small.iter().any(|row| row.contains("Run again"))
+            && small
+                .iter()
+                .any(|row| row.contains("4 ↕") && row.contains("[●]")),
+        "{small:#?}"
+    );
     press(&mut app, KeyCode::Char('4'), end);
     for frame in frames(&mut app, end + SECOND) {
         assert!(
@@ -636,17 +628,91 @@ fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
             "{frame}"
         );
     }
+    for width in 60..100 {
+        let rows = rows_at(&mut app, end + SECOND, Rect::new(0, 0, width, 24));
+        let titled = |row: &String| row.contains("Stages") && row.contains("Added");
+        assert!(rows.iter().any(titled), "{width}: {rows:#?}");
+    }
+    press(&mut app, KeyCode::Char('t'), end);
+    assert!(shows(&mut app, end, "Long"));
     assert_matches!(
         command(&press(&mut app, KeyCode::Enter, end + SECOND)),
         Command::Run(config) if !config.stages.contains(&Stage::Bidirectional)
+            && config.duration(Stage::Upload) == SECOND * 20
     );
     let rows = rows_at(&mut app, end + SECOND, Rect::new(0, 0, 60, 16));
     assert!(
-        rows.iter().any(|row| row.contains('≈')
-            && row.contains('↓')
-            && row.contains('↑')
-            && !row.contains('↕')),
+        ["1 ≈", "2 ↓", "3 ↑", "4 ↕"]
+            .into_iter()
+            .zip(["[●]", "[●]", "[●]", "[○]"])
+            .all(|(stage, switch)| {
+                rows.iter()
+                    .any(|row| row.contains(stage) && row.contains(switch))
+            }),
         "{rows:#?}"
+    );
+}
+
+#[test]
+fn the_shown_latency_server_is_named_beside_a_bidirectional_result_at_every_width() {
+    let now = Instant::now();
+    let plan = [Stage::Latency, Stage::Bidirectional].map(|stage| (stage, SECOND * 10));
+    let mut app = running(&["berlin", "paris"], &plan, now);
+    measuring(&mut app, Stage::Bidirectional, SECOND * 10, now);
+    app.event(
+        &Event::StageFinished(result_of(Stage::Bidirectional)),
+        now + SECOND,
+    );
+    app.event(&ended(Outcome::Complete), now + SECOND);
+    for name in ["BERLIN", "PARIS"] {
+        for width in 60..120 {
+            let rows = rows_at(&mut app, now + SECOND, Rect::new(0, 0, width, 24));
+            let title = format!("Latency to {name} l");
+            assert!(
+                rows.iter().any(|row| row.contains(&title)),
+                "{width}: {rows:#?}"
+            );
+        }
+        press(&mut app, KeyCode::Char('l'), now + SECOND);
+    }
+}
+
+#[test]
+fn a_reply_track_draws_only_the_replies_it_has() {
+    let now = Instant::now();
+    let plan = [(Stage::Latency, SECOND * 4), (Stage::Download, SECOND * 10)];
+    let mut app = running(&["a"], &plan, now);
+    measuring(&mut app, Stage::Download, SECOND * 10, now);
+    let ms = Duration::from_millis;
+    let past_the_scale = [(0, 12_000), (100, 2_000)];
+    let mostly_fast = (3_000..3_030).map(|at| (at, 1_000)).chain([(3_050, 4_500)]);
+    let probes = past_the_scale.into_iter().chain(mostly_fast);
+    let probes = probes.chain((0..20).map(|n| (7_000 + 60 * n, 2_000)));
+    app.event(
+        &Event::Probes {
+            server: id("a"),
+            probes: probes
+                .map(|(at, rtt)| Probed {
+                    at: ms(at),
+                    rtt: Some(Duration::from_micros(rtt)),
+                })
+                .collect(),
+            latency: Latency::default().summary(),
+        },
+        now + SECOND * 9,
+    );
+    let mut buffer = Buffer::empty(FULL);
+    app.draw(&mut buffer, now + SECOND * 9);
+    let rows: Vec<String> = (0..FULL.height)
+        .map(|y| (81..158).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect();
+    let axis = rows
+        .iter()
+        .rposition(|row| row.trim_end().ends_with("10 s"));
+    let track = rows[axis.unwrap() - 1].trim_end();
+    assert_eq!(
+        track, "▴                      ▁                             ▂▂▂▂▂▂▂▂▂▂",
+        "the slow reply stays marked, a mean weighs every reply, and quiet time is empty"
     );
 }
 
@@ -716,7 +782,7 @@ fn issues_and_a_blocked_start_read_as_the_browser_says_them() {
     app.event(&ended(Outcome::Partial), now);
     let rows = frame(&mut app, now);
     assert!(
-        rows.iter().any(|row| row.contains("↓ Download ✓"))
+        rows.iter().any(|row| row.contains("2 ↓ Download 10 s [●]"))
             && !rows.iter().any(|row| row.contains("Download Partial")),
         "loaded latency lost leaves the download whole: {rows:#?}"
     );
@@ -837,6 +903,11 @@ fn invalid_settings_stay_editable_and_only_valid_values_reach_the_run() {
     assert!(shows(&mut app, now, "Use a time"));
     typed(&mut app, "1.5");
     assert_eq!(checked(app.tick(now + REST)).streams.auto, 3);
+    press(&mut app, KeyCode::Esc, now);
+    for name in ["Short", "Medium", "Long", "Custom"] {
+        press(&mut app, KeyCode::Char('t'), now);
+        assert!(shows(&mut app, now, name));
+    }
     assert_matches!(
         command(&press(&mut app, KeyCode::Char('r'), now + REST)),
         Command::Run(config) if config.warmup == Duration::from_millis(1500) && config.streams.auto == 3
