@@ -398,7 +398,8 @@
     font: var(--role-row);
     text-wrap: pretty;
   }
-  dl.kv {
+  dl.kv,
+  .group > :is(h3, .group-head) + :is(.kv, .picker, .servers) {
     border-top: var(--hairline) solid var(--border);
   }
   .kv > * {

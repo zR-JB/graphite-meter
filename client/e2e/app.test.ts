@@ -73,6 +73,25 @@ test("an HTTP/1.1 and WebSocket run is saved and listed after reload", async (pa
   await expect(row).toHaveCount(1);
   await page.reload();
   await expect(row).toHaveCount(1);
+
+  await page.setViewportSize({ width: 320, height: 540 });
+  const clearance = (menu: string) =>
+    page.locator(`${menu}:popover-open`).evaluate((panel: HTMLElement) => {
+      const { left, right, top, bottom } = panel.getBoundingClientRect();
+      return Math.min(left, innerWidth - right, top, innerHeight - bottom);
+    });
+  await page.button("Sort and columns").click();
+  await expect.poll(() => clearance(".view-popover")).toBeGreaterThan(0);
+  await page.press("Escape");
+  await page.goto(`${home.http}/#/`);
+  await ready(page);
+  await run(page);
+  await page.locator(".plan-trigger").click();
+  await page
+    .locator("#next-stages")
+    .button(/^Test duration/)
+    .click();
+  await expect.poll(() => clearance(".duration-menu")).toBeGreaterThan(0);
 });
 
 // Every page reports a policy violation as an error, so a run that trips Trusted Types fails whichever test made it.
