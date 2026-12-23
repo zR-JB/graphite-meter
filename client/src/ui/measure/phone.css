@@ -59,12 +59,6 @@
           line-height: 20px;
         }
       }
-      & .strip {
-        height: calc(var(--plot-h) - var(--space-2));
-      }
-      & .graph {
-        gap: var(--space-1);
-      }
     }
     & .card .facts {
       grid-row: auto;
@@ -250,6 +244,14 @@
     .compact:not(.short) {
       & .instrument {
         --action-pad: var(--space-2);
+      }
+      & .card:is(.active, .complete)[data-tone="bidirectional"] {
+        & .strip {
+          height: calc(var(--plot-h) - var(--space-2));
+        }
+        & .graph {
+          gap: var(--space-1);
+        }
       }
       & .gauge-footer:has(.dial-choices) {
         min-height: 0;
