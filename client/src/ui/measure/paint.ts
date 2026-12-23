@@ -12,14 +12,16 @@ import {
 } from "../../lib/signal";
 import { warmTips } from "../kit/tip";
 
-/** The frames a live view may draw, decided once a frame so views change together: every frame drawn costs the transfer CPU. */
-const pace = (gapMs: number, rest: true | number) => {
+/** The frames a live view may draw, decided once a frame so views change together: every frame drawn costs the transfer CPU. A pace also draws on all frames of its `base`. */
+const pace = (gapMs: number, rest: true | number, base?: { waits(now: number): unknown }) => {
   let at = Number.NEGATIVE_INFINITY;
   return {
     rest,
     /** False on a frame that draws, else what to ask for until the next that does. */
     waits(now: number): false | true | number {
-      if (now !== at && now >= at && now - at < gapMs) return rest === true || at + rest - now;
+      const shared = base && !base.waits(now);
+      if (!shared && now !== at && now >= at && now - at < gapMs)
+        return rest === true || at + rest - now;
       at = now;
       return false;
     },
@@ -28,12 +30,12 @@ const pace = (gapMs: number, rest: true | number) => {
     },
   };
 };
-/** At most ~60 fps on any display. */
-const smooth = pace(15.5, true);
-/** At most ~30 fps, for what only drifts. A request between two display ticks gets the earlier one, so the rest ends just past the second. */
-export const drift = pace(31, 34);
 /** Ten frames a second for all that repaints the page, on the same ones; between them only layers move. */
 export const page = pace(96, 101);
+/** At most ~60 fps on any display. */
+const smooth = pace(15.5, true, page);
+/** At most ~30 fps, for what only drifts. A request between two display ticks gets the earlier one, so the rest ends just past the second. */
+export const drift = pace(31, 34, page);
 
 /** A view's painter: `wake()` draws on its next frame and on while `draw` returns true or a rest in ms; `wake(true)` draws before the next layout. */
 export function painter(
