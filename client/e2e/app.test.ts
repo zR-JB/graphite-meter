@@ -100,8 +100,8 @@ test("the page requires Trusted Types and refuses script it did not make", async
   page.errors.length = 0;
 });
 
-/** A phone's first view shows the current card's figures clear of the action pinned below them. */
-async function figuresInView(page: Page) {
+/** A phone's first view shows the current card's figures, `least` of them named, clear of the action pinned below. */
+async function figuresInView(page: Page, ...least: string[]) {
   for (const [width, height] of [
     [320, 640],
     [375, 553],
@@ -110,17 +110,29 @@ async function figuresInView(page: Page) {
     await page.setViewportSize({ width, height });
     await expect
       .poll(() =>
-        page
-          .locator(".results .card[data-current] :is(.facts dd, .wire)")
-          .all((figures: HTMLElement[]) =>
-            figures.every((figure) => {
-              const box = figure.getBoundingClientRect();
-              const at = document.elementFromPoint(box.x + 20, box.bottom - 1);
-              return !box.height || figure.contains(at);
+        page.locator(".results .card[data-current]").all(
+          (cards: HTMLElement[], least: string[]) =>
+            cards.map((card) => {
+              const shown = [...card.querySelectorAll<HTMLElement>(".facts dd, .wire")].filter(
+                (figure) => figure.getBoundingClientRect().height,
+              );
+              return {
+                missing: least.filter(
+                  (name) =>
+                    !shown.some((figure) => figure.matches(name) && /\d/.test(figure.innerText)),
+                ),
+                covered: shown
+                  .filter((figure) => {
+                    const box = figure.getBoundingClientRect();
+                    return !figure.contains(document.elementFromPoint(box.x + 20, box.bottom - 1));
+                  })
+                  .map((figure) => figure.innerText),
+              };
             }),
-          ),
+          least,
+        ),
       )
-      .toBe(true);
+      .toEqual([{ missing: [], covered: [] }]);
   }
 }
 
@@ -139,7 +151,7 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await expect(page.locator('.results .card[data-tone="download"] .headline .num')).toHaveText(
     /\d/,
   );
-  await figuresInView(page);
+  await figuresInView(page, ".facts dd");
   const { x, y } = await runButton(page, "Stop test").hover();
   await page.click(x, y);
   await expect(phase(page, "aborted")).toHaveCount(1);
@@ -168,7 +180,7 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await expect(page.locator(".gauge-value")).toHaveText(/^\D*$/);
   const saved = await run(page);
   expect(saved.result.outcome).toBe("complete");
-  await figuresInView(page);
+  await figuresInView(page, ".facts dd", ".wire");
 });
 
 test.chrome("reduced motion still updates every readout and completes", async (page) => {
