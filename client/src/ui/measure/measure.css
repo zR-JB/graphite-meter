@@ -728,11 +728,6 @@
     gap: var(--space-3);
     margin-block-end: var(--space-1);
     font: var(--role-heading);
-    & .plan-time {
-      color: var(--text-soft);
-      font: var(--role-label);
-      font-variant-numeric: tabular-nums;
-    }
   }
   @container station (min-width: 760px) {
     .stage-track {
@@ -2473,15 +2468,14 @@
     & stop {
       stop-color: var(--tone);
     }
-    & :is(.line, .line-tail) {
+    & .line {
       fill: none;
       stroke: var(--tone);
       stroke-width: 1.85;
       stroke-linejoin: round;
       stroke-linecap: round;
     }
-    /* Crisp ends, so the still part and the tail meet without a seam. */
-    & :is(.area, .area-tail) {
+    & .area {
       shape-rendering: crispEdges;
     }
     & :is(.head, .lead) {

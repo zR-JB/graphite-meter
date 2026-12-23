@@ -139,21 +139,10 @@
     --btn-line: var(--brand-line);
     color: var(--brand-strong);
   }
-  .btn-outline,
-  .btn-danger {
-    background: transparent padding-box;
-    box-shadow: none;
-  }
-  .btn-outline {
-    --btn-line: var(--border-strong);
-  }
-  @media (hover: hover) {
-    .btn-outline:hover:not(:disabled, [aria-disabled="true"]) {
-      --btn-line: var(--field-edge);
-    }
-  }
   .btn-danger {
     --btn-line: var(--err-line);
+    background: transparent padding-box;
+    box-shadow: none;
   }
   @media (hover: hover) {
     .btn-danger:hover:not(:disabled) {

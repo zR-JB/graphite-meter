@@ -70,32 +70,6 @@
     & .stacked .segmented > button {
       white-space: normal;
     }
-    & .field-unit {
-      display: flex;
-      flex-wrap: wrap;
-      align-content: center;
-      align-items: baseline;
-      width: 7rem;
-      & input {
-        flex: 1;
-        width: 0;
-        height: auto;
-        padding: 0;
-        border: 0;
-        background: none;
-        box-shadow: none;
-        text-align: end;
-        appearance: textfield;
-        &::-webkit-inner-spin-button {
-          appearance: none;
-        }
-      }
-      & .unit {
-        margin-inline: 2px 4px;
-        color: var(--text-soft);
-        font: var(--w-normal) var(--type-sm) / 1 var(--font-sans);
-      }
-    }
     & .reset {
       justify-self: start;
       margin-inline: var(--row-inset);
