@@ -87,15 +87,19 @@ export function prepareFlip(only?: readonly string[]): (() => void) | undefined 
       }
       const layout = el.dataset.flipResize !== undefined;
       const resized = Math.abs(dw) >= 1 && layout;
-      const opened = !resized && dw <= -1;
+      const deeper = old.el !== el && dh <= -1;
+      const opened = deeper || (!resized && dw <= -1);
       if (!shifted && !resized && !opened) continue;
       moved = true;
       settle(el, (t) => ({
         ...(layout
           ? { left: `${x * t}px`, top: `${y * t}px` }
           : { translate: `${x * t}px ${y * t}px` }),
-        ...(resized && { width: `${box.width + dw * t}px` }),
-        ...(opened && { clipPath: `inset(0 ${-dw * t}px 0 0 round var(--r-surface))` }),
+        // The margin takes the change back, so the alignment around it holds still.
+        ...(resized && { width: `${box.width + dw * t}px`, marginInlineEnd: `${-dw * t}px` }),
+        ...(opened && {
+          clipPath: `inset(0 ${resized ? 0 : Math.max(0, -dw * t)}px ${deeper ? -dh * t : 0}px 0 round var(--r-surface))`,
+        }),
       }));
     }
     if (!arriving.length) return;

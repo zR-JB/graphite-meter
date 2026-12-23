@@ -27,7 +27,7 @@ test.chrome(
   async (page) => {
     await open(page, home.http);
     await ready(page);
-    await expect(page.locator(".gauge-unit", { hasText: "round trip" })).toBeVisible();
+    await expect(page.locator(".hero .spoken")).toHaveText(/^.+, .*\d.* ms$/);
     const start = page.button("Start test");
     for (const [width, height] of [
       [320, 568],
@@ -54,6 +54,24 @@ test.chrome(
     const length = page.button(/^Test duration/);
     const menu = page.getByRole("group", { name: "Test duration" });
     const time = page.locator('.setup-row[data-tone="download"] .setup-value');
+    const others = ["Download", "Upload"].map((stage) =>
+      page.getByRole("switch", { name: `${stage} stage` }),
+    );
+    await length.click();
+    await menu.button(/^Short/).click();
+    await page.press("Escape");
+    for (const stage of others) await stage.click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const ticks = [...document.querySelectorAll(".gauge-tick")].map((tick) =>
+            Number.parseFloat(tick.textContent!),
+          );
+          return ticks.length === 5 && ticks.every((tick, i) => !i || tick > ticks[i - 1]!);
+        }),
+      )
+      .toBe(true);
+    for (const stage of others) await stage.click();
     await length.click();
     await menu.button(/^Long/).click();
     await expect(time).toContainText("20 s");

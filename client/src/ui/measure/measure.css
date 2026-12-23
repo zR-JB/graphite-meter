@@ -270,8 +270,19 @@
   .ready .dial-art .track {
     stroke: none;
   }
-  .plan-ring path {
-    stroke: color-mix(in oklab, var(--tone) 45%, var(--canvas));
+  .plan-ring {
+    .instrument:not(.ready) & {
+      visibility: hidden;
+    }
+    .motion & {
+      transition: visibility 0s var(--dur-slide);
+    }
+    .ready .motion & {
+      transition: none;
+    }
+    & path {
+      stroke: color-mix(in oklab, var(--tone) 60%, var(--canvas));
+    }
   }
   .gauge-dial.motion .plan-ring path {
     transition:
@@ -279,13 +290,13 @@
       stroke-dasharray var(--dur-slide) var(--ease-out-head);
   }
   .rest-name {
-    --room: calc(var(--face-min) * 0.64);
+    position: absolute;
+    bottom: calc(100% + var(--caption-gap));
     display: -webkit-box;
-    max-width: var(--room);
+    max-width: calc(var(--face-min) * 0.58);
     overflow: hidden;
     color: var(--text);
-    font: var(--w-strong)
-      clamp(15px, var(--room) / var(--chars) / 0.6, min(var(--face-min) * 0.09, 30px)) / 1.2
+    font: var(--w-strong) clamp(var(--type-sm), var(--face-min) * 0.052, 22px) / 1.2
       var(--font-sans);
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
@@ -293,21 +304,21 @@
     text-align: center;
     text-wrap: balance;
   }
-  .rest-name + .gauge-unit {
-    max-width: calc(var(--face-min) * 0.72);
-    margin-block: -0.2em;
-    padding-block: 0.2em;
+  .ready .gauge-unit {
+    max-width: calc(var(--face-min) * 0.62);
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .run-keys {
     display: flex;
+    position: relative;
     grid-area: key;
     anchor-name: --run-keys;
     min-width: 0;
     & > .run-button {
       flex: 1;
       min-width: 0;
+      overflow: clip;
     }
     & > .btn + .btn {
       --hit-pad: 0px;
@@ -1208,7 +1219,7 @@
   /* A row's box plot in its hue, each mark placed by percentages of the axis within the marks' margin, edges on whole pixels. */
   .lane-art {
     position: absolute;
-    inset: 0 var(--edge);
+    inset: 0 var(--plot-inset);
     contain: layout style;
     isolation: isolate;
     pointer-events: none;
@@ -1239,7 +1250,7 @@
     }
     /* A whisker past the axis runs on to the track's end, ends in an arrowhead and names its value inside the axis. */
     & .overflow {
-      width: var(--edge);
+      width: var(--plot-inset);
       &::before,
       &::after {
         position: absolute;
@@ -1247,7 +1258,7 @@
       }
       &::before {
         content: attr(data-max);
-        right: calc(var(--edge) + var(--space-1));
+        right: calc(var(--plot-inset) + var(--space-1));
         bottom: var(--space-1);
         color: var(--text-soft);
         font: 500 var(--type-2xs) / 1 var(--font-mono);
@@ -1375,7 +1386,7 @@
     position: relative;
     grid-column: track;
     height: 16px;
-    margin-inline: var(--edge);
+    margin-inline: var(--plot-inset);
     border-top: var(--hairline) solid var(--border-subtle);
     & span {
       position: absolute;

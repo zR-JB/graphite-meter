@@ -314,7 +314,6 @@ export function RunButton(props: { app: App; shell: Shell }): HTMLElement {
   return (
     <button
       type="button"
-      data-flip="run"
       class={() =>
         `btn btn-primary run-button${busy() ? " running stop" : ""}${run.preparing() ? " pending" : ""}`
       }

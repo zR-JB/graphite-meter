@@ -50,8 +50,7 @@ export const SETUP = {
   latencyServer: "Latency server",
   selected: (count: number, all: number) => `${count} of ${all} selected`,
   several: (count: number) => `${count} servers`,
-  roundTrip: (rtt: string, server: string | null) =>
-    server ? `${rtt} to ${server}` : `${rtt} round trip`,
+  msTo: (server: string) => `ms to ${server}`,
   path: { throughput: "Throughput", latency: "Latency" },
   perServer: "Differs per server",
   notMeasured: "Not measured",

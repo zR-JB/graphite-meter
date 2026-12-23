@@ -5,10 +5,10 @@ import { STAGES, type Stage } from "../../engine/run/schedule";
 import { For, Show } from "../../lib/dom";
 import { pageMs } from "../../lib/frame";
 import { HANDOFF_OUT_MS, handoff, reducedMotion } from "../../lib/motion";
-import { computed, effect, type Read } from "../../lib/signal";
+import { computed, effect, untrack, type Read } from "../../lib/signal";
 import {
+  fmtClock,
   fmtDuration,
-  fmtLatency,
   fmtMs,
   fmtSpeed,
   fmtTick,
@@ -121,10 +121,38 @@ export function Dial(props: {
 
   const liveStage = computed(() => (run.running() || stopped() ? run.stage() : null));
   // While a stage opens and warms up, the finished one's reading stays until the new one has its own.
-  let last: { reading: "rate" | "ms" | null; unit: string; stage: Stage | null } | null = null;
+  type View = {
+    reading: "rate" | "ms" | null;
+    restMs?: number | null;
+    unit: string;
+    stage: Stage | null;
+  };
+  let last: View | null = null;
   const held = computed(() => warming() && reading() === null && !!last?.reading);
   const muted = computed(() => (warming() && !held()) || stopped());
-  const view = computed(() => {
+  const restRttMs = computed(() => {
+    if (!live.ready()) return null;
+    const server = servers.views().get(servers.latencyServer() ?? "");
+    return server?.readiness === "verified" && server.connectivity !== "offline"
+      ? (server.latency.path?.rttMs ?? null)
+      : null;
+  });
+  const restUnit = () => {
+    const several =
+      live.indicated().length > 1 && servers.views().get(servers.latencyServer() ?? "");
+    return restRttMs() === null ? "" : several ? SETUP.msTo(several.server.name) : "ms";
+  };
+  const restName = () => {
+    if (run.preparing()) return statusLabel(live.preparation(), phase(), null);
+    const several = live.indicated().length;
+    return several > 1 ? SETUP.several(several) : (live.indicated()[0]?.name ?? "");
+  };
+  const view = computed((): View => {
+    if (live.ready()) {
+      last = null;
+      const restMs = restRttMs();
+      return { reading: restMs === null ? null : "ms", restMs, unit: restUnit(), stage: null };
+    }
     if (held()) return last!;
     const shown = reading();
     return (last = {
@@ -135,9 +163,16 @@ export function Dial(props: {
   });
 
   // Labels change in place with the scale or the unit; only a switch between rate and time ticks hands off.
-  let scale: { ms: boolean; labels: string[] } = { ms: false, labels: [] };
+  type Scale = { of: "time" | "ms" | "rate"; labels: string[] };
+  let scale: Scale = { of: "time", labels: [] };
   const ticks = handoff(
-    () => {
+    (): Scale => {
+      if (live.ready()) {
+        const ms = app.plannedMs();
+        const tenths = (f: number) => `${Math.round((f * ms) / 100) / 10}${f === 1 ? " s" : ""}`;
+        const time = ms < 10_000 ? tenths : (f: number) => fmtClock(f * ms);
+        return { of: "time", labels: DIAL_LABELS.map(time) };
+      }
       if (held()) return scale;
       const ms = live.msScale();
       const label = (f: number) =>
@@ -145,9 +180,9 @@ export function Dial(props: {
           ms ? scaleMs() * f : toRateUnit(gaugeValue(f, gaugeScale()), units(), units().tier ?? 0),
         );
       const shown = !unusable() && LABELED.includes(reads());
-      return (scale = { ms, labels: shown ? DIAL_LABELS.map(label) : [] });
+      return (scale = { of: ms ? "ms" : "rate", labels: shown ? DIAL_LABELS.map(label) : [] });
     },
-    ({ ms, labels }) => (labels.length ? ms : null),
+    ({ of, labels }) => (labels.length ? of : null),
     ({ labels }) => (labels.length ? HANDOFF_OUT_MS : 0),
   );
 
@@ -162,32 +197,30 @@ export function Dial(props: {
           value: rate(arc.bytesPerSec),
           unit: unit(),
         },
-        key: arc
-          ? `result:${run.result()?.startedAt ?? ""}:${live.lens()}`
-          : live.ready()
-            ? "rest"
-            : "live",
+        key: arc ? `result:${run.result()?.startedAt ?? ""}:${live.lens()}` : "live",
       };
     },
     (view) => view.key,
-    (leaving) =>
-      leaving.terminal ? RESULT_DRAIN_MS : leaving.key === "rest" ? 160 : HANDOFF_OUT_MS,
+    (leaving) => (leaving.terminal ? RESULT_DRAIN_MS : HANDOFF_OUT_MS),
   );
   // The name and figure hand off apart: the name once per stage, the figure on its first value, so a lasting dash never blinks.
-  const stageName = handoff<Stage | null>(
-    () => view().stage,
-    (stage) => stage,
-    (leaving) => (leaving === null ? 0 : HANDOFF_OUT_MS),
+  const caption = handoff(
+    () => ({ stage: view().stage, text: live.ready() || run.preparing() ? restName() : "" }),
+    ({ stage, text }) => stage ?? text,
+    ({ stage, text }) => (stage || text ? HANDOFF_OUT_MS : 0),
   );
   const figure = handoff(
     view,
-    (view) => (view.reading === null ? MISSING : view.stage),
+    (view) => (view.reading === null ? MISSING : (view.stage ?? "latency")),
     // A first value takes the dash's place at once; only a value hands off to the next.
     (leaving) => (leaving.reading === null ? 0 : HANDOFF_OUT_MS),
   );
   // A screen reader hears the unanimated value: the receiver's accounting, or the round trip shown.
   const spoken = computed(() => {
-    if (live.ready()) return "";
+    if (live.ready()) {
+      const rtt = restRttMs();
+      return rtt === null ? restName() : `${restName()}, ${fmtMs(rtt)} ${restUnit()}`;
+    }
     const arc = headline();
     if (arc) return `${rate(arc.bytesPerSec)} ${unit()}, ${arcLabel(arc)}`;
     const shown = reading();
@@ -243,10 +276,7 @@ export function Dial(props: {
     (): { status?: string; tone?: string; hint?: string; tip?: string } => {
       const refused = refusal();
       const ended = ending();
-      if (run.preparing())
-        return live.ready()
-          ? {}
-          : { status: statusLabel(live.preparation(), phase(), null), tone: "preparation" };
+      if (run.preparing()) return {};
       if (live.preparation() === "waiting")
         return { status: PHASE.waiting, tone: "preparation", hint: DIAL.otherTab };
       if (refused) return { status: refused.status, tone: "error", hint: refused.detail };
@@ -261,8 +291,7 @@ export function Dial(props: {
       return known ? { status: known.status, hint: known.text, tip: known.tip } : {};
     },
     (view) => `${view.status}|${view.tip ?? view.hint}`,
-    (leaving) =>
-      leaving.tone !== "preparation" && (leaving.status || leaving.hint) ? HANDOFF_OUT_MS : 0,
+    (leaving) => (leaving.tone === "preparation" ? 0 : HANDOFF_OUT_MS),
   );
   // Preparation speaks only through its outcome or its wait; the cards announce a completed run.
   announceChanges(() => {
@@ -341,10 +370,21 @@ export function Dial(props: {
     </span>
   ) as HTMLElement;
 
-  // What the painter last wrote, so it writes only changes.
   let drawn = Number.NaN;
   let lit = false;
   let written = Number.NaN;
+  function write(now: number) {
+    const { reading: shown, restMs } = figure.shown.peek();
+    const unit = units.peek();
+    const amount =
+      shown === "rate"
+        ? toRateUnit(live.down.at(now) + live.up.at(now), unit, unit.tier ?? 0)
+        : (restMs ?? live.completedRtt.peek() ?? live.rtt.at(now));
+    const key = shown === null ? -1 : amount;
+    if (key === written) return;
+    written = key;
+    number.set(shown === null ? MISSING : shown === "ms" ? fmtMs(amount) : fmtSpeed(amount));
+  }
   function draw(now: number): boolean | number {
     const kind = pointing.peek();
     const target =
@@ -371,19 +411,7 @@ export function Dial(props: {
     const on = needle.lit(visible.peek(), motion.peek());
     if (on !== lit) needleLayer.classList.toggle("visible", (lit = on));
     // The figure draws on the cards' frames, so one quantity never reads two values at once.
-    if (!page.waits(now)) {
-      const shown = figure.shown.peek().reading;
-      const unit = units.peek();
-      const amount =
-        shown === "rate"
-          ? toRateUnit(live.down.at(now) + live.up.at(now), unit, unit.tier ?? 0)
-          : (live.completedRtt.peek() ?? live.rtt.at(now));
-      const key = shown === null ? -1 : amount;
-      if (key !== written) {
-        written = key;
-        number.set(shown === null ? MISSING : shown === "ms" ? fmtMs(amount) : fmtSpeed(amount));
-      }
-    }
+    if (!page.waits(now)) write(now);
     // A needle at rest looks for its next move at the drift's pace.
     return turned || (needle.moving(now) || live.active(now) ? drift.rest : false);
   }
@@ -404,7 +432,7 @@ export function Dial(props: {
     figure.shown();
     units();
     written = Number.NaN;
-    page.redraw();
+    untrack(() => write(pageMs()));
     wake();
   });
   effect(() => {
@@ -447,29 +475,17 @@ export function Dial(props: {
     );
   });
 
-  const resting = computed(() => hero.shown().key === "rest");
-  const target = computed(() => {
-    const several = live.indicated().length > 1;
-    const server = servers.views().get(servers.latencyServer() ?? "");
-    const rttMs =
-      server?.readiness === "verified" && server.connectivity !== "offline"
-        ? (server.latency.path?.rttMs ?? null)
-        : null;
-    return {
-      name: several ? SETUP.several(live.indicated().length) : (live.indicated()[0]?.name ?? ""),
-      line: run.preparing()
-        ? statusLabel(live.preparation(), phase(), null)
-        : rttMs === null
-          ? ""
-          : layout().radius < 72
-            ? fmtLatency(rttMs)
-            : SETUP.roundTrip(fmtLatency(rttMs), several ? server!.server.name : null),
-    };
-  });
   const spans = computed(() => {
     const total = app.plannedMs() || 1;
     const segments = app.plannedSegments();
     let start = 0;
+    if (!live.ready()) {
+      const first = STAGES.findIndex((stage) => segments.some(({ phase }) => phase === stage));
+      return STAGES.map((_, i) => ({
+        offset: i > first ? SWEEP_DEG : 0,
+        length: i === first ? SWEEP_DEG : 0,
+      }));
+    }
     return STAGES.map((stage) => {
       const end = segments.find((segment) => segment.phase === stage)?.end ?? start;
       const span = (SWEEP_DEG * (end - start)) / total;
@@ -520,21 +536,17 @@ export function Dial(props: {
         <path class="ticks" d={() => layout().ticks} />
         <path class="major-ticks" d={() => layout().majorTicks} />
       </g>
-      <Show when={resting}>
-        {() => (
-          <g class="plan-ring" fill="none" stroke-width={() => layout().arcWidth}>
-            {STAGES.map((stage, index) => (
-              <path
-                data-tone={stage}
-                d={() => layout().track}
-                pathLength={SWEEP_DEG}
-                stroke-dasharray={() => `${live.ready() ? spans()[index]!.length : 0} ${SWEEP_DEG}`}
-                stroke-dashoffset={() => (live.ready() ? -spans()[index]!.offset : 0)}
-              />
-            ))}
-          </g>
-        )}
-      </Show>
+      <g class="plan-ring" fill="none" stroke-width={() => layout().arcWidth}>
+        {STAGES.map((stage, index) => (
+          <path
+            data-tone={stage}
+            d={() => layout().track}
+            pathLength={SWEEP_DEG}
+            stroke-dasharray={() => `${spans()[index]!.length} ${SWEEP_DEG}`}
+            stroke-dashoffset={() => -spans()[index]!.offset}
+          />
+        ))}
+      </g>
     </svg>
   ) as SVGSVGElement;
   effect(() => sizeArt(art, layout().width, layout().height));
@@ -598,34 +610,24 @@ export function Dial(props: {
           when={terminal}
           fallback={() => (
             <div class="terminal-readout" aria-hidden="true">
-              <Show when={() => (resting() ? null : stageName.shown())}>
-                {(stage) => (
-                  <span
-                    class={() =>
-                      stageName.out()
-                        ? "terminal-direction handoff handoff-out"
-                        : "terminal-direction handoff"
-                    }
-                    data-tone={stage}
-                  >
-                    {() => <Icon tone name={STAGE[stage()].icon} />}
-                    {() => dialStage(stage())}
-                  </span>
-                )}
-              </Show>
-              <Show when={resting} fallback={() => value}>
-                {() => (
-                  <span class="rest-name" style={() => `--chars:${target().name.length}`}>
-                    {() => target().name}
-                  </span>
-                )}
-              </Show>
+              <span
+                class={() =>
+                  `${caption.shown().stage ? "terminal-direction" : "rest-name"} handoff${caption.out() ? " handoff-out" : ""}`
+                }
+                data-tone={() => caption.shown().stage ?? undefined}
+              >
+                {() => {
+                  const { stage, text } = caption.shown();
+                  return stage ? [<Icon tone name={STAGE[stage].icon} />, dialStage(stage)] : text;
+                }}
+              </span>
+              {value}
               <span
                 class={() =>
                   figure.out() ? "gauge-unit handoff handoff-out" : "gauge-unit handoff"
                 }
               >
-                {() => (resting() ? target().line : figure.shown().unit)}
+                {() => figure.shown().unit}
               </span>
             </div>
           )}
@@ -654,7 +656,7 @@ export function Dial(props: {
     readout.style.setProperty("--gauge-center-offset", `${center.y - height / 2}px`);
     readout.style.setProperty("--face-min", `${faceMin}px`);
   });
-  const stage = computed(() => (unusable() ? null : (headline()?.stage ?? stageName.shown())));
+  const stage = computed(() => (unusable() ? null : (headline()?.stage ?? caption.shown().stage)));
   face.append(
     light,
     <Horizon
@@ -732,7 +734,7 @@ export function Dial(props: {
         </div>
       )}
     </Show>,
-    <Show when={() => (live.ready() || !resting()) && !!(note.shown().status || note.shown().hint)}>
+    <Show when={() => !!(note.shown().status || note.shown().hint)}>
       {() => (
         <div
           class={() =>
