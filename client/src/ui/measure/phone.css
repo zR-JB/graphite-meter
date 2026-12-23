@@ -59,6 +59,9 @@
           line-height: 20px;
         }
       }
+      & .strip {
+        height: calc(var(--plot-h) - 20px - var(--space-1));
+      }
     }
     & .card .facts {
       grid-row: auto;
@@ -118,6 +121,9 @@
       container-type: size;
       & .instrument .gauge-face {
         min-height: 148px;
+        @media (max-height: 620px) {
+          min-height: 136px;
+        }
       }
       /* A shared minimum lets the chart grow before the dial, keeping the next heading below the bar. */
       & .instrument::before {
@@ -245,7 +251,10 @@
       & .instrument {
         --action-pad: var(--space-2);
       }
-      & .card:is(.active, .complete)[data-tone="bidirectional"] {
+      & .record .card {
+        padding-top: var(--space-2);
+      }
+      & .instrument .card:is(.active, .complete)[data-tone="bidirectional"] {
         & .strip {
           height: calc(var(--plot-h) - var(--space-2));
         }

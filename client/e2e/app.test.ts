@@ -104,7 +104,10 @@ test("the page requires Trusted Types and refuses script it did not make", async
 async function figuresInView(page: Page, ...least: string[]) {
   for (const [width, height] of [
     [320, 640],
+    [375, 540],
     [375, 553],
+    [375, 620],
+    [375, 621],
     [390, 844],
   ] as const) {
     await page.setViewportSize({ width, height });
@@ -146,7 +149,7 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, home.url, {
     config: {
-      stages: { upload: false, bidirectional: true },
+      stages: { bidirectional: true },
       duration: { downloadMs: 3000 },
     },
   });
@@ -188,7 +191,7 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   expect(saved.result.outcome).toBe("complete");
   await figuresInView(page, ".facts dd", ".wire");
   await page.locator('.dial-choices button[data-tone="bidirectional"]').click();
-  await figuresInView(page, ".facts dd");
+  await figuresInView(page, ".facts dd", ".wire");
 });
 
 test.chrome("reduced motion still updates every readout and completes", async (page) => {
