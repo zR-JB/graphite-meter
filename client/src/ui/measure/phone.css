@@ -480,4 +480,22 @@
       font-size: var(--type-xs);
     }
   }
+  @container results (max-width: 350px) {
+    .compact:not(.short) .record .card.active[data-tone="latency"] .strip {
+      height: calc(var(--plot-h) - 12px);
+    }
+    .record .card .facts:has(> :nth-child(4)) {
+      display: grid;
+      grid-template-rows: repeat(2, auto);
+      grid-auto-flow: column;
+      gap: var(--space-2);
+      margin-top: 2px;
+      & > div {
+        flex-direction: row;
+        align-items: baseline;
+        justify-content: start;
+        gap: var(--space-1);
+      }
+    }
+  }
 }
