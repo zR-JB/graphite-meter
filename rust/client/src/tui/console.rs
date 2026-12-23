@@ -24,7 +24,7 @@ use std::{borrow::Cow, time::Duration};
 
 /// The least width and height of the console with a card for each stage, and of the one with a dial and a chart.
 const WIDE: (u16, u16) = (112, 26);
-const SMALL: (u16, u16) = (72, 17);
+const SMALL: (u16, u16) = (80, 17);
 const GAP: u16 = 3;
 const FIGURES: [(&str, u16); 4] = [
     ("Median", 6),
@@ -297,7 +297,6 @@ impl App {
         }
     }
 
-    /// Whether the stages show their switches: until a run has started.
     fn switches(&self) -> bool {
         !self.running() || self.view.starting
     }
@@ -660,11 +659,21 @@ impl App {
                 format!("{} down, {} up", lanes.down, lanes.up)
             }
         };
+        let streams = if self
+            .config
+            .stages
+            .iter()
+            .any(|&stage| stage != Stage::Latency)
+        {
+            same(&streams)
+        } else {
+            "Not measured".into()
+        };
         let family = |paths: &Paths| format!("IPv{}", paths.ip_family.version());
         let connection = vec![
             ("Throughput".into(), same(&throughput)),
             ("Latency".into(), same(&latency)),
-            ("Streams".into(), same(&streams)),
+            ("Streams".into(), streams),
             ("IP version".into(), same(&family)),
         ];
         let title = if self.several() { "Servers" } else { "Server" };
@@ -1160,8 +1169,7 @@ impl App {
         };
         let replies = |canvas: &mut Canvas, area, top| {
             let points = rtt.map_or(&[][..], |series| between(series, span));
-            chart::slowest(canvas, area, points, &scale(top, hue));
-            chart::columns(canvas, area, points, None, &scale(top, hue), false);
+            chart::replies(canvas, area, points, &scale(top, hue));
         };
         if stage == Stage::Latency {
             return replies(canvas, field, scales.idle);
@@ -1202,7 +1210,7 @@ impl App {
                     plot.y = rates.bottom() - plot.height;
                 }
             }
-            chart::columns(
+            chart::rate(
                 canvas,
                 plot,
                 points,

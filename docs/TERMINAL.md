@@ -141,7 +141,7 @@ loaded probes independently of the **Latency** stage. Enable both to see added l
 | --- | --- | --- |
 | Console | Enter, Space, r | Start or rerun. During a test use Esc, Space or r to stop. |
 | Console | 1, 2, 3, 4 | Switch a stage on or off for the next test. |
-| Console | t | Next test length: Short, Medium or Long. |
+| Console | t | Next test length: Short, Medium, Long or your own. |
 | Console | ← →, l, v | Cycle transfer results, change the displayed latency server, recheck the server. |
 | Console | s, d, ? | Settings, Details, Keys. Esc closes the panel. |
 | Settings | ↑ ↓ or k j or Tab, ← → | Move focus, change a value. |

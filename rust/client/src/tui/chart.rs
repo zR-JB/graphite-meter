@@ -21,10 +21,16 @@ impl Scale {
     fn body(&self) -> Color {
         mix(self.color, self.canvas, 0.28)
     }
+
+    /// How many eighths of a row `value` fills in `rows`, at least one.
+    fn eighths(&self, value: f64, rows: u16) -> u16 {
+        let share = (value / self.top).clamp(0.0, 1.0);
+        ((share * f64::from(rows) * 8.0).round() as u16).max(1)
+    }
 }
 
-/// Draws the mean of `points` in each column's time, on to `head`; hanging from the top when `downward`.
-pub fn columns(
+/// Draws the rate through `points` as each column's mean, on to `head`; hanging from the top when `downward`.
+pub fn rate(
     canvas: &mut Canvas,
     area: Rect,
     points: &[Point],
@@ -35,7 +41,6 @@ pub fn columns(
     const SAMPLES: usize = 4;
     let (from, to) = scale.window;
     let step = (to - from).max(f64::EPSILON) / (f64::from(area.width) * SAMPLES as f64);
-    let (body, ink) = (scale.body(), Style::fg(scale.color));
     let last = points
         .last()
         .map_or(f64::NEG_INFINITY, |point| point.at.as_secs_f64());
@@ -63,63 +68,72 @@ pub fn columns(
         let samples =
             (first..first + SAMPLES).filter_map(|x| value(from + (x as f64 + 0.5) * step));
         let (sum, count) = samples.fold((0.0, 0), |(sum, count), value| (sum + value, count + 1));
-        if count == 0 {
-            continue;
-        }
-        let share = (sum / f64::from(count) / scale.top).clamp(0.0, 1.0);
-        let height = ((share * f64::from(area.height) * 8.0).round() as u16).max(1);
-        let crest = (height - 1) / 8;
-        let edge = usize::from(height - crest * 8);
-        for row in 0..=crest {
-            let y = if downward {
-                area.y + row
-            } else {
-                area.bottom() - 1 - row
-            };
-            let cell = Rect::new(area.x + column, y, 1, 1);
-            if row < crest {
-                canvas.fill(cell, body);
-            } else {
-                let glyph = match edge {
-                    0..=2 if downward => "▔",
-                    3..=6 if downward => "▀",
-                    7 if downward => "█",
-                    _ => EIGHTHS[edge],
-                };
-                canvas.line(cell.x, y, 1, &Line::styled(glyph, ink));
-            }
+        if count > 0 {
+            let column = Rect::new(area.x + column, area.y, 1, area.height);
+            edge(canvas, column, sum / f64::from(count), scale, downward);
         }
     }
 }
 
-/// Shades each column up to its slowest reply, for the edge to be drawn over; an arrowhead marks one past the scale.
-pub fn slowest(canvas: &mut Canvas, area: Rect, points: &[Point], scale: &Scale) {
+/// Draws the replies sent in each column's time: filled up to the slowest, the edge at their mean, `▴` for one past the
+/// scale. A column without a reply stays empty.
+pub fn replies(canvas: &mut Canvas, area: Rect, points: &[Point], scale: &Scale) {
     let (from, to) = scale.window;
-    let mut peaks = vec![0.0_f64; usize::from(area.width)];
-    for point in points.iter().filter(|point| point.value.is_some()) {
+    let mut columns = vec![(0.0, 0.0, 0.0_f64); usize::from(area.width)];
+    for point in points {
         let share = (point.at.as_secs_f64() - from) / (to - from).max(f64::EPSILON);
-        if let Some(peak) = peaks.get_mut((share * f64::from(area.width)).max(0.0) as usize) {
+        let at = (share * f64::from(area.width)).max(0.0) as usize;
+        if let (Some(value), Some((sum, count, peak))) = (point.value, columns.get_mut(at)) {
+            *sum += value * f64::from(point.count);
+            *count += f64::from(point.count);
             *peak = peak.max(point.peak);
         }
     }
-    let shade = scale.body();
-    for (x, peak) in (area.x..).zip(peaks) {
-        let height = (peak / scale.top * f64::from(area.height) * 8.0).round() as u16;
-        let height = height.min(area.height * 8);
-        for row in 0..height.div_ceil(8) {
-            let (y, edge) = (
-                area.bottom() - 1 - row,
-                usize::from((height - row * 8).min(8)),
-            );
-            if edge == 8 {
-                canvas.fill(Rect::new(x, y, 1, 1), shade);
-            } else {
-                canvas.line(x, y, 1, &Line::styled(EIGHTHS[edge], Style::fg(shade)));
-            }
+    for (x, (sum, count, peak)) in (area.x..).zip(columns) {
+        if count == 0.0 {
+            continue;
         }
+        let column = Rect::new(x, area.y, 1, area.height);
+        blocks(
+            canvas,
+            column,
+            scale.eighths(peak, area.height),
+            scale.body(),
+            scale.body(),
+        );
+        edge(canvas, column, sum / count, scale, false);
         if peak > scale.top {
-            let arrow = Line::styled("▴", Style::fg(scale.color));
-            canvas.line(x, area.y, 1, &arrow);
+            canvas.line(x, area.y, 1, &Line::styled("▴", Style::fg(scale.color)));
         }
     }
+}
+
+fn edge(canvas: &mut Canvas, column: Rect, value: f64, scale: &Scale, downward: bool) {
+    let height = scale.eighths(value, column.height);
+    if !downward {
+        return blocks(canvas, column, height, scale.body(), scale.color);
+    }
+    // Only the eighth and the half block hang from a cell's top.
+    let crest = (height - 1) / 8;
+    let body = Rect {
+        height: crest,
+        ..column
+    };
+    canvas.fill(body, scale.body());
+    let glyph = match height - crest * 8 {
+        0..=2 => "▔",
+        3..=6 => "▀",
+        _ => "█",
+    };
+    let glyph = Line::styled(glyph, Style::fg(scale.color));
+    canvas.line(column.x, column.y + crest, 1, &glyph);
+}
+
+/// Fills `column` from its foot in `body`, the last of `height` eighths in `crest`.
+fn blocks(canvas: &mut Canvas, column: Rect, height: u16, body: Color, crest: Color) {
+    let full = (height - 1) / 8;
+    let top = column.bottom() - full;
+    canvas.fill(Rect::new(column.x, top, 1, full), body);
+    let glyph = EIGHTHS[usize::from(height - full * 8)];
+    canvas.line(column.x, top - 1, 1, &Line::styled(glyph, Style::fg(crest)));
 }

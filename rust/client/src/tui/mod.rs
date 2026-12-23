@@ -173,6 +173,8 @@ pub struct App {
     /// Whether keys are a late OSC 11 answer, which starts as Alt+].
     answering: bool,
     setup: Setup,
+    /// The lengths the presets replaced, which the length key comes back to.
+    custom: Option<settings::Lengths>,
     live: run::Live,
     toast: Option<Toast>,
     held: Option<Held>,
@@ -213,6 +215,7 @@ impl App {
             overlay: Overlay::None,
             answering: false,
             setup: Setup::default(),
+            custom: None,
             live: run::Live::default(),
             toast: None,
             held: None,

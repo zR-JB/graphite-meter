@@ -6,8 +6,8 @@ use graphite_meter_client::{
     INTERRUPTED, TERMINATED,
     config::{self, Config},
     controller::{Command, Kind},
-    events::{Event, SignInEnd, SignInPrompt},
-    measure::aggregate::Rate,
+    events::{Event, Probed, SignInEnd, SignInPrompt},
+    measure::{aggregate::Rate, latency::Latency},
     model::{Dir, Failure, Outcome, Scope, ServerFailure, Stage, StageResult, Throughput},
     net::{ThroughputPath, approval::Unapproved},
     report::{WIDTH, report},
@@ -628,6 +628,11 @@ fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
             "{frame}"
         );
     }
+    for width in 60..100 {
+        let rows = rows_at(&mut app, end + SECOND, Rect::new(0, 0, width, 24));
+        let titled = |row: &String| row.contains("Stages") && row.contains("Added");
+        assert!(rows.iter().any(titled), "{width}: {rows:#?}");
+    }
     press(&mut app, KeyCode::Char('t'), end);
     assert!(shows(&mut app, end, "Long"));
     assert_matches!(
@@ -645,6 +650,45 @@ fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
                     .any(|row| row.contains(stage) && row.contains(switch))
             }),
         "{rows:#?}"
+    );
+}
+
+#[test]
+fn a_reply_track_draws_only_the_replies_it_has() {
+    let now = Instant::now();
+    let plan = [(Stage::Latency, SECOND * 4), (Stage::Download, SECOND * 10)];
+    let mut app = running(&["a"], &plan, now);
+    measuring(&mut app, Stage::Download, SECOND * 10, now);
+    let ms = Duration::from_millis;
+    let past_the_scale = [(0, 12_000), (100, 2_000)];
+    let mostly_fast = (3_000..3_030).map(|at| (at, 1_000)).chain([(3_050, 4_500)]);
+    let probes = past_the_scale.into_iter().chain(mostly_fast);
+    let probes = probes.chain((0..20).map(|n| (7_000 + 60 * n, 2_000)));
+    app.event(
+        &Event::Probes {
+            server: id("a"),
+            probes: probes
+                .map(|(at, rtt)| Probed {
+                    at: ms(at),
+                    rtt: Some(Duration::from_micros(rtt)),
+                })
+                .collect(),
+            latency: Latency::default().summary(),
+        },
+        now + SECOND * 9,
+    );
+    let mut buffer = Buffer::empty(FULL);
+    app.draw(&mut buffer, now + SECOND * 9);
+    let rows: Vec<String> = (0..FULL.height)
+        .map(|y| (81..158).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect();
+    let axis = rows
+        .iter()
+        .rposition(|row| row.trim_end().ends_with("10 s"));
+    let track = rows[axis.unwrap() - 1].trim_end();
+    assert_eq!(
+        track, "▴                      ▁                             ▂▂▂▂▂▂▂▂▂▂",
+        "the slow reply stays marked, a mean weighs every reply, and quiet time is empty"
     );
 }
 
@@ -835,6 +879,11 @@ fn invalid_settings_stay_editable_and_only_valid_values_reach_the_run() {
     assert!(shows(&mut app, now, "Use a time"));
     typed(&mut app, "1.5");
     assert_eq!(checked(app.tick(now + REST)).streams.auto, 3);
+    press(&mut app, KeyCode::Esc, now);
+    for name in ["Short", "Medium", "Long", "Custom"] {
+        press(&mut app, KeyCode::Char('t'), now);
+        assert!(shows(&mut app, now, name));
+    }
     assert_matches!(
         command(&press(&mut app, KeyCode::Char('r'), now + REST)),
         Command::Run(config) if config.warmup == Duration::from_millis(1500) && config.streams.auto == 3
