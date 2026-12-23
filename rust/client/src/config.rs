@@ -63,6 +63,20 @@ pub struct Streams {
     pub forced: Option<NonZero<usize>>,
 }
 
+impl Streams {
+    /// The count the settings show and edit: the forced one, or the automatic maximum.
+    pub fn shown(&self) -> usize {
+        self.forced.map_or(self.auto, NonZero::get)
+    }
+
+    pub fn show(&mut self, count: NonZero<usize>) {
+        match &mut self.forced {
+            Some(forced) => *forced = count,
+            None => self.auto = count.get(),
+        }
+    }
+}
+
 /// What a path check depends on; a run reuses a check whose key is equal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrepKey {

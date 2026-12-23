@@ -30,9 +30,9 @@ use ratatui_core::{
     buffer::{Buffer, Cell},
     layout::Rect,
 };
-use std::num::NonZero;
 use std::{
     assert_matches,
+    num::NonZero,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -889,12 +889,21 @@ fn invalid_settings_stay_editable_and_only_valid_values_reach_the_run() {
         press(app, KeyCode::Enter, now);
     };
     press(&mut app, KeyCode::Char('s'), now);
-    let streams = find(&mut app, now, "Exact stream count");
+    let streams = find(&mut app, now, "Streams per direction");
     click(&mut app, now, streams);
     press(&mut app, KeyCode::Enter, now);
     typed(&mut app, "15");
     assert!(shows(&mut app, now, "1 to 14"));
     typed(&mut app, "3");
+    let streams = checked(app.tick(now + REST)).streams;
+    assert_eq!((streams.auto, streams.forced), (3, None));
+    press(&mut app, KeyCode::Char(' '), now);
+    press(&mut app, KeyCode::Right, now);
+    assert_eq!(
+        checked(app.tick(now + REST)).streams.forced,
+        NonZero::new(4)
+    );
+    press(&mut app, KeyCode::Char(' '), now);
     for _ in 0..3 {
         press(&mut app, KeyCode::Up, now);
     }
@@ -904,10 +913,7 @@ fn invalid_settings_stay_editable_and_only_valid_values_reach_the_run() {
     typed(&mut app, "soon");
     assert!(shows(&mut app, now, "Use a time"));
     typed(&mut app, "1.5");
-    assert_eq!(
-        checked(app.tick(now + REST)).streams.forced,
-        NonZero::new(3)
-    );
+    assert_eq!(checked(app.tick(now + REST)).streams, streams);
     press(&mut app, KeyCode::Esc, now);
     for name in ["Short", "Medium", "Long", "Custom"] {
         press(&mut app, KeyCode::Char('t'), now);
@@ -915,7 +921,7 @@ fn invalid_settings_stay_editable_and_only_valid_values_reach_the_run() {
     }
     assert_matches!(
         command(&press(&mut app, KeyCode::Char('r'), now + REST)),
-        Command::Run(config) if config.duration(Stage::Bidirectional) == Duration::from_millis(1500) && config.streams.forced == NonZero::new(3)
+        Command::Run(config) if config.duration(Stage::Bidirectional) == Duration::from_millis(1500) && config.streams == streams
     );
 }
 

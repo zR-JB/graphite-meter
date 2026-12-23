@@ -48,7 +48,7 @@ const ROWS: [(Option<&str>, Row, &str, &str); 15] = [
         "How often idle latency is probed: on each reply, or at a fixed interval."),
     (None, Row::LoadedCadence, "During transfers",
         "How often latency is probed during transfers."),
-    (Some("Advanced"), Row::Streams, "Exact stream count", "Off: each path picks its own. On: this many per direction everywhere."),
+    (Some("Advanced"), Row::Streams, "Streams per direction", "Space switches between an HTTP/1.1 limit and an exact count for every path."),
     (None, Row::Insecure, "Skip TLS verification", "Accepts any certificate. Unsafe, and sign-in is refused."),
     (None, Row::Reset, "Reset settings", "Restores the defaults; keeps the server and its test servers."),
 ];
@@ -137,10 +137,14 @@ impl App {
                 inert = !config.probes_transfers();
                 format::cadence(config.loaded_ping)
             }
-            Row::Streams => config
-                .streams
-                .forced
-                .map_or_default(|count| count.to_string()),
+            Row::Streams => {
+                let mode = if config.streams.forced.is_some() {
+                    "Exact"
+                } else {
+                    "HTTP/1.1 limit"
+                };
+                return Line::styled(format!("{mode} {}", config.streams.shown()), palette.value);
+            }
             Row::Reset if matches!(self.overlay, Overlay::Resetting) => {
                 return Line::styled("Enter again resets", palette.warn);
             }

@@ -140,9 +140,8 @@ impl App {
                 &self.config.url.as_ref().map_or_default(ToString::to_string),
             ),
             Row::Streams => {
-                let streams = self.config.streams;
-                let count = streams.forced.map_or(streams.auto, NonZero::get);
-                self.edit(row, &count.to_string());
+                let count = self.config.streams.shown().to_string();
+                self.edit(row, &count);
             }
             _ => match self.flag(row) {
                 Some(on) => self.set_flag(row, !on),
@@ -213,9 +212,9 @@ impl App {
             }
             Row::Streams => {
                 let streams = &mut self.config.streams;
-                let count = streams.forced.map_or(streams.auto, NonZero::get);
-                let count = count.saturating_add_signed(step).clamp(1, MAX_STREAMS);
-                streams.forced = NonZero::new(count);
+                let count =
+                    NonZero::new(streams.shown().saturating_add_signed(step).min(MAX_STREAMS));
+                streams.show(count.unwrap_or(NonZero::<usize>::MIN));
             }
             _ => {}
         }
@@ -269,7 +268,7 @@ impl App {
                 .parse::<NonZero<usize>>()
                 .ok()
                 .filter(|count| count.get() <= MAX_STREAMS);
-            config.streams.forced = Some(count.ok_or(format!(
+            config.streams.show(count.ok_or(format!(
                 "Streams must be a whole number from 1 to {MAX_STREAMS}."
             ))?);
             return Ok(());
