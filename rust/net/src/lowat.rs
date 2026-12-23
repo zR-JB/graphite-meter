@@ -271,13 +271,14 @@ pub fn release_thread_scratch() {
     DISCARD.with_borrow_mut(|buf| *buf = Vec::new());
 }
 
+const DISCARD_MAX: usize = 2 << 20;
+
 fn discard(socket: &impl AsFd, remaining: u64) -> io::Result<usize> {
-    const CAP: usize = 2 << 20;
     DISCARD.with_borrow_mut(|buf| {
         if buf.is_empty() {
-            *buf = vec![0; CAP];
+            *buf = vec![0; DISCARD_MAX];
         }
-        let limit = remaining.min(CAP as u64) as usize;
+        let limit = remaining.min(DISCARD_MAX as u64) as usize;
         let (_, read) = recv(socket, &mut buf[..limit], RecvFlags::TRUNC)?;
         Ok(read.min(limit))
     })
@@ -305,6 +306,7 @@ pub struct BulkReceiver {
     bytes: u64,
     out_of_order_packets: u32,
     lossy_until: Instant,
+    full_read: bool,
 }
 
 impl BulkReceiver {
@@ -330,6 +332,7 @@ impl BulkReceiver {
             bytes: 0,
             out_of_order_packets: 0,
             lossy_until: Instant::now(),
+            full_read: false,
         })
     }
 
@@ -353,6 +356,11 @@ impl BulkReceiver {
             self.lowat = lowat;
         }
         let read = match reading {
+            // Every read reopens the window, so a queue that waits between reads never empties.
+            Reading::Batched(socket, _) if self.full_read => {
+                tokio::task::yield_now().await;
+                discard(socket, remaining)
+            }
             Reading::Batched(socket, low) => {
                 let ticks = *low > 1;
                 if ticks {
@@ -383,6 +391,7 @@ impl BulkReceiver {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
             Err(error) => return Err(error),
         };
+        self.full_read = read >= DISCARD_MAX as u64;
         self.bytes += read;
         if self.bytes >= Self::FAST || self.since.elapsed() >= Self::WINDOW {
             self.adapt()?;
