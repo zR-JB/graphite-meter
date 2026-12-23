@@ -827,8 +827,13 @@
     position-try-fallbacks:
       flip-block,
       flip-inline,
-      flip-block flip-inline;
+      flip-block flip-inline,
+      --centered;
     position-visibility: anchors-visible;
+  }
+  @position-try --centered {
+    position-area: span-all;
+    place-self: center;
   }
   .popover.align-end {
     position-area: block-end span-inline-start;
