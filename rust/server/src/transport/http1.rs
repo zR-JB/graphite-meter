@@ -27,7 +27,7 @@ use crate::{
 use bytes::{Buf, Bytes};
 use futures_util::task::AtomicWaker;
 use graphite_meter_proto::route::Route;
-use http::{Method, Request, Response};
+use http::{HeaderValue, Method, Request, Response, header};
 use http_body::{Frame, SizeHint};
 use hyper::{
     body::Incoming,
@@ -48,7 +48,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 #[cfg(target_os = "linux")]
-use tokio::io::{AsyncWriteExt, Interest};
+use tokio::io::Interest;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpStream,
@@ -241,7 +241,8 @@ impl Http1 {
             }
             return Some((socket, leftover));
         }
-        let _ = socket.shutdown().await;
+        let unread = !shared.body_read.load(Ordering::Acquire);
+        plain::close_after_reply(&mut socket, unread).await;
         None
     }
 }
@@ -287,7 +288,7 @@ fn closes(value: &str) -> bool {
 
 fn has_close(headers: &http::HeaderMap) -> bool {
     headers
-        .get_all(http::header::CONNECTION)
+        .get_all(header::CONNECTION)
         .iter()
         .any(|value| value.to_str().is_ok_and(closes))
 }
@@ -315,8 +316,19 @@ async fn respond(
     };
     let upgrade = hyper::upgrade::on(&mut request);
     let exchange = shared.exchange(bulk);
+    let bodiless = http_body::Body::is_end_stream(request.body());
+    shared.body_read.store(bodiless, Ordering::Release);
+    let request = request.map(|body| H1Request {
+        body,
+        shared: shared.clone(),
+    });
     match app.handle(request, &connection, exchange).await {
-        Outcome::Response(response) => {
+        Outcome::Response(mut response) => {
+            // The rest of an unread body would be read as the next request once the socket is handed back.
+            if shared.return_on_idle && !shared.body_read.load(Ordering::Acquire) {
+                let close = HeaderValue::from_static("close");
+                response.headers_mut().insert(header::CONNECTION, close);
+            }
             shared.keep_alive.store(
                 req_keep_alive && !has_close(response.headers()),
                 Ordering::Release,
@@ -346,6 +358,7 @@ struct Shared {
     feed: AtomicBool,
     /// Plain HTTP/1.1 connections hand back to `serve_plain` once Hyper finishes flushing a keep-alive reply.
     return_on_idle: bool,
+    body_read: AtomicBool,
     keep_alive: AtomicBool,
     idle: AtomicBool,
 }
@@ -376,6 +389,36 @@ impl Shared {
             body,
             shared: self.clone(),
         })
+    }
+}
+
+struct H1Request {
+    body: Incoming,
+    shared: Arc<Shared>,
+}
+
+impl http_body::Body for H1Request {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        let this = self.get_mut();
+        let frame = ready!(Pin::new(&mut this.body).poll_frame(cx));
+        if frame.is_none() || this.body.is_end_stream() {
+            this.shared.body_read.store(true, Ordering::Release);
+        }
+        Poll::Ready(frame)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
     }
 }
 

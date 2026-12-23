@@ -48,6 +48,17 @@ fn parse_content_length(bytes: &[u8]) -> Option<u64> {
     (len <= MAX_LEN).then_some(len)
 }
 
+/// Whether CR and LF only appear as CRLF; a proxy may end a line at a bare one that this parser would skip.
+fn strict_crlf(raw: &[u8]) -> bool {
+    let mut bytes = raw.iter();
+    while let Some(byte) = bytes.next() {
+        if *byte == b'\n' || (*byte == b'\r' && bytes.next() != Some(&b'\n')) {
+            return false;
+        }
+    }
+    true
+}
+
 fn parse_fast_head(buf: &[u8], split: usize) -> Option<FastHead> {
     use http::{HeaderName, HeaderValue, Uri, Version, header};
 
@@ -56,19 +67,8 @@ fn parse_fast_head(buf: &[u8], split: usize) -> Option<FastHead> {
     const MAX_URI_LEN: usize = (u16::MAX - 1) as usize;
 
     let raw = buf.get(..split + 4)?;
-    // Restrict the fast path to strict CRLF framing so hyper decides on any bare CR or LF.
-    let mut i = 0;
-    while i < raw.len() {
-        match raw[i] {
-            b'\r' => {
-                if raw.get(i + 1) != Some(&b'\n') {
-                    return None;
-                }
-                i += 2;
-            }
-            b'\n' => return None,
-            _ => i += 1,
-        }
+    if !strict_crlf(raw) {
+        return None;
     }
     let mut raw_headers = [httparse::EMPTY_HEADER; MAX_FAST_HEADERS];
     let mut req = httparse::Request::new(&mut raw_headers);
@@ -200,7 +200,7 @@ fn encode_h1_response(response: &Response<Body>, force_close: bool) -> Vec<u8> {
 }
 
 /// Half-closes writes and briefly drains unread upload bytes (RFC 9112 §9.6) so Linux does not RST away a refusal.
-async fn close_after_reply(socket: &mut TcpStream, drain_unread: bool) {
+pub(super) async fn close_after_reply(socket: &mut TcpStream, drain_unread: bool) {
     use std::time::Duration;
     use tokio::time::timeout;
 
@@ -633,6 +633,9 @@ impl Http1 {
                             break 'chunks Some(upload.lane.finish());
                         }
                         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            if !strict_crlf(&buf[..pos + 4]) {
+                                break 'chunks None;
+                            }
                             buf.drain(..pos + 4);
                             complete = true;
                             upload.sink.record(std::mem::take(&mut unrecorded));
@@ -743,6 +746,9 @@ impl Http1 {
 }
 
 fn parse_chunk_size(line: &[u8]) -> Option<u64> {
+    if !strict_crlf(line) {
+        return None;
+    }
     let hex = match line.iter().position(|&b| b == b';') {
         Some(idx) => &line[..idx],
         None => line,

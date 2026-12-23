@@ -134,7 +134,7 @@ impl Certificates {
             };
             Some([meta(&files.cert)?, meta(&files.key)?])
         };
-        let mut last = fingerprint(&self.files);
+        let mut last = None;
         let mut ticks = interval_at(Instant::now() + RENEWAL_CHECK, RENEWAL_CHECK);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {

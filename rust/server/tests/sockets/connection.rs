@@ -335,3 +335,57 @@ async fn a_refusal_reaches_a_client_still_uploading() {
     let eof = tokio::time::timeout(Duration::from_secs(2), client.stream.read(&mut [0])).await;
     assert_eq!(eof.unwrap().unwrap(), 0);
 }
+
+#[tokio::test]
+async fn a_body_no_handler_read_is_never_served_as_a_request() {
+    let server = start(&[]).await;
+    let body = "GET /probe HTTP/1.1\r\nHost: test\r\n\r\n";
+    let length = body.len();
+    for framing in [
+        format!("Content-Length: {length}"),
+        "Transfer-Encoding: chunked".into(),
+    ] {
+        for path in ["/upload?id=none", "/preflight", "/missing"] {
+            let mut client = server.connect().await;
+            client
+                .send(&format!(
+                    "POST {path} HTTP/1.1\r\nHost: test\r\n{framing}\r\n\r\n"
+                ))
+                .await;
+            assert!(client.answer().await.unwrap().status >= 400);
+            let _ = client.stream.get_mut().write_all(body.as_bytes()).await;
+            assert!(client.head().await.is_none(), "{path} {framing}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_chunked_upload_with_a_bare_line_feed_in_its_framing_is_refused() {
+    let server = start(&[]).await;
+    let id = server.upload_id().await;
+    for body in [
+        "1;a\nb\r\nx\r\n0\r\n\r\n",
+        "1;a\rb\r\nx\r\n0\r\n\r\n",
+        "1\r\nx\r\n0;a\nb\r\n\r\n",
+        "1\r\nx\r\n0\r\nTrailer: a\nb: c\r\n\r\n",
+        "1\r\nx\r\n0\r\nTrailer: a\rb: c\r\n\r\n",
+    ] {
+        let mut client = server.connect().await;
+        client
+            .send(&format!(
+                "POST /upload?id={id} HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n{body}\
+                 GET /probe HTTP/1.1\r\nHost: test\r\n\r\n"
+            ))
+            .await;
+        assert!(client.head().await.is_none(), "{body:?}");
+    }
+    let mut client = server.connect().await;
+    client
+        .send(&format!(
+            "POST /upload?id={id} HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n\
+             1;a=b\r\nx\r\n0\r\nTrailer: a\r\n\r\n"
+        ))
+        .await;
+    assert_eq!(client.answer().await.unwrap().status, 200);
+    assert_eq!(client.request("GET /probe", "").await.status, 200);
+}

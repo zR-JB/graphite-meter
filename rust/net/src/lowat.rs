@@ -336,8 +336,9 @@ impl BulkReceiver {
     fn next_tick(every: Duration) -> Instant {
         static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
         let epoch = *EPOCH.get_or_init(Instant::now);
-        let ticks = epoch.elapsed().as_millis() / every.as_millis() + 1;
-        epoch + every * ticks as u32
+        let every = every.as_millis() as u64;
+        let ticks = epoch.elapsed().as_millis() as u64 / every + 1;
+        epoch + Duration::from_millis(ticks * every)
     }
 
     /// Waits for the next batch and discards it; `None` is the peer's end. A quiet tick yields zero.
