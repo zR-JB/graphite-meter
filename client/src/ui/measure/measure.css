@@ -1137,7 +1137,7 @@
       }
     }
     .card.active .graph {
-      & .reply:not(.reply-cursor) {
+      & .full .reply:not(.reply-cursor) {
         transform-box: fill-box;
         transform-origin: bottom;
         animation: mark-in var(--dur-graph) var(--ease-out-head) backwards;
@@ -1145,7 +1145,7 @@
       & .head {
         animation: pop var(--dur-graph) var(--ease-settle) backwards;
       }
-      & :is(.reply-over, .reply-median[visibility="inherit"], .lead, path.line.drawn) {
+      & :is(.full .reply-over, .reply-median[visibility="inherit"], .lead, path.line.drawn) {
         animation: fade-in var(--dur-graph) var(--ease-out-head) backwards;
       }
       & .area.drawn {
