@@ -221,15 +221,19 @@ bun run e2e &
 runs=($!)
 # Each network file shapes the loopback of a private network namespace, so all run beside the rest.
 export GM_E2E_NETWORK=1 BUN_CHROME_ARGS="${BUN_CHROME_ARGS:-} --no-sandbox"
-for file in e2e/network/*.test.ts; do
-  unshare -rn bash -ec 'ip link set lo up mtu 1500
+shaped() {
+  exec unshare -rn bash -ec 'ip link set lo up mtu 1500
     ethtool -K lo tso off gso off gro off tx-udp-segmentation off tx-gso-list off
-    exec bun run e2e bun test "./$1" --no-orphans --timeout=60000 --retry=1' network "$file" &
-  runs+=($!)
+    exec bun run e2e bun test "./$1" --no-orphans --timeout=60000 --retry=1' network "$1"
+}
+for file in e2e/network/*.test.ts; do
+  [[ $file == */http3.test.ts ]] || { shaped "$file" & runs+=($!); }
 done
 trap 'kill "${runs[@]}" 2>/dev/null || true' EXIT
 failed=0
 for run in "${runs[@]}"; do wait "$run" || failed=1; done
+# It compares transfer rates, which the others would skew.
+(shaped e2e/network/http3.test.ts) || failed=1
 exit "$failed"
 '''
 
