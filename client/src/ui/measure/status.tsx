@@ -19,7 +19,7 @@ import { tip } from "../kit/tip";
 import type { Shell } from "../shell/api";
 import { causePlace } from "./cards-model";
 import { TOAST } from "./copy";
-import { drift, Figure, painter, setText } from "./paint";
+import { Figure, page, painter, setText } from "./paint";
 
 const seconds = (ms: number, round: (value: number) => number) =>
   fmtDuration(round(ms / 1000) * 1000, 0);
@@ -62,7 +62,7 @@ export function StatusBar(props: { app: App; shell: Shell }): Node {
       return live.active(now);
     },
     undefined,
-    drift,
+    page,
   );
   effect(() => {
     live.moved();

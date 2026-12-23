@@ -374,7 +374,6 @@
       border: 1px solid var(--needle);
       border-radius: var(--r-full);
       opacity: 0;
-      animation: ripple var(--dur-pulse) var(--ease-out);
     }
   }
   .gauge-dial.motion .live {
@@ -1137,15 +1136,15 @@
       }
     }
     .card.active .graph {
-      & .full .reply:not(.reply-cursor) {
+      & .full .newest {
         transform-box: fill-box;
         transform-origin: bottom;
-        animation: mark-in var(--dur-graph) var(--ease-out-head) backwards;
+        animation: mark-in var(--dur-graph) var(--ease-out-head) both;
       }
       & .head {
         animation: pop var(--dur-graph) var(--ease-settle) backwards;
       }
-      & :is(.full .reply-over, .reply-median[visibility="inherit"], .lead, path.line.drawn) {
+      & :is(.reply-median[visibility="inherit"], .lead, path.line.drawn) {
         animation: fade-in var(--dur-graph) var(--ease-out-head) backwards;
       }
       & .area.drawn {
@@ -2542,16 +2541,6 @@
   to {
     opacity: 0;
     scale: 0.3;
-  }
-}
-@keyframes ripple {
-  from {
-    scale: 1;
-    opacity: 0.32;
-  }
-  to {
-    scale: 2.2;
-    opacity: 0;
   }
 }
 @keyframes stall-pulse {

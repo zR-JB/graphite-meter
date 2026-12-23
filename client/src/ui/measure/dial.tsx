@@ -45,7 +45,7 @@ import {
 } from "./dial-model";
 import { Horizon } from "./horizon";
 import type { Live } from "./live";
-import { beatFrame, drift, Figure, inView, measure, painter, resized, svg } from "./paint";
+import { drift, Figure, inView, measure, page, painter, resized, svg } from "./paint";
 
 /** A result leaves as its arcs drain back to zero, so the next run starts empty. */
 const RESULT_DRAIN_MS = 160;
@@ -311,8 +311,10 @@ export function Dial(props: {
     art.append(path);
     return { art, path, from: i * SECTOR_DEG, end: NaN };
   });
+  const ripple = (<span class="ripple" />) as HTMLElement;
   const head = (
     <div class="live-head">
+      {ripple}
       <span class="dial-pin" />
     </div>
   ) as HTMLElement;
@@ -345,7 +347,6 @@ export function Dial(props: {
   let drawn = Number.NaN;
   let lit = false;
   let written = Number.NaN;
-  let figured = false;
   function draw(now: number): boolean | number {
     const kind = pointing.peek();
     const target =
@@ -371,14 +372,13 @@ export function Dial(props: {
     }
     const on = needle.lit(visible.peek(), motion.peek());
     if (on !== lit) needleLayer.classList.toggle("visible", (lit = on));
-    // The figure reads the shown view, glided, on the cards' beat, so one quantity never reads two values at once.
-    if (beatFrame(now, figured ? live.beat() : null)) {
-      figured = true;
+    // The figure draws on the cards' frames, so one quantity never reads two values at once.
+    if (!page.waits(now)) {
       const shown = figure.shown.peek().reading;
-      const page = units.peek();
+      const unit = units.peek();
       const amount =
         shown === "rate"
-          ? toRateUnit(live.down.at(now) + live.up.at(now), page, page.tier ?? 0)
+          ? toRateUnit(live.down.at(now) + live.up.at(now), unit, unit.tier ?? 0)
           : (live.completedRtt.peek() ?? live.rtt.at(now));
       const key = shown === null ? -1 : amount;
       if (key !== written) {
@@ -406,12 +406,12 @@ export function Dial(props: {
     figure.shown();
     units();
     written = Number.NaN;
+    page.redraw();
     wake();
   });
   effect(() => {
     live.moved();
     run.running();
-    figured = false;
     wake();
   });
   effect(() => {
@@ -432,7 +432,7 @@ export function Dial(props: {
   });
 
   // One ring per idle reply, never two at once: a steady link is seen to answer, a stalled one holds still.
-  let beating = false;
+  let ring: Animation | undefined;
   const reply = computed(() => {
     if (phase() === "latency")
       return live.buckets().findLast((bucket) => bucket.medianRttMs !== null)?.startT ?? null;
@@ -442,17 +442,11 @@ export function Dial(props: {
       : null;
   });
   effect(() => {
-    if (reply() === null || beating || !motion.peek()) return;
-    beating = true;
-    const ripple = document.createElement("span");
-    ripple.className = "ripple";
-    const done = () => {
-      ripple.remove();
-      beating = false;
-    };
-    ripple.addEventListener("animationend", done);
-    ripple.addEventListener("animationcancel", done);
-    head.prepend(ripple);
+    if (reply() === null || ring?.playState === "running" || !motion.peek()) return;
+    ring = ripple.animate(
+      { scale: [1, 2.2], opacity: [0.32, 0] },
+      { duration: 1_100, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+    );
   });
 
   const planning = computed(() => hero.shown().key === "plan");

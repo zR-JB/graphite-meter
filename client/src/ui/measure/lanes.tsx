@@ -32,7 +32,7 @@ import {
   type Values,
 } from "./lanes-model";
 import type { Live } from "./live";
-import { drift, inView, measure, painter, scrub, setAttr } from "./paint";
+import { drift, inView, measure, page, painter, scrub, setAttr } from "./paint";
 
 export interface LaneInput {
   stage: Stage;
@@ -62,7 +62,6 @@ export function LatencyProfileView(props: {
   label?: string;
   added?: () => AddedLatency | null;
   head?: () => LanesHead;
-  beat?: () => number | null;
   /** While it holds the marks draw nothing, and they draw again as the lanes return. */
   away?: Read<boolean>;
 }): HTMLElement {
@@ -99,7 +98,6 @@ export function LatencyProfileView(props: {
         <Lane
           lane={lane}
           away={props.away}
-          beat={props.beat}
           motion={motion}
           axis={axis}
           idle={() => (idleCenter() === null ? null : idleMark)}
@@ -162,7 +160,6 @@ export function LatencyProfileView(props: {
 function Lane(props: {
   lane: Read<LaneInput>;
   away?: Read<boolean>;
-  beat?: () => number | null;
   motion: () => boolean;
   axis: () => number;
   idle: () => Glide | null;
@@ -294,8 +291,7 @@ function Lane(props: {
       return moving;
     },
     props.away,
-    drift,
-    props.beat,
+    stage === "latency" ? drift : page,
   );
   effect(() => {
     const values = shown();
@@ -515,7 +511,6 @@ export function LatencyProfile(props: { app: App; live: Live; away?: Read<boolea
         added={live.added}
         head={head}
         away={props.away}
-        beat={live.beat}
       />
     </div>
   );
