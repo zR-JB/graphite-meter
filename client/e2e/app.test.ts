@@ -10,7 +10,7 @@ import {
   runButton,
   savedResult,
 } from "./fleet";
-import { browser, seriousViolations, expect, settled, test } from "./webview";
+import { browser, seriousViolations, expect, settled, test, type Page } from "./webview";
 
 test("an HTTP/1.1 and WebSocket run is saved and listed after reload", async (page) => {
   await open(page, home.http, {
@@ -100,6 +100,30 @@ test("the page requires Trusted Types and refuses script it did not make", async
   page.errors.length = 0;
 });
 
+/** A phone's first view shows the current card's figures clear of the action pinned below them. */
+async function figuresInView(page: Page) {
+  for (const [width, height] of [
+    [320, 640],
+    [375, 553],
+    [390, 844],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect
+      .poll(() =>
+        page
+          .locator(".results .card[data-current] :is(.facts dd, .wire)")
+          .all((figures: HTMLElement[]) =>
+            figures.every((figure) => {
+              const box = figure.getBoundingClientRect();
+              const at = document.elementFromPoint(box.x + 20, box.bottom - 1);
+              return !box.height || figure.contains(at);
+            }),
+          ),
+      )
+      .toBe(true);
+  }
+}
+
 test("stopping during download freezes elapsed time, and a rerun starts afresh and completes", async (page) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, home.url, {
@@ -115,6 +139,7 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await expect(page.locator('.results .card[data-tone="download"] .headline .num')).toHaveText(
     /\d/,
   );
+  await figuresInView(page);
   const { x, y } = await runButton(page, "Stop test").hover();
   await page.click(x, y);
   await expect(phase(page, "aborted")).toHaveCount(1);
@@ -143,6 +168,25 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await expect(page.locator(".gauge-value")).toHaveText(/^\D*$/);
   const saved = await run(page);
   expect(saved.result.outcome).toBe("complete");
+  await figuresInView(page);
+});
+
+test.chrome("reduced motion still updates every readout and completes", async (page) => {
+  await page.cdp("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+  });
+  await open(page);
+  await ready(page);
+  await runButton(page, "Start test").click();
+  await expect(phase(page, "download")).toHaveCount(1, { timeout: 10_000 });
+  const elapsed = page.locator(".elapsed .readout");
+  const first = await elapsed.textContent();
+  await expect.poll(async () => (await elapsed.textContent()) !== first).toBe(true);
+  await expect(page.locator(".gauge-value")).toHaveText(/\d/);
+  await expect(page.locator('.results .card[data-tone="download"] .plot .art')).toBeVisible();
+  const saved = await savedResult(page);
+  expect(saved.result.outcome).toBe("complete");
+  await expect(page.locator('.results .card[data-tone="download"] .facts')).toContainText("Peak");
 });
 
 test.chrome("a run in a hidden tab completes and saves", async (page) => {
