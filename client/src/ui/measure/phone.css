@@ -522,12 +522,10 @@
         }
       }
     }
-    @media (max-height: 620px) {
-      .compact .record .card.complete .wire {
-        &,
-        & .label {
-          font-size: var(--type-xs);
-        }
+    .compact .record .card.complete .wire {
+      &,
+      & .label {
+        font-size: var(--type-xs);
       }
     }
     .compact:not(.short) .record .card.active[data-tone="latency"] .strip {
