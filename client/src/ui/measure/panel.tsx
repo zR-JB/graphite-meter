@@ -1,6 +1,5 @@
 // The console body; width classes come from its measured box, as a size container would restyle every frame.
 import type { App } from "../../app/app";
-import { STAGES } from "../../engine/run/schedule";
 import { Show } from "../../lib/dom";
 import { reducedMotion, STAGE_MS } from "../../lib/motion";
 import { computed, effect, onCleanup } from "../../lib/signal";
@@ -60,16 +59,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
     live.latencyEnabled();
     if (!section.isConnected || away.peek()) return;
     if (desktop.peek() || (!ready.peek() && wide.peek())) {
-      const play = prepareFlip([
-        "dial",
-        "choices",
-        "plan",
-        "run",
-        "server",
-        "connection",
-        "lanes",
-        ...STAGES.map((stage) => `card-${stage}`),
-      ]);
+      const play = prepareFlip(section);
       if (play) queueMicrotask(play);
     } else if (!reducedMotion.peek() && !document.hidden) {
       const entry = section.animate(

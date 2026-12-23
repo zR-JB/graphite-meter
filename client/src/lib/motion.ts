@@ -1,4 +1,4 @@
-// Values that move on the frame clock: glides, rate clocks, keyed hand-offs and the layout spring.
+// Values that move on the frame clock: glides, rate clocks, keyed hand-offs and the drag spring.
 import { animate, pageMs } from "./frame";
 import { batch, effect, onCleanup, signal, untrack, type Read, type Signal } from "./signal";
 
@@ -169,8 +169,6 @@ const DAMPING = 0.81;
 const OMEGA = 0.024;
 const DECAY = DAMPING * OMEGA;
 const RING = OMEGA * Math.sqrt(1 - DAMPING ** 2);
-/** How long a spring move is drawn; it settles within 1 % in about 0.26 s and overshoots once by about 1.3 %. */
-export const SPRING_MS = 420;
 
 /** Offset and velocity (units per ms) `t` ms after a damped spring is released at `x0` moving at `v0`. */
 export function spring([x0, v0]: readonly [number, number], t: number): [number, number] {

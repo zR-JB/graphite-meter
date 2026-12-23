@@ -42,12 +42,6 @@ const legalOf = (route: Route) => route.kind === "app" && route.legal;
 const resultOf = (route: Route) =>
   route.kind === "app" && route.workspace.kind === "history" ? (route.workspace.id ?? "") : null;
 
-/** What a route change moves on the spring: the stage and sheets as one surface, or the History panes; null when it applies in place. */
-function moves(current: Route, next: Route): readonly string[] | null {
-  const [from, to] = [resultOf(current), resultOf(next)];
-  return from !== null && to !== null && from !== to ? ["history-list", "history-detail"] : null;
-}
-
 type FocusMove = { to: "title" | "invoker"; panel: Panel } | { to: "wanted" | "workspace" } | null;
 
 function focusMove(facts: {
@@ -196,9 +190,10 @@ export function createShell(app: App, layout: Layout) {
 
   function commit(next: Route, fromHistory: boolean, wanted?: Focus): void {
     const update = () => apply(next, fromHistory, wanted);
-    const keys = moves(route.peek(), next);
-    if (!keys) return update();
-    flip(update, keys);
+    const from = resultOf(route.peek());
+    const to = resultOf(next);
+    if (elements.history && to !== null && from !== to) flip(update, elements.history);
+    else update();
   }
 
   const { navigate, start } = createNavigator(route.peek, multiple, commit);
