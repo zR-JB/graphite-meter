@@ -142,24 +142,10 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
   let resetKey: HTMLButtonElement;
   const reset = () => {
     confirming.set(false);
-    const {
-      config,
-      unitBase,
-      unitKind,
-      showWireEstimates,
-      showBidirectional,
-      keyShortcuts,
-      resultHistoryPreference,
-    } = readPreferences(null);
+    const { config, theme, dockWidth, historySplit, historyColumns, ...rest } =
+      readPreferences(null);
     if (locked.peek() || !run.configure(config)) return;
-    preferences.set({
-      unitBase,
-      unitKind,
-      showWireEstimates,
-      showBidirectional,
-      keyShortcuts,
-      resultHistoryPreference,
-    });
+    preferences.set(rest);
     shell.customDuration.set(false);
     refused.set(null);
   };

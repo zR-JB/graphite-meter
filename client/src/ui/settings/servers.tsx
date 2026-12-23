@@ -47,11 +47,6 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
   const entries = computed(() => servers.catalog()?.servers ?? []);
   const retrying = signal<ReadonlySet<string>>(new Set());
   const rows = new Map<string, HTMLLabelElement>();
-  const row = (entry: Read<CatalogEntry>) => {
-    const { id } = entry.peek();
-    const view = computed(() => servers.views().get(id));
-    return { id, view, server: computed(() => view()?.server ?? entry()) };
-  };
 
   // The list states a sign-in, and with several servers a failure; a single failed server's paths speak for it.
   const problems = computed(() => {
@@ -149,8 +144,9 @@ export function ServerSelection(props: { app: App; locked: Read<boolean> }): Nod
   };
 
   const problem = (entry: Read<CatalogEntry>) => {
-    const { id, view, server } = row(entry);
-    const name = () => server().name;
+    const { id } = entry.peek();
+    const view = computed(() => servers.views().get(id));
+    const name = () => (view()?.server ?? entry()).name;
     const pending = computed(() => retrying().has(id));
     const signIn = computed(() => view()?.readiness === "sign-in");
     const approval = computed(() => {
