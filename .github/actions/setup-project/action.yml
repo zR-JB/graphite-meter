@@ -60,7 +60,7 @@ runs:
         MISE_AUTO_INSTALL: '0'
         MISE_HTTP_RETRIES: '6'
       with:
-        version: 2026.12.14
+        version: 2026.12.15
         install_args: --locked ${{ steps.tools.outputs.install-args }}
         cache: ${{ inputs.cache }}
         cache_save: ${{ github.ref == 'refs/heads/main' }}
