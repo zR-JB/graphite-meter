@@ -1,13 +1,33 @@
-# Measurement definitions
+# Measurements
 
-Both clients measure the application path, including scheduling, protocol queues, server work and the network.
-The results cannot isolate link capacity, ICMP latency or IP packet loss. See [client differences](#client-differences)
-for timing and transport exceptions.
+What each figure means, then exactly how both clients calculate it. For everyday use,
+[reading a result](#reading-a-result) is enough.
 
 ## Reading a result
 
-A dash means missing evidence. A measured zero counts. Warmup, chart sampling and display smoothing never
-contribute to the final figures.
+- **Download and upload** are the average rate of useful data in the measured part of the stage. They count what
+  arrived, not what was sent. The short **warmup** before each stage never counts.
+- **Idle latency** is the usual round trip to the server while nothing else is going on. It depends mostly on
+  distance and on Wi-Fi.
+- **Added latency** is what a busy connection puts on top. Tens or hundreds of milliseconds usually mean that a
+  router or modem queues too much data (bufferbloat). Calls and games then stutter while something else downloads or
+  uploads.
+- **Jitter** is how much the round trip changes from one reply to the next.
+- **Timeouts** are probes without a reply in time. They are not packet loss.
+- **Peak** is the best sustained half second or longer. **Rate stability** is 100 % when the rate never changes.
+- **Estimated wire rate** adds protocol overhead, so it is closer to the speed printed on a cable or port.
+- **A dash** means missing evidence. A measured zero is shown as zero.
+
+A test covers the whole path: the client device, the network and the server. A slow phone, a busy server or a proxy
+lowers the result just like a slow link. To find the cause, change one of them at a time.
+
+Rates are in bits per second by default, as internet plans are. Divide by eight for bytes, as file copies show.
+
+## Definitions
+
+Both clients measure the application path, including scheduling, protocol queues, server work and the network. The
+results cannot isolate link capacity, ICMP latency or IP packet loss. See [client differences](#client-differences)
+for timing and transport exceptions. Chart sampling and display smoothing never contribute to the final figures.
 
 | Result | Definition | Required evidence |
 | --- | --- | --- |
@@ -47,19 +67,19 @@ reported device memory the budget is 16 MiB, with up to 4 GiB it is 24 MiB, and 
 256 MiB. If the device does not report its memory, the budget is 192 MiB. Browser memory also includes
 buffers and other overhead.
 
-The headline uses the latest qualifying interval. Its window must move bytes and span at least 800 ms on the
-client and, for upload, on every receiver. Silence inside the window lowers the mean. Browser [early finish](#early-finish)
-uses a steady portion of that interval. Total bytes count each measured byte once across the stage, regardless
-of window selection.
+The headline uses the latest qualifying interval. Its window must move bytes and span at least 800 ms on the client
+and, for upload, on every receiver. Silence inside the window lowers the mean. Browser [early finish](#early-finish)
+uses a steady portion of that interval. Total bytes count each measured byte once across the stage, regardless of
+window selection.
 
 Speed changes record the first observation time relative to the window start and the old and new rates.
 Initial ramps and brief dips do not qualify. A change never splits the headline.
 
 ### Wire rate
 
-Each server and direction contributes its headline payload rate times its own [wire bytes per payload
-byte](../api/wirerate.testvectors.json). The estimate assumes a 1,500 B IP MTU, 20 B for IPv4 or 40 B for IPv6,
-and 38 B per Ethernet frame including the preamble, frame check and interframe gap.
+Each server and direction contributes its headline payload rate times its own
+[wire bytes per payload byte](../api/wirerate.testvectors.json). The estimate assumes a 1,500 B IP MTU, 20 B for
+IPv4 or 40 B for IPv6, and 38 B per Ethernet frame including the preamble, frame check and interframe gap.
 
 - TCP with timestamps takes 32 B. A full IPv4 segment carries 1,448 B in 1,538 B of wire time. The model
   adds 22 B per 16 KiB TLS 1.3 record and 9 B per 16 KiB HTTP/2 DATA frame where applicable.
@@ -138,9 +158,10 @@ waits for the active run.
 
 ### Early finish
 
-The browser enables early finish by default. It requires at least 52 % of planned time. The terminal runs
-fixed durations. A browser transfer normally needs intervals spanning at least 75 % of planned time for a
-complete result. Early finish replaces that coverage requirement with the steady-window test.
+The browser enables early finish by default (**Settings → Duration → Finish stable stages early**). It requires at
+least 52 % of planned time. The terminal runs fixed durations. A browser transfer normally needs intervals spanning
+at least 75 % of planned time for a complete result. Early finish replaces that coverage requirement with the
+steady-window test.
 
 - **Transfers** use the lowest directional score over the last 4 s. The score is `1 − 2.2 × CV − 1.4 × drift`,
   where drift is the absolute difference between first- and last-third means divided by the overall mean.
@@ -164,9 +185,10 @@ never retargets probes or changes saved statistics. Path checks and loaded probe
 - RTT measures monotonic send-to-receive time for a matched reply. P50 uses the middle value or the mean
   of the middle two. P10, P90 and P95 use nearest rank. Jitter skips timeouts and breaks adjacency at
   reconnects and stage boundaries. In the browser an interrupted or failed send also breaks adjacency.
-- Idle probes default to **Reply-driven**. The latest timely reply triggers another send at least 1 ms
-  after the last. A timer covers missing replies. Fixed start-to-start spacings are Fast 80 ms, Medium
-  250 ms (loaded default) and Slow 600 ms. Scheduling and RTT determine actual sample counts.
+- Idle probes default to **On reply** (`reply-driven` in the terminal). The latest timely reply triggers another
+  send at least 1 ms after the last. A timer covers missing replies. Fixed start-to-start spacings are 80 ms,
+  250 ms (loaded default) and 600 ms, which the terminal calls `fast`, `medium` and `slow`. Scheduling and RTT
+  determine actual sample counts.
 - Allow 16 fixed-cadence idle probes in flight, four reply-driven idle probes and two under load.
   A full window skips a send. Each send fixes its deadline at `SRTT + 4 × max(RTTVAR, 1 ms)` (RFC 6298),
   clamped to 250 ms–10 s. Before the first reply use 250 ms.
@@ -274,8 +296,9 @@ Failures on other servers make the run Partial. Expand server results to see eac
 
 ## Saved history
 
-When enabled, the browser keeps the newest 2,000 readable Complete, Partial and Incomplete runs in IndexedDB.
-Refused starts and stopped runs are excluded. The server stores no results. Records contain no grants or leases.
+With **Settings → History → Save results in this browser** on, the browser keeps the newest 2,000 readable Complete,
+Partial and Incomplete runs in IndexedDB. Refused starts and stopped runs are excluded. The server stores no
+results. Records contain no grants or leases.
 
 A record includes build and server versions, selection, survivors, paths, stages, failures, probe counts,
 latency summaries, byte totals, rates and wire estimates. Missing values stay null. History keeps the latest

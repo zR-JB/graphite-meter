@@ -143,12 +143,13 @@ RUN bun --bun install --frozen-lockfile
 COPY client/ ./
 RUN if [ "$GM_CLIENT_VALIDATE" = "1" ]; then bun run build; else bun run build:bundle; fi
 
-# The static musl server with reviewed notices and the browser app; CI's E2E server seeds Cargo from .server-target.
+# The static musl server with reviewed notices and the browser app; CI's E2E server seeds Cargo from
+# .server-target; LICENSE keeps Podman from refusing the copy when that is absent.
 FROM rust-${TARGETARCH} AS server-build
 ARG TARGETARCH
 ARG PROFILE
 COPY --from=source / /src/
-COPY .server-targe[t] /src/rust/target/
+COPY LICENSE .server-targe[t] /src/rust/target/
 COPY --from=pgo-server /pgo/ /src/rust/target/pgo/
 COPY --from=browser /src/client/ /src/client/
 # The legal scan names the bundled packages at their paths in Bun's installation cache.

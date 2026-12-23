@@ -19,9 +19,10 @@ from pathlib import Path
 from workspace import ROOT, VERSION
 
 RECORD = Path("docs/assets/screenshots.json")
-PAGES = (Path("README.md"), Path("docs/TERMINAL.md"))
+PAGES = (Path("README.md"), Path("docs/DEPLOYMENT.md"), Path("docs/TERMINAL.md"))
 RENDER = "screenshots"  # the mise task that renders the images; CI only checks them
-NAMED = re.compile(r"(?m)(^<sub>(?:Browser app|Terminal client) |/releases/download/v|graphite-meter-client_)"
+NAMED = re.compile(r"(?m)(^<sub>(?:Browser app|Terminal client) |/releases/download/v|verify-asset v"
+                   r"|graphite-meter-(?:client|server)_)"
                    r"(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?=[ ./_<])")
 # What draws the images: the browser app and its build, the terminal client, the pipeline and its harness.
 SOURCES = ("client/src", "client/public", "client/index.html", "client/build.ts", "client/bundle.ts", "client/auth",
@@ -71,7 +72,7 @@ def stale(tag: str, root: Path = ROOT) -> str | None:
         return f"Screenshots are stale: run mise run {RENDER} {tag} and merge it before releasing"
     text = "\n".join((root / page).read_text() for page in PAGES if (root / page).exists())
     if named := {match[2] for match in NAMED.finditer(text)} - {record["version"]}:
-        return f"The README or terminal guide names {', '.join(sorted(named))}: run mise run {RENDER} {tag}"
+        return f"The guides name {', '.join(sorted(named))}: run mise run {RENDER} {tag}"
     return None
 
 

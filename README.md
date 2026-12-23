@@ -4,7 +4,7 @@
 
 # Graphite Meter
 
-A self-hosted speed and latency test, in one container or one binary, for the browser and the terminal.
+A speed test you host yourself. One container or one binary, for the browser and the terminal.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/zR-JB/graphite-meter/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/zR-JB/graphite-meter/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/zR-JB/graphite-meter?label=release&logo=github)](https://github.com/zR-JB/graphite-meter/releases/latest)
@@ -20,57 +20,64 @@ A self-hosted speed and latency test, in one container or one binary, for the br
 
 </div>
 
-Measure one to four servers on a shared schedule. The client counts downloads and the server counts uploads
-as bytes arrive. Compare idle and loaded latency to see how much a busy link adds. Missing results show a dash.
+Graphite Meter measures the connection between your device and a machine you choose. Run the server on that machine,
+open its page on another device and press **Start test**.
 
-The server embeds the browser app and stores no results. It supports HTTP/1.1, HTTP/2, HTTP/3 and WebTransport
-for transfers, and WebSocket or WebTransport for latency.
+- **At home:** run it on a home server or Raspberry Pi to test Wi-Fi, cables, switches and VPNs.
+- **On a rented server:** run it on a VPS to test your internet connection to that location.
+- **Between machines:** use the terminal client where there is no browser.
+
+It measures download, upload and latency, and how much latency rises while the connection is busy. That rise is what
+makes calls and games stutter during a big download. The server is one small program without a database, and it
+keeps no results.
 
 ## Quick start
 
-```sh
-docker run -d --name graphite-meter --restart unless-stopped -p 7246:7246 ghcr.io/zr-jb/graphite-meter:latest
-```
+You need [Docker](https://docs.docker.com/get-started/get-docker/) on the machine that will be the server.
 
-Open `http://SERVER_IP:7246` on a trusted network. This starts HTTP/1.1 with sign-in off. For public access,
-[configure authentication](docs/DEPLOYMENT.md#authentication). Use [native TLS](docs/DEPLOYMENT.md#native-listeners)
-to measure HTTP/2, HTTP/3 or WebTransport directly. A [reverse proxy](docs/DEPLOYMENT.md#reverse-proxies)
-adds a second hop and can buffer uploads.
+1. Start the server.
 
-## Running a test
+   ```sh
+   docker run -d --name graphite-meter --restart unless-stopped -p 7246:7246 ghcr.io/zr-jb/graphite-meter:latest
+   ```
 
-Select **Start test** to measure idle latency, download and upload. Choose a **Duration** preset or **Custom**
-to set warmup and stage times. Under **Settings → Duration**, enable **Bidirectional stage** to test both
-directions at once.
+2. Open `http://SERVER_IP:7246` on another device. On Linux, `hostname -I` prints the server's addresses.
+   `http://localhost:7246` on the server itself also works, but it never touches your network.
 
-**Latency** under **Test stages** measures idle round trips. **Settings → Latency probes → Latency during
-transfers** measures them under load. Enable both to see [added latency](docs/MEASUREMENTS.md#reading-a-result).
+3. Press **Start test**. A test takes about 26 seconds.
 
-## Terminal
+To remove it again, run `docker rm -f graphite-meter`.
 
-<div align="center">
+> [!IMPORTANT]
+> This setup has no sign-in and no encryption, so anyone who can reach the port can run tests and use your
+> bandwidth. Keep it on a network you trust. Before you open it to the internet, set up
+> [HTTPS and sign-in](docs/DEPLOYMENT.md#https-and-sign-in).
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/terminal-dark.png">
-  <img src="docs/assets/terminal-light.png" width="100%" alt="The terminal client after a completed test: 2.35 Gbit/s each way, 0.4 ms idle latency, 2.7 ms added under download load and 2.8 ms under upload load">
-</picture>
+No Docker? Use [Podman](docs/DEPLOYMENT.md#podman-and-quadlet), a [Linux binary](docs/DEPLOYMENT.md#linux-binary) or
+[Windows](docs/DEPLOYMENT.md#windows). If the page does not open, see
+[troubleshooting](docs/DEPLOYMENT.md#troubleshooting).
 
-<sub>Terminal client 0.15.0.</sub>
+## Reading the result
 
-</div>
+| Figure | What it tells you |
+| --- | --- |
+| **Download**, **Upload** | How fast data moves to and from your device. |
+| **Idle latency** | The round trip to the server and back while nothing else is going on. |
+| **Added latency** | How much longer the round trip takes during a transfer. Close to zero is best. |
+| **Jitter** | How much the round trip varies from one reply to the next. |
+| **Timeouts** | Latency probes that got no reply in time. |
 
-The same test, readings and definitions without a browser. On Linux, fetch the static binary and start it:
+A dash means there was not enough data, never zero. [Measurements](docs/MEASUREMENTS.md) explains every figure.
 
-```sh
-curl -fL https://github.com/zR-JB/graphite-meter/releases/download/v0.15.0/graphite-meter-client_0.15.0_linux_amd64.tar.gz | tar -xz
-./graphite-meter-client_0.15.0_linux_amd64/graphite-meter-client --url http://SERVER_IP:7246
-```
+## Changing the test
 
-[Other downloads](https://github.com/zR-JB/graphite-meter/releases/latest) cover Windows and arm64. Add
-`--report` for a single test that prints its result and exits, and `--server` up to four times to measure
-[several servers](docs/TERMINAL.md#flags) at once.
-
-## Settings and History
+- **Length:** pick **Short**, **Medium**, **Long** or **Custom** below the dial.
+- **Stages:** switch **Latency**, **Download** and **Upload** on or off beside **Start test**.
+- **Both directions at once:** turn on **Settings → Duration → Show bidirectional stage**.
+- **Past results:** turn on **Settings → History → Save results in this browser**. It keeps the newest 2,000 on your
+  device.
+- **Several servers:** list up to 32 on one page and test up to four together with a
+  [server catalog](docs/DEPLOYMENT.md#server-catalog).
 
 <div align="center">
 
@@ -83,16 +90,42 @@ curl -fL https://github.com/zR-JB/graphite-meter/releases/download/v0.15.0/graph
 
 </div>
 
-Turn on **Save results in this browser** in Settings to keep up to 2,000 results locally. History includes
-sampled charts for the combined result and readings and failures for each server.
+## Terminal client
+
+The same test without a browser, for servers, SSH sessions and scripts. On Linux:
+
+```sh
+curl -fL https://github.com/zR-JB/graphite-meter/releases/download/v0.15.0/graphite-meter-client_0.15.0_linux_amd64.tar.gz | tar -xz
+./graphite-meter-client_0.15.0_linux_amd64/graphite-meter-client --url http://SERVER_IP:7246
+```
+
+On a Raspberry Pi or another ARM machine, replace `amd64` with `arm64`. Add `--report` to run one test, print the
+result and exit. The [terminal guide](docs/TERMINAL.md) covers Windows, keys, flags and exit codes.
+
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/terminal-dark.png">
+  <img src="docs/assets/terminal-light.png" width="100%" alt="The terminal client after a completed test: 2.35 Gbit/s each way, 0.4 ms idle latency, 2.7 ms added under download load and 2.8 ms under upload load">
+</picture>
+
+<sub>Terminal client 0.15.0.</sub>
+
+</div>
 
 ## Documentation
 
-- [Deployment](docs/DEPLOYMENT.md) covers containers, Linux binaries, TLS, proxies, sign-in and server catalogs.
-- [Server reference](docs/REFERENCE.md) lists flags, environment variables, limits and logs.
-- [Terminal client](docs/TERMINAL.md) covers installation, controls, report mode and exit codes.
-- [Measurement definitions](docs/MEASUREMENTS.md) explains how both clients calculate results.
-- [Development](docs/DEVELOPMENT.md) covers setup, builds, tests and releases.
+| I want to | Read |
+| --- | --- |
+| Install, update or remove the server | [Deployment](docs/DEPLOYMENT.md) |
+| Add HTTPS, a password or a reverse proxy | [HTTPS and sign-in](docs/DEPLOYMENT.md#https-and-sign-in) |
+| Measure HTTP/2, HTTP/3 or WebTransport | [Native TLS](docs/DEPLOYMENT.md#native-tls) |
+| Fix a problem | [Troubleshooting](docs/DEPLOYMENT.md#troubleshooting) |
+| Look up a setting, limit or log line | [Server reference](docs/REFERENCE.md) |
+| Use the terminal client | [Terminal client](docs/TERMINAL.md) |
+| Know exactly how a figure is calculated | [Measurements](docs/MEASUREMENTS.md) |
+| Build, change or release the code | [Development](docs/DEVELOPMENT.md) |
+| Write a client | [Discovery](api/discovery.md), [upload](api/upload.md) and [wire](api/wire.md) contracts |
 
 ## License
 
