@@ -1,9 +1,26 @@
 import { closeSettings, home, open, openSettings, ready } from "./fleet";
 import { expect, settled, test } from "./webview";
 
-// A hand crossing at a normal speed: 12 px a step, a step every 16 ms or so.
-
-// Explicit event times preserve gesture speed on a busy runner.
+test("transfer settings preserve HTTP/1.1 limits and reveal datagrams on request", async (page) => {
+  await open(page, home.http, { config: { transferStreams: { mode: "auto", count: 2 } } });
+  await ready(page);
+  const settings = await openSettings(page);
+  const limit = settings.getByRole("spinbutton", { name: "HTTP/1.1 stream limit" });
+  await expect(limit).toHaveValue("2");
+  await settings.button("Exact").click();
+  await expect(settings.getByRole("spinbutton", { name: "Streams per direction" })).toHaveValue(
+    "2",
+  );
+  await settings.button("HTTP/1.1 limit").click();
+  await expect(limit).toHaveValue("2");
+  const search = settings.locator("input[type=search]");
+  const datagrams = settings.getByRole("switch", { name: /Datagram throughput/ });
+  await expect(datagrams).toHaveCount(0);
+  await search.fill("datagrams");
+  await expect(datagrams).toBeVisible();
+  await closeSettings(page);
+  await expect(page.locator(".setup-connection")).toContainText("up to 2 per direction");
+});
 
 test.chrome(
   "Start and the duration presets stay usable across layouts and latency changes",

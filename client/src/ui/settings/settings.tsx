@@ -1,7 +1,7 @@
 // The Settings sheet's body; test settings go through the run, which refuses what no longer applies.
 import "./settings.css";
 import type { App } from "../../app/app";
-import { DEFAULT_CONFIG, readPreferences } from "../../app/preferences";
+import { readPreferences } from "../../app/preferences";
 import { planError, streamNotes } from "../../engine/net/streams";
 import { parseSelection } from "../../engine/net/paths";
 import { CADENCE_MS, type PingCadence, type TestConfig } from "../../engine/types";
@@ -21,7 +21,6 @@ import { ConnectionPickers } from "./picker";
 import { ServerSelection } from "./servers";
 import { flip } from "../flip";
 import { discardDraft, Stepper } from "./stepper";
-import { Unfold } from "./unfold";
 
 type Group = "connection" | "duration" | "probes" | "transfers";
 export interface Edits {
@@ -39,7 +38,7 @@ const GROUP_KEYS: Partial<Record<Group, readonly (keyof TestConfig)[]>> = {
 
 const REFUSED = "This change cannot apply to the running test.";
 const STREAMS = "Streams per direction";
-const DATAGRAMS = "Datagram throughput";
+const HTTP_LIMIT = "HTTP/1.1 stream limit";
 const CADENCES = (Object.keys(CADENCE_MS) as PingCadence[]).map((value) => ({
   value,
   label: CADENCE_MS[value] === null ? "On reply" : `${CADENCE_MS[value]} ms`,
@@ -116,7 +115,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
     return tone === "err" || readiness() === "blocked" ? `Connection: ${label}` : "";
   });
 
-  const forced = computed(() => config().transferStreams.mode === "forced");
+  const streamMode = computed(() => config().transferStreams.mode);
   const streams = (patch: Partial<TestConfig["transferStreams"]>) =>
     configure("transfers", { transferStreams: { ...config.peek().transferStreams, ...patch } });
   const planned = computed(() => {
@@ -287,7 +286,7 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
         </Show>
         <Show when={() => groups() >= 1}>
           {() => (
-            <section class="group">
+            <section class="group" data-search="Loaded interval">
               <h3>Latency</h3>
               <div class="kv">
                 <div class="stacked">
@@ -322,34 +321,41 @@ export function SettingsPanel({ app, shell }: { app: App; shell: Shell }): Node 
         </Show>
         <Show when={() => groups() >= 2}>
           {() => (
-            <section class="group" data-search={`${STREAMS} ${DATAGRAMS}`}>
-              <h3>Transfers</h3>
+            <section
+              class="group"
+              data-search={`Transfers exact stream count ${HTTP_LIMIT} datagrams throughput`}
+            >
+              <h3 ref={tip(TIP.forcedStreams)}>{STREAMS}</h3>
               <div class="kv">
-                <Switch
-                  label="Exact stream count"
-                  tip={TIP.forcedStreams}
-                  checked={forced}
-                  onToggle={(on) =>
-                    streams(on ? { mode: "forced" } : DEFAULT_CONFIG.transferStreams)
-                  }
-                />
-                <Unfold when={forced}>
-                  {() => (
-                    <div class="units">
-                      <span ref={tip(TIP.forcedStreamCount)}>{STREAMS}</span>
-                      <Stepper
-                        label={() => STREAMS}
-                        value={() => config().transferStreams.count}
-                        field="streams"
-                        onChange={(count) => streams({ count })}
-                      />
-                    </div>
-                  )}
-                </Unfold>
+                <div class="units">
+                  <Segments
+                    label={STREAMS}
+                    options={[
+                      {
+                        value: "auto",
+                        label: "HTTP/1.1 limit",
+                        tip: () => TIP.httpStreamLimit,
+                      },
+                      {
+                        value: "forced",
+                        label: "Exact",
+                        tip: () => TIP.forcedStreamCount,
+                      },
+                    ]}
+                    value={streamMode}
+                    choose={(mode) => streams({ mode })}
+                  />
+                  <Stepper
+                    label={() => (streamMode() === "auto" ? HTTP_LIMIT : STREAMS)}
+                    value={() => config().transferStreams.count}
+                    field="streams"
+                    onChange={(count) => streams({ count })}
+                  />
+                </div>
                 <Show when={() => config().experimentalDatagramThroughput || sought()}>
                   {() => (
                     <Switch
-                      label={`${DATAGRAMS} (experimental)`}
+                      label="Datagram throughput (experimental)"
                       tip={TIP.datagramThroughput}
                       checked={() => config().experimentalDatagramThroughput}
                       onToggle={(experimentalDatagramThroughput) =>
