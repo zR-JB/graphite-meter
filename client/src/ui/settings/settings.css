@@ -52,15 +52,23 @@
       color: var(--text-soft);
       font: var(--role-label);
     }
+    & .group > :is(h3, .group-head) {
+      margin-bottom: calc(-1 * var(--space-2));
+      padding-bottom: var(--space-2);
+      border-bottom: var(--hairline) solid var(--border);
+    }
     & .kv > .hint {
       color: var(--text-muted);
       font: var(--role-label);
     }
     & .units {
       gap: var(--space-2);
-      & > .segmented {
+      & > span + .segmented {
         flex: 0 0 148px;
       }
+    }
+    & .stacked .segmented > button {
+      white-space: normal;
     }
     & .field-unit {
       display: flex;
@@ -97,6 +105,7 @@
       display: grid;
       gap: var(--space-1);
       min-width: 0;
+      padding-top: var(--space-3);
     }
     & .list-label {
       display: flex;

@@ -330,8 +330,10 @@ impl App {
             Overlay::Settings | Overlay::Resetting | Overlay::Editing(_) => match self.row() {
                 Row::Address | Row::Servers | Row::Reset => &[Action::Move, Action::Open],
                 Row::Protocol if self.fixed_protocol().is_some() => &[Action::Move],
-                Row::Stage(_) => &[Action::Move, Action::Adjust, Action::Toggle, Action::Open],
-                Row::Warmup | Row::Streams => &[Action::Move, Action::Adjust, Action::Open],
+                Row::Stage(_) | Row::Streams => {
+                    &[Action::Move, Action::Adjust, Action::Toggle, Action::Open]
+                }
+                Row::LoadedCadence => &[Action::Move, Action::Adjust, Action::Toggle],
                 row if self.flag(row).is_some() => &[Action::Move, Action::Toggle],
                 _ => &[Action::Move, Action::Adjust],
             },

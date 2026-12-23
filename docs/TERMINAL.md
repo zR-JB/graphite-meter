@@ -134,8 +134,10 @@ Click a transfer result or scroll over the gauge
 to choose its reading. Hold Shift to select text. Switching stages or the
 test length leaves the displayed result intact.
 
-The console starts with the command-line choices. In Settings, **Latency during transfers** controls
+The console starts with the command-line choices. In Settings, **During transfers** under **Latency probes** controls
 loaded probes independently of the **Latency** stage. Enable both to see added latency.
+In **Streams per direction**, Space switches between the HTTP/1.1 limit and an exact count for
+all paths. Enter or the arrow keys change the selected count. Switching back restores the limit.
 
 | Where | Keys | Action |
 | --- | --- | --- |

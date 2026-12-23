@@ -6,7 +6,7 @@ use super::{
     setup::Row,
 };
 use crate::{
-    config::{CADENCES, Config, MAX_STREAMS, MAX_WARMUP, server_origin},
+    config::{CADENCES, Config, MAX_STREAMS, server_origin},
     style::Palette,
     text::Line,
 };
@@ -101,8 +101,8 @@ impl App {
                 self.config.stages.extend(on.then_some(stage));
                 self.config.stages.sort_unstable();
             }
-            Row::LoadedLatency => self.config.loaded_latency = on,
-            Row::ForceStreams => {
+            Row::LoadedCadence => self.config.loaded_latency = on,
+            Row::Streams => {
                 self.config.streams.forced = NonZero::new(self.config.streams.auto).filter(|_| on);
             }
             Row::Insecure => self.config.insecure = on,
@@ -131,7 +131,7 @@ impl App {
                 ));
             }
             Row::Reset => self.overlay = Overlay::Resetting,
-            Row::Stage(_) | Row::Warmup => {
+            Row::Stage(_) => {
                 let value = span(&mut self.config, row).map(|(value, _)| duration::format(*value));
                 self.edit(row, &value.unwrap_or_default());
             }
@@ -150,14 +150,13 @@ impl App {
         }
     }
 
-    /// ←/→ on `row`: a duration steps, a switch turns on or off, anything else cycles.
+    /// ←/→ on `row`: a duration steps, a bare switch turns on or off, anything else cycles.
     fn adjust(&mut self, row: Row, step: isize) {
         if let Some((value, bounds)) = span(&mut self.config, row) {
             let unit = match value
                 .saturating_sub(Duration::from_nanos(u64::from(step < 0)))
                 .as_secs()
             {
-                _ if row == Row::Warmup => Duration::from_millis(100),
                 0..60 => Duration::from_secs(1),
                 60..600 => Duration::from_secs(10),
                 600..3600 => Duration::from_mins(1),
@@ -169,16 +168,8 @@ impl App {
                 value.saturating_sub(unit)
             };
             *value = moved.clamp(*bounds.start(), *bounds.end());
-        } else if let Some(on) = self.flag(row) {
-            // The stream count's switch flips either way, as a cycle does.
-            self.set_flag(
-                row,
-                if row == Row::ForceStreams {
-                    !on
-                } else {
-                    step > 0
-                },
-            );
+        } else if row == Row::Insecure {
+            self.config.insecure = step > 0;
         } else {
             self.cycle(row, step);
         }
@@ -305,7 +296,6 @@ impl App {
 fn span(config: &mut Config, row: Row) -> Option<(&mut Duration, RangeInclusive<Duration>)> {
     match row {
         Row::Stage(stage) => Some((&mut config.durations[stage.index()], STAGE_LIMITS)),
-        Row::Warmup => Some((&mut config.warmup, Duration::ZERO..=MAX_WARMUP)),
         _ => None,
     }
 }

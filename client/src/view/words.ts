@@ -348,23 +348,19 @@ export const TIP = {
     "Rate units\nInternet plans use bits, file transfers often bytes\nOne byte is eight bits",
   prefixScale:
     "Prefix scale\nDecimal: steps of 1,000 (k, M, G)\nBinary: steps of 1,024 (Ki, Mi, Gi)",
-  explanations: "Explanations\nWhen these notes appear",
   wireRate: "Estimated wire rate\nPayload plus the estimated protocol overhead",
   keyShortcuts:
     "Keyboard shortcuts\nS, D, H, R and T act when no field has focus, and Esc stops a test\nTurn off if speech input triggers them",
-  gaugeAuto: "Automatic scale\nThe chart and dial follow the peak",
-  gaugeMax: "Maximum\nTop of the chart and dial\nHigher rates still count in the result",
   saveResults: `Save results\nKeeps the newest ${HISTORY_LIMIT.toLocaleString("en-US")} results in this browser\nNothing is uploaded`,
   idleCadence: "Idle interval\nTime between probes before transfers",
-  loadedCadence: "Loaded interval\nTime between probes during transfers",
   idleLatencyStage: "Latency stage\nMeasure round trips before transfers",
   loadedLatency:
-    "Latency during transfers\nMeasure round trips during each transfer without adding a stage",
+    "Latency during transfers\nTime between probes while a transfer runs\nAdds no stage",
   forcedStreams:
     "Streams\nParallel streams per server and direction\nAn exact count opens that many, within browser and server limits",
   forcedStreamCount: `Streams per direction\nOpens this many per server where its limits allow\nWebTransport carries at most ${SESSION_MAX_LANES} per session`,
-  autoStreamCount:
-    "HTTP/1.1 stream limit\nParallel HTTP/1.1 requests per direction\nHTTP/2 and HTTP/3 choose their own",
+  httpStreamLimit: "HTTP/1.1 stream limit\nOther paths choose their own count",
+  autoStreamCount: "Streams\nParallel streams per server and direction",
   datagramThroughput:
     "Datagram throughput\nAdds WebTransport datagrams as a path\nDatagrams that never arrive lower the rate; they do not measure packet loss",
   pathEvidence: "HTTP version\nThe HTTP version the browser and the server each saw",

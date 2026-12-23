@@ -12,7 +12,6 @@ test("stored preferences are read field by field, older shapes migrate and unkno
       transferStreams: { mode: "forced", count: 500 },
       transports: { throughputTarget: "x".repeat(257), latencyTarget: "transport:websocket" },
       adaptive: { enabled: false },
-      visualization: { throughputMaxBytesPerSec: 0.5 },
       parallelStreams: 8,
     },
     theme: "sepia",

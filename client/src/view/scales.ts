@@ -58,15 +58,12 @@ interface ThroughputScales {
   tier: number;
 }
 
-/** Axes from a manual maximum, or with headroom over all drawn; peaks only grow, so no axis steps back mid-run. */
+/** Axes with headroom over all drawn; peaks only grow, so no axis steps back mid-run. */
 export function throughputScales(
   results: Pick<StageResults, TransferStage>,
   live: LivePeaks | null,
-  manual: number | "auto",
   units: Units,
 ): ThroughputScales {
-  if (manual !== "auto" && manual > 0)
-    return { chartBytesPerSec: manual, gaugeBytesPerSec: manual, tier: rateTier(manual, units) };
   const down = results.bidirectional?.down?.reportedBytesPerSec ?? 0;
   const up = results.bidirectional?.up?.reportedBytesPerSec ?? 0;
   const single = Math.max(

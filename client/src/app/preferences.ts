@@ -37,7 +37,6 @@ export const DEFAULT_CONFIG: TestConfig = {
   experimentalDatagramThroughput: false,
   transports: { throughputTarget: "auto", latencyTarget: "auto" },
   adaptive: true,
-  visualization: { throughputMaxBytesPerSec: "auto" },
 };
 
 type DurationKey = keyof TestConfig["duration"];
@@ -73,7 +72,6 @@ export interface Preferences {
   showBidirectional: boolean;
   showWireEstimates: boolean;
   keyShortcuts: boolean;
-  explanations: "hover" | "click";
   /** `default` follows the operator's choice. */
   resultHistoryPreference: HistoryPreference;
   historyColumns: HistoryColumn[];
@@ -149,12 +147,6 @@ export function readPreferences(stored: unknown): Preferences {
       },
       // Earlier versions saved { enabled }.
       adaptive: flag(record(config.adaptive).enabled ?? config.adaptive, base.adaptive),
-      visualization: {
-        throughputMaxBytesPerSec: positive(
-          record(config.visualization).throughputMaxBytesPerSec,
-          "auto" as const,
-        ),
-      },
     },
     unitBase: choice(saved.unitBase, ["base10", "base2"], "base10"),
     unitKind: choice(saved.unitKind, ["bits", "bytes"], "bits"),
@@ -162,7 +154,6 @@ export function readPreferences(stored: unknown): Preferences {
     showBidirectional: bidirectional || flag(saved.showBidirectional, false),
     showWireEstimates: flag(saved.showWireEstimates, true),
     keyShortcuts: flag(saved.keyShortcuts, true),
-    explanations: choice(saved.explanations, ["hover", "click"], "hover"),
     resultHistoryPreference: choice(
       saved.resultHistoryPreference,
       ["default", "enabled", "disabled"],

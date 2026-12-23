@@ -115,11 +115,7 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits:
   const duration = computed(() => config().duration);
   const bidirectional = app.preferences.showBidirectional;
   const timeFields = computed(() =>
-    [
-      ...stageControls(bidirectional()).map((stage) => STAGE[stage].label),
-      PHASE.warmup,
-      "stage time",
-    ].join(" "),
+    [...stageControls(bidirectional()).map((stage) => STAGE[stage].label), "stage time"].join(" "),
   );
   const { expanded: custom, expand } = disclosure(edits.search, timeFields, props.custom);
   const mode = computed(() => presetOf(duration()) ?? "custom");
@@ -165,27 +161,11 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits:
       {stepper(`${stage}Ms`, `${STAGE[stage].label} stage time`)}
     </div>
   );
-  const warmupMs = app.plannedWarmupMs;
 
   const times = () => [
     stageControls(false).map(stageRow),
     <Unfold when={bidirectional}>{() => stageRow("bidirectional")}</Unfold>,
   ];
-  const warmupRow = () => (
-    <div class="stage-row">
-      <span class="stage-name" data-tone="warmup" ref={tip(TIP.warmup)}>
-        <Icon tone name="warmup" />
-        {PHASE.warmup}
-      </span>
-      <Show
-        when={custom}
-        fallback={() => <Roll text={() => fmtStageTime(warmupMs())} rank={warmupMs} />}
-      >
-        {() => stepper("warmupMs", `${PHASE.warmup} time`)}
-      </Show>
-    </div>
-  );
-
   const windows = computed(() => app.plannedSegments().filter(({ phase }) => phase !== "warmup"));
   const planned = (
     <div class="strip-row">
@@ -237,7 +217,6 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits:
         <div class="presets">{presets}</div>
         {planned}
         <Unfold when={custom}>{times}</Unfold>
-        {warmupRow()}
         <Switch
           label="Show bidirectional stage"
           tip={() => (app.run.onlyStage("bidirectional") ? TIP.lastStage : TIP.bidirectionalStage)}

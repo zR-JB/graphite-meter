@@ -174,7 +174,7 @@ steady-window test.
 
 ## Latency probing
 
-**Latency** in the test plan measures idle RTT. **Latency during transfers** in Settings independently
+**Latency** in the test plan measures idle RTT. **During transfers** in Settings independently
 enables loaded probes. When disabled, idle probes drain and their channel closes before transfers.
 The terminal starts with loaded probes enabled if Latency is selected or `--skip-loaded-latency=false`.
 

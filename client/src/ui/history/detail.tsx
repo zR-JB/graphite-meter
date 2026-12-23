@@ -81,11 +81,9 @@ export function ResultDetail(props: {
   const lane = Math.max(0, ...Object.values(plots).map((plot) => plot.peakBytesPerSec));
   const scale = computed(() => {
     const units = app.units();
-    const maximum = app.preferences.config().visualization.throughputMaxBytesPerSec;
     const { tier, chartBytesPerSec } = throughputScales(
       result,
       { lane, combined: lane, running: false },
-      maximum,
       units,
     );
     return { units: { ...units, tier }, chartBytesPerSec };
