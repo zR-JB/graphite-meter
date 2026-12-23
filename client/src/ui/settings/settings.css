@@ -266,9 +266,9 @@
       padding: 2px;
       border-radius: var(--r-chrome);
       background: var(--surface-inset);
-      outline: var(--hairline) solid var(--border-strong);
-      outline-offset: calc(-1 * var(--hairline));
-      box-shadow: var(--elev-recess);
+      box-shadow:
+        inset 0 0 0 var(--edge) var(--border-strong),
+        var(--elev-recess);
       @media (pointer: coarse) {
         --key: var(--hit);
       }
@@ -308,7 +308,7 @@
         caret-color: var(--text);
         text-align: center;
         &:not(:focus-visible) {
-          border-color: transparent;
+          --field-edge: transparent;
           background: none;
           color: transparent;
         }

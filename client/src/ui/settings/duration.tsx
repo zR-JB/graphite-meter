@@ -76,7 +76,7 @@ export function DurationKey(props: { app: App; custom: Signal<boolean>; class: s
       popover="auto"
       role="group"
       aria-label="Test duration"
-      style={`position-anchor: --${id}`}
+      style={`--key: --${id}`}
     >
       <Segments
         label="Duration preset"

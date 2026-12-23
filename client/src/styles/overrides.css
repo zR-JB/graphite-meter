@@ -31,7 +31,7 @@
   /* Forced colors drop the selected wash; the system's selection colors mark a pressed segment. */
   @media (forced-colors: active) {
     .btn::before {
-      border-color: ButtonText;
+      border: var(--hairline) solid ButtonText;
     }
     :is(.btn-primary, .btn-quiet, .head-actions .btn)::before {
       content: none;
@@ -77,9 +77,12 @@
       background: Canvas;
       border: var(--hairline) solid CanvasText;
     }
-    .reading::after {
-      border-color: CanvasText;
-      mask-image: none;
+    :is(select, input, .field-unit, .check, .switch-track) {
+      border: 1px solid;
+    }
+    :is(.reading, .data-surface, .notice, .stepper, .float, .tooltip, .inspect-card) {
+      outline: var(--hairline) solid CanvasText;
+      outline-offset: calc(-1 * var(--hairline));
     }
   }
   /* The focusable kinds are named so the attribute restyles those alone rather than the whole page. */

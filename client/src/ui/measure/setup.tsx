@@ -1,6 +1,5 @@
 // What Start would run: the stages, the servers and the connection between here and there.
 import type { App } from "../../app/app";
-import { describeStreams } from "../../engine/net/streams";
 import { activities, planned, type Stage } from "../../engine/run/schedule";
 import { ROLES, type Role } from "../../engine/types";
 import type { CatalogEntry } from "../../protocol/documents";
@@ -28,8 +27,8 @@ export function TestSetup(props: { app: App; live: Live }): Node {
   const selected = computed(() => servers.upcoming().length);
   announceChanges(run.refusal);
   return (
-    <div class="setup reading" data-flip="setup">
-      <section class="setup-stages" aria-label={CHIPS.legend}>
+    <div class="setup">
+      <section class="setup-stages" data-flip="stages" aria-label={CHIPS.legend}>
         <h3>{SETUP.stages}</h3>
         <For each={stages} by={(stage) => stage}>
           {(stage) => <StageRow app={app} stage={stage()} />}
@@ -39,14 +38,14 @@ export function TestSetup(props: { app: App; live: Live }): Node {
       <Show
         when={() => entries().length > 1}
         fallback={() => (
-          <section class="setup-server" aria-label={SETUP.server}>
+          <section class="setup-server" data-flip="server" aria-label={SETUP.server}>
             <h3>{SETUP.server}</h3>
             <ServerFacts app={app} />
           </section>
         )}
       >
         {() => (
-          <section class="setup-server" aria-label={SETUP.servers}>
+          <section class="setup-server" data-flip="server" aria-label={SETUP.servers}>
             <h3>
               {SETUP.servers}
               <span>{() => SETUP.selected(selected(), entries().length)}</span>
@@ -67,7 +66,7 @@ export function TestSetup(props: { app: App; live: Live }): Node {
           </section>
         )}
       </Show>
-      <section class="setup-connection" aria-label={SETUP.connection}>
+      <section class="setup-connection" data-flip="connection" aria-label={SETUP.connection}>
         <h3>{SETUP.connection}</h3>
         <ConnectionFacts app={app} live={live} />
       </section>
@@ -189,18 +188,19 @@ function ConnectionFacts(props: { app: App; live: Live }): Node {
       {ROLES.map((role) => (
         <Fact label={SETUP.path[role]} value={path(role)} tip={PATH_TIP[role]} />
       ))}
-      <Fact
-        label="Streams"
-        value={() => {
-          const [view] = views();
-          const throughput = view?.throughput.path;
-          const { discovery, server } = view ?? {};
-          const plan = server && throughput && discovery ? { server, discovery, throughput } : null;
-          return describeStreams(run.upcoming().transferStreams, activities(run.upcoming()), plan)
-            .aside;
-        }}
-        tip={TIP.autoStreamCount}
-      />
+      <Show when={() => servers.selected().length === 1}>
+        {() => (
+          <Fact
+            label="Streams"
+            value={() =>
+              activities(run.upcoming()).some(({ transfer }) => transfer.length)
+                ? servers.streams().aside
+                : SETUP.notMeasured
+            }
+            tip={TIP.autoStreamCount}
+          />
+        )}
+      </Show>
       <Fact
         label="IP version"
         value={() => {

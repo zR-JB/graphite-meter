@@ -615,7 +615,11 @@ export function Dial(props: {
                 )}
               </Show>
               <Show when={resting} fallback={() => value}>
-                {() => <span class="rest-name">{() => target().name}</span>}
+                {() => (
+                  <span class="rest-name" style={() => `--chars:${target().name.length}`}>
+                    {() => target().name}
+                  </span>
+                )}
               </Show>
               <span
                 class={() =>

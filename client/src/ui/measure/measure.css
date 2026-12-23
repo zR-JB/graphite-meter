@@ -93,41 +93,74 @@
   }
   .wide .instrument.ready {
     --gap: var(--space-5);
-    max-width: 1520px;
-    grid-template-areas: "dial setup" "station setup";
-    grid-template-columns: minmax(300px, 1fr) minmax(0, 2.7fr);
-    grid-template-rows: auto auto;
-    row-gap: var(--space-4);
+    max-width: 1240px;
+    grid-template-areas: "server dial connection" "server station connection" "stages stages stages";
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 1.6fr) minmax(0, 1fr);
+    grid-template-rows: auto var(--key-height) auto;
+    gap: var(--space-5) 40px;
+    --dial-h: clamp(248px, 100svh - 420px, 424px);
     & .dial {
-      min-height: clamp(248px, 34svh, 340px);
+      min-height: var(--dial-h);
     }
     & .gauge-footer {
       min-height: 0;
       padding-block: 0;
     }
+    & .station {
+      justify-content: center;
+    }
     & .run-keys {
-      width: 100%;
+      width: min(100%, 360px);
+    }
+    & .setup {
+      display: contents;
+    }
+    & :is(.setup-server, .setup-connection) {
+      margin-top: calc(0.34 * var(--dial-h));
+    }
+    & .setup-stages {
+      flex-flow: wrap;
+      gap: var(--space-4);
+      padding-top: var(--space-3);
+      & h3 {
+        display: none;
+      }
+      & .track-refusal {
+        flex-basis: 100%;
+      }
+    }
+    & .setup-row[data-tone] {
+      flex: 1 1 0;
+      min-height: 64px;
+      padding-inline: var(--space-4);
     }
   }
-  @media (width < 900px) {
-    .wide .instrument.ready {
-      grid-template-areas: "dial" "station" "setup";
-      grid-template-columns: minmax(0, 1fr);
+  .wide:not(.roomy) .instrument.ready {
+    grid-template-areas: "dial dial" "station station" "stages server" "stages connection";
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    grid-template-rows: auto var(--key-height);
+    --dial-h: clamp(248px, 100svh - 540px, 424px);
+    & :is(.setup-server, .setup-connection) {
+      margin-top: 0;
+    }
+    & .setup-stages {
+      flex-flow: column;
+      gap: var(--space-2);
+      padding: 0;
+      & h3 {
+        display: flex;
+      }
+    }
+    & .setup-row[data-tone] {
+      flex: none;
     }
   }
   .setup {
     grid-area: setup;
     display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-5) var(--space-6);
+    flex-direction: column;
+    gap: var(--space-5);
     min-width: 0;
-    & > section {
-      flex: 1 1 212px;
-      min-width: 0;
-    }
-    & > .setup-connection {
-      flex: 1.3 1 304px;
-    }
     & h3 {
       display: flex;
       justify-content: space-between;
@@ -137,13 +170,8 @@
       font: var(--role-label);
     }
   }
-  .setup-stages {
-    display: grid;
-    grid-template-rows: auto;
-    grid-auto-rows: minmax(min-content, 1fr);
-  }
   .setup-list {
-    max-height: 264px;
+    max-height: 212px;
     overflow-y: auto;
   }
   .setup-row {
@@ -211,19 +239,31 @@
       overflow-wrap: anywhere;
     }
   }
+  .setup-server {
+    grid-area: server;
+  }
+  .setup-connection {
+    grid-area: connection;
+  }
   .setup-stages {
-    row-gap: 6px;
+    grid-area: stages;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
     & h3 {
       border: 0;
       padding-bottom: var(--space-1);
     }
     & .setup-row {
+      min-height: 60px;
       padding-inline: var(--space-3);
       border: 0;
       border-radius: var(--r-chrome);
-      background: linear-gradient(90deg, var(--tone-wash), transparent);
+      background: var(--tone-light), var(--tone-plate);
+      box-shadow: inset 0 0 0 var(--edge) color-mix(in oklab, var(--tone) 28%, transparent);
       &.off {
         background: none;
+        box-shadow: inset 0 0 0 var(--edge) var(--border);
       }
     }
   }
@@ -239,16 +279,31 @@
       stroke-dasharray var(--dur-slide) var(--ease-out-head);
   }
   .rest-name {
-    max-width: calc(var(--face-min) * 0.62);
+    --room: calc(var(--face-min) * 0.64);
+    display: -webkit-box;
+    max-width: var(--room);
     overflow: hidden;
     color: var(--text);
-    font: var(--w-strong) clamp(16px, var(--face-min) * 0.09, 30px) / 1.2 var(--font-sans);
+    font: var(--w-strong)
+      clamp(15px, var(--room) / var(--chars) / 0.6, min(var(--face-min) * 0.09, 30px)) / 1.2
+      var(--font-sans);
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+    text-align: center;
+    text-wrap: balance;
+  }
+  .rest-name + .gauge-unit {
+    max-width: calc(var(--face-min) * 0.72);
+    margin-block: -0.2em;
+    padding-block: 0.2em;
+    overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .run-keys {
     display: flex;
     grid-area: key;
+    anchor-name: --run-keys;
     min-width: 0;
     & > .run-button {
       flex: 1;
@@ -256,6 +311,8 @@
     }
     & > .btn + .btn {
       --hit-pad: 0px;
+      justify-content: space-between;
+      width: 9.5rem;
       height: var(--key-height);
       padding-inline: var(--space-4);
       border-inline-start: var(--hairline) solid
@@ -282,7 +339,12 @@
     gap: var(--space-3);
     width: min(328px, calc(100vw - 2 * var(--space-4)));
     padding: var(--space-3);
+    position-anchor: var(--key);
     position-area: block-end span-inline-start;
+    .run-keys & {
+      position-anchor: --run-keys;
+      width: anchor-size(width);
+    }
     & .duration-times {
       display: grid;
       gap: var(--space-2);
@@ -489,8 +551,8 @@
       translate: -50% -50%;
       width: var(--pin-length);
       height: var(--pin-length);
-      border: 1px solid var(--needle);
       border-radius: var(--r-full);
+      box-shadow: inset 0 0 0 var(--edge) var(--needle);
       opacity: 0;
     }
   }
@@ -915,10 +977,10 @@
       content: "";
       position: absolute;
       inset: 0;
-      border: var(--hairline) solid var(--reading-line);
       border-radius: inherit;
+      box-shadow: inset 0 0 0 var(--edge) var(--reading-line);
       pointer-events: none;
-      transition: border-color var(--dur-stage) var(--ease-out);
+      transition: box-shadow var(--dur-stage) var(--ease-out);
     }
   }
   .latency-card {
@@ -1005,7 +1067,7 @@
     & span:nth-child(2)::before {
       height: var(--space-2);
       background: var(--tone-band);
-      border: var(--hairline) solid var(--tone);
+      box-shadow: inset 0 0 0 var(--edge) var(--tone);
     }
     & span:last-child::before {
       width: 3px;
@@ -1196,7 +1258,7 @@
     & .band {
       top: calc(50% - 7px);
       height: 14px;
-      border: var(--hairline) solid color-mix(in oklab, var(--tone) 65%, transparent);
+      box-shadow: inset 0 0 0 var(--edge) color-mix(in oklab, var(--tone) 65%, transparent);
       border-radius: var(--r-mark);
       background: var(--tone-band);
     }
@@ -1438,7 +1500,7 @@
     padding-inline: var(--space-3);
     border-radius: var(--r-chrome);
     background: var(--tone-light), var(--tone-plate);
-    box-shadow: inset 0 0 0 var(--hairline) light-dark(var(--tone-line), var(--border));
+    box-shadow: inset 0 0 0 var(--edge) light-dark(var(--tone-line), var(--border));
     [data-phase]:not([data-phase="complete"], [data-phase="aborted"]) & {
       background: var(--tone-lit);
     }
@@ -1449,7 +1511,7 @@
     &.chip--off {
       color: var(--text-soft);
       background: none;
-      box-shadow: inset 0 0 0 var(--hairline) var(--border);
+      box-shadow: inset 0 0 0 var(--edge) var(--border);
     }
     &:not(.chip--off) .chip-label {
       color: var(--tone-ink);
@@ -2565,7 +2627,6 @@
       bottom: calc(var(--statusbar-h) + env(safe-area-inset-bottom, 0px));
       min-width: 0;
       max-width: none;
-      border-width: var(--hairline) 0 0;
       border-radius: 0;
       &.stall {
         animation: linger var(--leave) var(--ease-out) var(--linger) forwards;

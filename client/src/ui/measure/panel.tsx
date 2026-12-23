@@ -43,6 +43,7 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
     list.toggle("wide", wide());
     list.toggle("short", width() >= 492 && short());
     list.toggle("tablet", wide() && !desktop());
+    list.toggle("roomy", wide() && width() >= 1040);
     list.toggle("compact", !wide());
   });
 
@@ -58,7 +59,17 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
     live.latencyEnabled();
     if (!section.isConnected || away.peek()) return;
     if (desktop.peek() || (!ready.peek() && wide.peek())) {
-      const play = prepareFlip(["dial", "choices", "plan", "run", "setup", "lanes", "record"]);
+      const play = prepareFlip([
+        "dial",
+        "choices",
+        "plan",
+        "run",
+        "stages",
+        "server",
+        "connection",
+        "lanes",
+        "record",
+      ]);
       if (play) queueMicrotask(play);
     } else if (!reducedMotion.peek() && !document.hidden) {
       const entry = section.animate(
