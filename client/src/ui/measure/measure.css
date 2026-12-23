@@ -778,8 +778,7 @@
     position: relative;
     padding: var(--space-3) var(--space-4);
     border-radius: var(--r-chrome);
-    background: linear-gradient(var(--bloom, var(--tone-wash)), transparent) 0 0 / 100% 128px
-      no-repeat;
+    background: var(--tone-fill);
     &::after {
       content: "";
       position: absolute;
@@ -1315,7 +1314,7 @@
     min-width: 0;
     padding-inline: var(--space-3);
     border-radius: var(--r-chrome);
-    background: linear-gradient(var(--tone-wash), transparent) 0 0 / 100% 128px no-repeat;
+    background: var(--tone-fill);
     box-shadow: inset 0 0 0 var(--hairline) var(--tone-line);
     text-align: start;
     &.chip--off {
@@ -1997,7 +1996,10 @@
   }
   .record .card {
     &:is(.active, .recovering) {
-      --bloom: color-mix(in oklab, var(--tone) 21%, transparent);
+      background: light-dark(
+        color-mix(in oklab, var(--tone) 11%, var(--workspace)),
+        color-mix(in oklab, var(--tone) 18%, var(--workspace))
+      );
       --reading-line: var(--tone);
       box-shadow: 0 12px 30px -20px var(--tone-line);
     }
