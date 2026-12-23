@@ -21,7 +21,7 @@ import { disclosure, Unfold } from "./unfold";
 type DurationKey = keyof TestConfig["duration"];
 const NAME = { short: "Short", medium: "Medium", long: "Long", custom: "Custom" } as const;
 
-export function StageStepper(props: {
+function StageStepper(props: {
   app: App;
   field: DurationKey;
   label: string;
@@ -42,7 +42,74 @@ export function StageStepper(props: {
   );
 }
 
-export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?: Edits }) {
+let menus = 0;
+
+export function DurationKey(props: { app: App; custom: Signal<boolean>; class: string }): Node {
+  const { app, custom } = props;
+  const { run } = app;
+  const id = `duration-${++menus}`;
+  const mode = computed(() => (custom() ? null : presetOf(run.upcoming().duration)) ?? "custom");
+  const stages = computed(() => stageControls(app.preferences.showBidirectional()));
+  const times = (
+    <div class="duration-times">
+      <For each={stages} by={(stage) => stage}>
+        {(item) => {
+          const stage = item();
+          const { label, icon } = STAGE[stage];
+          return (
+            <div>
+              <span class="stage-name" data-tone={stage}>
+                <Icon tone name={icon} />
+                {label}
+              </span>
+              <StageStepper app={app} field={`${stage}Ms`} label={`${label} stage time`} />
+            </div>
+          );
+        }}
+      </For>
+    </div>
+  ) as HTMLElement;
+  const menu = (
+    <div
+      id={id}
+      class="float popover duration-menu"
+      popover="auto"
+      role="group"
+      aria-label="Test duration"
+      style={`position-anchor: --${id}`}
+    >
+      <Segments
+        label="Duration preset"
+        options={[...PRESETS, "custom" as const].map((value) => ({ value, label: NAME[value] }))}
+        value={mode}
+        choose={(preset) => {
+          custom.set(preset === "custom");
+          if (preset === "custom") times.querySelector("input")!.focus();
+          else run.configure({ duration: { ...DURATION_PRESETS[preset] } });
+        }}
+      />
+      {times}
+      <Show when={app.limitError}>{(text) => <p class="hint">{text}</p>}</Show>
+    </div>
+  );
+  return (
+    <>
+      <button
+        type="button"
+        class={`btn ${props.class}`}
+        popovertarget={id}
+        style={`anchor-name: --${id}`}
+        aria-label={() => `Test duration, about ${fmtDuration(app.plannedMs(), 0)}`}
+      >
+        <Roll text={() => `~${fmtDuration(app.plannedMs(), 0)}`} rank={app.plannedMs} />
+        <Icon name="chevron" />
+      </button>
+      {menu}
+    </>
+  );
+}
+
+export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits: Edits }) {
   const { app, edits } = props;
   const config = app.run.upcoming;
   const duration = computed(() => config().duration);
@@ -54,9 +121,9 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
       "stage time",
     ].join(" "),
   );
-  const { expanded: custom, expand } = disclosure(edits?.search, timeFields, props.custom);
+  const { expanded: custom, expand } = disclosure(edits.search, timeFields, props.custom);
   const mode = computed(() => presetOf(duration()) ?? "custom");
-  const edit = (change: () => boolean) => (edits ? edits.edit("duration", change) : change());
+  const edit = (change: () => boolean) => edits.edit("duration", change);
   const presetTip = (preset: Preset | "custom") => {
     if (preset === "custom") return `${NAME.custom}\nSet each stage's time`;
     const times = DURATION_PRESETS[preset];
@@ -70,7 +137,7 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
   const choices = [...PRESETS, "custom" as const];
   const presets = (
     <Segments
-      label={edits ? "Duration preset" : "Test duration"}
+      label="Duration preset"
       options={choices.map((preset) => ({
         value: preset,
         label: NAME[preset],
@@ -85,7 +152,6 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits?
       }}
     />
   );
-  if (!edits) return presets;
   const stepper = (field: DurationKey, label: string) => (
     <StageStepper app={app} field={field} label={label} edit={edit} />
   );

@@ -10,7 +10,7 @@ test.chrome(
   async (page) => {
     await open(page, home.http);
     await ready(page);
-    await expect(page.locator(".connection .connection-rtt")).toBeVisible();
+    await expect(page.locator(".gauge-unit", { hasText: "round trip" })).toBeVisible();
     const start = page.button("Start test");
     for (const [width, height] of [
       [320, 568],
@@ -34,25 +34,25 @@ test.chrome(
         )
         .toBe(true);
     }
-    const quick = page.getByRole("group", { name: "Test duration" });
-    await quick.button("Long").click();
-    const time = page.locator('.plan-row[data-tone="download"] .plan-time');
+    const length = page.button(/^Test duration/);
+    const menu = page.getByRole("group", { name: "Test duration" });
+    const time = page.locator('.setup-row[data-tone="download"] .setup-value');
+    await length.click();
+    await menu.button(/^Long/).click();
     await expect(time).toContainText("20 s");
-    const custom = quick.button("Custom");
-    const settings = await openSettings(page);
-    const edit = settings.button("Custom");
-    await edit.click();
-    await closeSettings(page);
-    await expect(custom).toHaveAttribute("aria-expanded", "true");
-    await expect(time).toContainText("20 s");
-    const field = page.locator('.plan [aria-label="Download stage time"]');
+    await menu.button(/^Custom/).click();
+    const field = menu.getByRole("spinbutton", { name: "Download stage time" });
     await field.fill("12");
     await expect(time).toContainText("12 s");
-    await custom.click();
-    await expect(field).toHaveCount(0);
+    await page.press("Escape");
+    const settings = await openSettings(page);
+    const edit = settings.button("Custom");
+    await expect(edit).toHaveAttribute("aria-expanded", "true");
+    await edit.click();
+    await closeSettings(page);
     await page.evaluate(settled);
     await page.getByRole("switch", { name: /^Latency stage/ }).click();
-    await expect(page.locator('.plan-row.off[data-tone="latency"]')).toHaveCount(1);
+    await expect(page.locator('.setup-row.off[data-tone="latency"]')).toHaveCount(1);
     await openSettings(page);
     await expect(edit).toHaveAttribute("aria-expanded", "false");
     await expect(edit).toHaveAttribute("aria-pressed", "true");

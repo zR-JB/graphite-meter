@@ -263,7 +263,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
   return (
     <section class="panel-body sheet-body infra">
       <div class="group server-card">
-        <h3>Test server</h3>
+        <h3>Server</h3>
         <dl class="kv" ref={tipGroup}>
           <Show when={() => listed().length > 1}>
             {() => (
@@ -407,7 +407,7 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
       </div>
 
       <div class="group">
-        <h3>Server supports</h3>
+        <h3>Supports</h3>
         <dl class="kv">
           {list("HTTP", () => httpPaths(discovery()))}
           {list("Throughput", () => capabilities(discovery(), "throughput"))}

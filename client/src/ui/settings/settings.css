@@ -255,7 +255,7 @@
       }
     }
   }
-  :is(.settings, .plan) {
+  :is(.settings, .duration-menu) {
     /* Stepper: the value rolls in a recessed track; while the field has focus it is plain text to edit. */
     & .stepper {
       --key: calc(var(--control-h) - 4px);

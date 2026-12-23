@@ -75,7 +75,7 @@ test.chrome("an origin-only catalog discovers peer identity without traversal", 
   const activity = await observe(page);
   await open(page, helsinki.url);
   const settings = await openSettings(page);
-  const choices = settings.getByRole("group", { name: "Test servers" });
+  const choices = settings.getByRole("group", { name: "Servers" });
   const peer = choices.getByRole("checkbox", { name: /^Frankfurt/ });
   await expect(peer).toBeVisible({ timeout: 15_000 });
   expect(await peer.evaluate((input) => input.checked)).toBe(false);

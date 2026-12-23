@@ -205,7 +205,7 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
     await page.setViewportSize({ width, height });
     await expect
       .poll(() =>
-        page.locator(".plan button, .run-button").all((controls: HTMLElement[]) =>
+        page.locator(".setup-stages button, .run-keys > button").all((controls: HTMLElement[]) =>
           controls
             .filter((control) => {
               const box = control.getBoundingClientRect();

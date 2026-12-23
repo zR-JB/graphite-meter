@@ -290,11 +290,26 @@
 [data-tone] {
   --tone-line: color-mix(in oklab, var(--tone) 38%, var(--border));
   --tone-wash: color-mix(in oklab, var(--tone) 14%, transparent);
-  --tone-fill: light-dark(
-    color-mix(in oklab, var(--tone) 6%, var(--workspace)),
-    color-mix(in oklab, var(--tone) 11%, var(--workspace))
-  );
   --tone-band: color-mix(in oklab, var(--tone) 36%, var(--surface-1));
+  /* A toned surface: its plate, and the light that falls on it from above. */
+  --tone-plate: light-dark(
+    color-mix(in oklab, var(--tone) 5%, var(--surface-1)),
+    color-mix(in oklab, var(--tone) 6%, var(--canvas))
+  );
+  --tone-lit: light-dark(
+    color-mix(in oklab, var(--tone) 10%, var(--surface-1)),
+    color-mix(in oklab, var(--tone) 11%, var(--canvas))
+  );
+  --lit: 20%;
+  [data-theme="dark"] & {
+    --lit: 17%;
+  }
+  --tone-light: radial-gradient(
+    130% 260px at 26% 0,
+    color-mix(in oklab, var(--tone) var(--lit), transparent),
+    color-mix(in oklab, var(--tone) calc(0.36 * var(--lit)), transparent) 46%,
+    transparent
+  );
   /* A light page needs more text in the mix for small type to keep 4.5:1 on a wash. */
   --tone-ink: light-dark(
     color-mix(in oklab, var(--tone) 70%, var(--text)),

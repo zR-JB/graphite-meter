@@ -625,6 +625,18 @@
   }
 
   /* Equal segments, so controls with the same words line up; the thumb slides by the chosen index, unmeasured. */
+  .segmented [aria-expanded] svg {
+    display: inline;
+    width: var(--icon-sm);
+    height: var(--icon-sm);
+    margin-inline-start: 2px;
+    vertical-align: text-bottom;
+    rotate: 90deg;
+    transition: rotate var(--dur-graph) var(--ease-settle);
+  }
+  .segmented [aria-expanded="true"] svg {
+    rotate: -90deg;
+  }
   .segmented {
     position: relative;
     isolation: isolate;

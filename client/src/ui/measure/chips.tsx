@@ -27,6 +27,7 @@ import { announceChanges } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { Roll } from "../kit/roll";
 import { clip, tip } from "../kit/tip";
+import { DurationKey } from "../settings/duration";
 import { settled, runningStage } from "./cards-model";
 import { CHIPS } from "./copy";
 import type { Live } from "./live";
@@ -35,6 +36,7 @@ import { Figure, page, painter } from "./paint";
 export function StageTrack(props: {
   app: App;
   live: Live;
+  shell: Shell;
   wide: Read<boolean>;
   away: Read<boolean>;
 }): Node {
@@ -42,7 +44,6 @@ export function StageTrack(props: {
   const next = computed(() => !app.run.running() && app.run.plan() !== null);
   const folded = computed(() => !props.wide() && next());
   const title = computed(() => (next() && props.wide() ? NEXT_RUN.label : CHIPS.legend));
-  const estimate = computed(() => compactTime(fmtDuration(app.plannedMs(), 0)));
   const stages = computed(() => stageControls(app.preferences.showBidirectional()));
   announceChanges(app.run.refusal);
   return (
@@ -67,9 +68,7 @@ export function StageTrack(props: {
               {title}
               <Show when={next}>
                 {() => (
-                  <span class="plan-time" ref={tip(TIP.warmup)}>
-                    ~{estimate}
-                  </span>
+                  <DurationKey app={app} custom={props.shell.customDuration} class="btn-quiet" />
                 )}
               </Show>
             </h3>

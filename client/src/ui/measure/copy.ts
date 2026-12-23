@@ -28,7 +28,7 @@ export const DIAL = {
 } as const;
 
 export const CHIPS = {
-  legend: "Test stages",
+  legend: "Stages",
   off: "Off",
   offNext: "Off next test",
   purpose: {
@@ -42,11 +42,19 @@ export const CHIPS = {
   lockedUntilEnd: "Locked until the test ends",
 } as const;
 
-export const PLAN = {
-  title: "Test plan",
-  connection:
-    "Connection\nRound trips as they are now, before the test\nChoose servers and paths in Settings",
-  servers: (count: number) => `${count} servers`,
+export const SETUP = {
+  stages: "Stages",
+  server: "Server",
+  servers: "Servers",
+  connection: "Connection",
+  latencyServer: "Latency server",
+  selected: (count: number, all: number) => `${count} of ${all} selected`,
+  several: (count: number) => `${count} servers`,
+  roundTrip: (rtt: string, server: string | null) =>
+    server ? `${rtt} to ${server}` : `${rtt} round trip`,
+  path: { throughput: "Throughput", latency: "Latency" },
+  perServer: "Differs per server",
+  notMeasured: "Not measured",
 } as const;
 
 export const LANES = {

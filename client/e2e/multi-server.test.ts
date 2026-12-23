@@ -85,7 +85,7 @@ test("the server whose latency shows at Start keeps the saved focus", async (pag
   await openGroup(page, { duration: { latencyMs: 3000 }, ...latencyOnly }, first!, second!);
   const scope = page.getByRole("combobox", { name: "Show latency to" });
   await scope.fill(second!.id);
-  await expect(page.locator(".connection .connection-rtt")).toBeVisible();
+  await expect(page.locator(".gauge-unit", { hasText: " to " })).toBeVisible();
   await runButton(page, "Start test").click();
   await expect(phase(page, "latency")).toHaveCount(1);
   await expect(scope).toHaveValue(second!.id);
