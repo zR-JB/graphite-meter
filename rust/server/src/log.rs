@@ -1,5 +1,6 @@
 //! Log lines read `what happened: detail; what next`: lowercase, no full stop, one word per meaning.
 
+use graphite_meter_proto::text::safe;
 use jiff::{Timestamp, tz::TimeZone};
 use std::{
     fmt::{self, Write as _},
@@ -192,7 +193,7 @@ fn stamp(time: SystemTime, zone: Option<&TimeZone>) -> String {
 /// Topics are padded to the longest, `admission:`, so messages start in one column.
 const TOPIC_WIDTH: usize = 10;
 
-/// One log line, control characters escaped against peer text; warnings and errors name their module.
+/// One log line, unsafe characters escaped against peer text; warnings and errors name their module.
 fn line(
     level: Level,
     topic: &str,
@@ -203,10 +204,10 @@ fn line(
 ) -> String {
     let mut text = String::new();
     for character in message.to_string().chars() {
-        if character.is_control() {
-            text.extend(character.escape_debug());
-        } else {
+        if safe(character) {
             text.push(character);
+        } else {
+            text.extend(character.escape_debug());
         }
     }
     let module = module
@@ -386,7 +387,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lines_carry_level_topic_and_source_in_each_style_and_escape_control_characters() {
+    fn lines_carry_level_topic_and_source_in_each_style_and_escape_unsafe_characters() {
         let time = "2025-10-06T14:31:02Z";
         let tls = "graphite_meter_server::transport::tls";
         let warn = |style| {
@@ -394,12 +395,12 @@ mod tests {
                 Level::Warn,
                 "tls",
                 tls,
-                format_args!("key\u{1b}[31m\nnext; renew it"),
+                format_args!("key\u{1b}[31m\u{202e}\nnext; renew it"),
                 time,
                 style,
             )
         };
-        let plain = "2025-10-06T14:31:02Z WARN  tls:       key\\u{1b}[31m\\nnext; renew it (transport::tls)\n";
+        let plain = "2025-10-06T14:31:02Z WARN  tls:       key\\u{1b}[31m\\u{202e}\\nnext; renew it (transport::tls)\n";
         assert_eq!(warn(Style::Plain), plain);
         let info = line(
             Level::Info,
