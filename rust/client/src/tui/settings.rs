@@ -20,6 +20,27 @@ use std::{num::NonZero, ops::RangeInclusive, time::Duration};
 use unicode_width::UnicodeWidthChar;
 
 const MAX_TEXT: usize = 4096;
+/// The browser's presets (`client/src/app/preferences.ts`): the warmup, the idle stage and each transfer.
+const LENGTHS: [(&str, Duration, Duration, Duration); 3] = [
+    (
+        "Short",
+        Duration::from_millis(600),
+        Duration::from_millis(2_500),
+        Duration::from_secs(5),
+    ),
+    (
+        "Medium",
+        Duration::from_millis(800),
+        Duration::from_secs(4),
+        Duration::from_secs(10),
+    ),
+    (
+        "Long",
+        Duration::from_millis(1_200),
+        Duration::from_secs(6),
+        Duration::from_secs(20),
+    ),
+];
 
 impl App {
     pub(super) fn change_setting(&mut self, row: Row, action: Action, step: isize) -> Vec<Effect> {
@@ -47,6 +68,19 @@ impl App {
             self.recheck_soon();
         }
         Vec::new()
+    }
+
+    /// Short, Medium and Long in turn, from a length of its own to Short.
+    pub(super) fn next_length(&mut self) {
+        let config = &mut self.config;
+        let at = LENGTHS.iter().position(|&(_, warmup, idle, transfer)| {
+            config.warmup == warmup && config.durations == [idle, transfer, transfer, transfer]
+        });
+        let (name, warmup, idle, transfer) = LENGTHS[at.map_or(0, |at| (at + 1) % LENGTHS.len())];
+        config.warmup = warmup;
+        config.durations = [idle, transfer, transfer, transfer];
+        self.notify(Line::styled(name, self.palette.text));
+        self.recheck_soon();
     }
 
     /// A click on row `index`: the first focuses it, a second does what space does.

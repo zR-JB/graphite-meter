@@ -69,6 +69,7 @@ fn viewed(names: &[&str], plan: &[(Stage, Duration)], events: &[Event], at: Inst
         location: String::new(),
         origin: origin.clone(),
         offered: None,
+        version: None,
         path: Err(unchecked.clone()),
     });
     let mut view = View::default();

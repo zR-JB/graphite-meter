@@ -105,8 +105,19 @@ impl App {
             );
             return Vec::new();
         }
-        let body = Rect::new(area.x, area.y + 1, area.width, area.height - 2);
+        let ruled = u16::from(area.height >= 20);
+        let body = Rect::new(
+            area.x,
+            area.y + 1 + ruled,
+            area.width,
+            area.height - 2 - 2 * ruled,
+        );
         self.top_bar(canvas, Rect::new(area.x, area.y, area.width, 1));
+        if ruled > 0 {
+            for y in [area.y + 1, area.bottom() - 2] {
+                self.rule(canvas, area.x, y, area.width);
+            }
+        }
         self.console(canvas, body);
         let mut links = Vec::new();
         if !matches!(self.overlay, Overlay::None) {
@@ -129,28 +140,35 @@ impl App {
         links
     }
 
-    /// The brand and the server tested, its readiness at the right.
     fn top_bar(&self, canvas: &mut Canvas, area: Rect) {
         let palette = &self.palette;
-        canvas.fill(area, palette.surface);
-        let area = Rect::new(area.x + 1, area.y, area.width - 2, area.height);
-        let host = self.config.url.as_ref().map(format::authority);
-        let brand = Line::styled("◆", palette.stage(Stage::Latency))
-            .and(" Graphite Meter", palette.heading)
-            .and("   ", Style::default())
-            .and(host.unwrap_or_default(), palette.muted);
-
+        let mut end = area.right() - 2;
+        for binding in [keys::HELP, keys::DETAILS, keys::SETTINGS] {
+            let Some((key, does)) = binding.help.filter(|_| self.offers(binding.action)) else {
+                continue;
+            };
+            let target = Target::Cap(binding.action);
+            let ink = if self.hover == Some(target) {
+                palette.text
+            } else {
+                palette.muted
+            };
+            let cap =
+                Line::styled(text::capitalized(does), ink).and(format!(" {key}"), palette.text);
+            let width = cap.width() as u16;
+            canvas.line(end - width, area.y, width, &cap);
+            canvas.hit(Rect::new(end - width, area.y, width, 1), target);
+            end -= width + 3;
+        }
+        let brand = Line::styled("Graphite Meter", palette.heading);
+        let x = canvas.line(area.x + 2, area.y, area.width, &brand) + 3;
         let (dot, text, style) = self.readiness_line();
         let hovered = self.hover == Some(Target::Server);
         let readiness = dot
             .and(" ", Style::default())
-            .and(text, if hovered { palette.text } else { style });
-        let readiness = readiness.fit(usize::from(area.width / 2));
+            .and(text, if hovered { palette.text } else { style })
+            .fit(usize::from(end.saturating_sub(x)));
         let width = readiness.width() as u16;
-        let x = area.right() - width - 1;
-        let room = x - area.x - 3;
-        let brand = brand.fit(usize::from(room));
-        canvas.line(area.x + 1, area.y, room, &brand);
         canvas.line(x, area.y, width, &readiness);
         canvas.hit(Rect::new(x, area.y, width, 1), Target::Server);
     }
@@ -206,7 +224,6 @@ impl App {
     /// The run's state, time and bytes at the left; the keys of what is on top at the right.
     fn bottom_bar(&self, canvas: &mut Canvas, area: Rect) {
         let palette = &self.palette;
-        canvas.fill(area, palette.surface);
         let area = Rect::new(area.x + 1, area.y, area.width - 2, area.height);
         let (word, tone) = self.status();
         let mut status = Line::styled(word, tone.bold());
@@ -308,15 +325,8 @@ impl App {
             return keys::listed(keys::EDIT, |action| action != Action::Cursor);
         }
         let wanted: &[Action] = match &self.overlay {
-            Overlay::None | Overlay::Connect(_) if self.running() => {
-                &[Action::Stop, Action::Details, Action::Help]
-            }
-            Overlay::None | Overlay::Connect(_) => &[
-                Action::Start,
-                Action::Settings,
-                Action::Details,
-                Action::Help,
-            ],
+            Overlay::None | Overlay::Connect(_) if self.running() => &[Action::Stop],
+            Overlay::None | Overlay::Connect(_) => &[Action::Start, Action::Stage],
             Overlay::Settings | Overlay::Resetting | Overlay::Editing(_) => match self.row() {
                 Row::Address | Row::Servers | Row::Reset => &[Action::Move, Action::Open],
                 Row::Protocol if self.fixed_protocol().is_some() => &[Action::Move],

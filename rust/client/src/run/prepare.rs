@@ -13,7 +13,8 @@ use graphite_meter_proto::{
     bus::Ping,
     catalog::{ServerCatalog, ServerEntry, ServerId},
     discovery::{
-        Capabilities, IpFamily, LatencyTransport, Preflight, Protocol, ThroughputTransport,
+        Capabilities, IpFamily, LatencyTransport, Load, Preflight, Probe, Protocol,
+        ThroughputTransport,
     },
     envelope::Envelope,
     lane::LaneEnding,
@@ -58,6 +59,7 @@ pub struct ServerPath {
     /// The origin its discovery came from, where it signs in.
     pub origin: Origin,
     pub offered: Option<Capabilities>,
+    pub version: Option<String>,
     pub path: Result<Paths, Failure>,
 }
 
@@ -69,6 +71,7 @@ pub struct Paths {
     pub idle_rtt: Option<Duration>,
     /// The address family the server saw the throughput check arrive from.
     pub ip_family: IpFamily,
+    pub load: Option<Load>,
 }
 
 impl Drop for Prepared {
@@ -123,6 +126,7 @@ pub async fn prepare(config: &Config, client: Client) -> Result<Prepared, Failur
             location: entry.location.clone(),
             origin: entry.url.resolve(url).clone(),
             offered: None,
+            version: None,
             path: Err(late()),
         };
         let checked = time::timeout_at(deadline, check(&client, config, entry, &mut server)).await;
@@ -164,6 +168,7 @@ async fn check(
     if !preflight.server.location.is_empty() {
         server.location.clone_from(&preflight.server.location);
     }
+    server.version = Some(preflight.engine_version.clone());
     server.offered = Some(preflight.capabilities.clone());
     let candidates = select::candidates(&config.paths, entry, &served, &preflight, config.probes())
         .map_err(refused)?;
@@ -194,14 +199,15 @@ async fn check(
     let checked = |path: ThroughputPath| async move { check_throughput(client, &path).await };
     let throughput = first(&candidates.throughput, checked);
     let joined = tokio::try_join!(throughput, latency).map_err(unproven)?;
-    let ((throughput, ip_family), latency) = joined;
+    let ((throughput, probe), latency) = joined;
     let (latency, idle_rtt) = latency.unzip();
     Ok(Paths {
         throughput,
         latency,
         idle_rtt,
         stage_limit: preflight.capabilities.stage_limit(),
-        ip_family,
+        ip_family: probe.client_ip_version,
+        load: probe.load,
     })
 }
 
@@ -229,7 +235,7 @@ where
 async fn check_throughput(
     client: &Client,
     path: &ThroughputPath,
-) -> Result<(ThroughputPath, IpFamily), Fault> {
+) -> Result<(ThroughputPath, Probe), Fault> {
     if path.transport == ThroughputTransport::WebTransport {
         let session = client.session(
             None,
@@ -240,13 +246,13 @@ async fn check_throughput(
         let opened = timeout(VERIFY, session).await;
         opened.unwrap_or(Err(Fault::TimedOut("WebTransport session")))?;
     }
-    let (protocol, ip_family) = client.probe(&path.origin, path.protocol).await?;
+    let (protocol, probe) = client.probe(&path.origin, path.protocol).await?;
     Ok((
         ThroughputPath {
             protocol,
             ..path.clone()
         },
-        ip_family,
+        probe,
     ))
 }
 

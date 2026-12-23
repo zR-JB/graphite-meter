@@ -146,6 +146,7 @@ fn paths(origin: &Origin) -> Paths {
         stage_limit: SECOND * 300,
         idle_rtt: None,
         ip_family: IpFamily::V4,
+        load: None,
     }
 }
 
@@ -156,6 +157,7 @@ fn prepared_server(name: &str, origin: &Origin) -> ServerPath {
         location: String::new(),
         origin: origin.clone(),
         offered: None,
+        version: None,
         path: Ok(paths(origin)),
     }
 }
@@ -273,7 +275,7 @@ fn a_canceled_or_expired_sign_in_asks_again_on_the_next_start() {
             !shows(&mut app, now, "Connect to a server"),
             "a lapsed sign-in leaves the address alone"
         );
-        assert!(frame(&mut app, now)[0].ends_with("● Sign in"), "{end:?}");
+        assert!(frame(&mut app, now)[0].contains("● Sign in"), "{end:?}");
         if end == SignInEnd::Canceled {
             assert_matches!(
                 command(&press(&mut app, KeyCode::Char('r'), now)),
@@ -410,8 +412,8 @@ fn a_first_start_asks_for_the_server_and_remembers_it_only_when_asked() {
     assert!(shows(&mut app, now, "Connect to a server"));
     assert!(shows(&mut app, now, "Remember this server ○ off"));
     press(&mut app, KeyCode::Esc, now);
-    assert!(frame(&mut app, now)[0].ends_with("○ No server"));
-    assert!(shows(&mut app, now, "Start test needs a server"));
+    assert!(frame(&mut app, now)[0].contains("○ No server"));
+    assert!(shows(&mut app, now, "Add a server"));
     assert_eq!(press(&mut app, KeyCode::Char('r'), now), []);
     assert!(shows(&mut app, now, "Connect to a server"));
     assert_eq!(
@@ -520,7 +522,7 @@ fn a_download_rate_change_reaches_the_card_details_and_report() {
         if tick == 30 {
             let frame = frame(&mut app, now + at).join("\n");
             assert!(
-                frame.contains("↓ Download Running") && frame.contains("100.0 Mbit/s"),
+                frame.contains("2 ↓ Download 3.0 / 10 s") && frame.contains("100.0 Mbit/s"),
                 "{frame}"
             );
         }
@@ -534,7 +536,7 @@ fn a_download_rate_change_reaches_the_card_details_and_report() {
         "Peak 104.0 Mbit/s",
         "Transferred 125.0 MB",
         "Rate stability 95.0%",
-        "Run again ~11 s enter",
+        "Run again │ ~11 s t",
         "Complete",
         drop,
     ] {
@@ -599,21 +601,10 @@ fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
         .map(|(width, height)| rows_at(app, at, Rect::new(0, 0, width, height)).join("\n"))
     };
     for frame in frames(&mut app, now + SECOND * 5) {
-        let compact = frame.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            compact.contains("↕ Bidirectional Running") || compact.contains("↕ Bi-dir Running"),
-            "{frame}"
-        );
         assert!(
             frame
                 .lines()
-                .zip(frame.lines().skip(1))
-                .any(|(above, row)| {
-                    row.contains("↕ Bi")
-                        && (row.contains("5.0 s")
-                            || row.contains("5.0 / 10 s")
-                            || above.trim_end().ends_with("5.0 s"))
-                }),
+                .any(|row| row.contains("4 ↕ Bi") && row.contains("5.0 / 10 s")),
             "{frame}"
         );
     }
@@ -622,12 +613,13 @@ fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
     app.event(&Event::StageFinished(result), end);
     app.event(&ended(Outcome::Complete), end);
     let small = rows_at(&mut app, end, Rect::new(0, 0, 60, 16));
-    let key = small
-        .iter()
-        .position(|row| row.contains("Run again"))
-        .unwrap();
-    assert!(small[key + 1].contains("Next test"), "{small:#?}");
-    assert!(small[key + 2].contains("4 ↕"), "{small:#?}");
+    assert!(
+        small.iter().any(|row| row.contains("Run again"))
+            && small
+                .iter()
+                .any(|row| row.contains("4 ↕") && row.contains("[●]")),
+        "{small:#?}"
+    );
     press(&mut app, KeyCode::Char('4'), end);
     for frame in frames(&mut app, end + SECOND) {
         assert!(
@@ -636,16 +628,22 @@ fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
             "{frame}"
         );
     }
+    press(&mut app, KeyCode::Char('t'), end);
+    assert!(shows(&mut app, end, "Long"));
     assert_matches!(
         command(&press(&mut app, KeyCode::Enter, end + SECOND)),
         Command::Run(config) if !config.stages.contains(&Stage::Bidirectional)
+            && config.duration(Stage::Upload) == SECOND * 20
     );
     let rows = rows_at(&mut app, end + SECOND, Rect::new(0, 0, 60, 16));
     assert!(
-        rows.iter().any(|row| row.contains('≈')
-            && row.contains('↓')
-            && row.contains('↑')
-            && !row.contains('↕')),
+        ["1 ≈", "2 ↓", "3 ↑", "4 ↕"]
+            .into_iter()
+            .zip(["[●]", "[●]", "[●]", "[○]"])
+            .all(|(stage, switch)| {
+                rows.iter()
+                    .any(|row| row.contains(stage) && row.contains(switch))
+            }),
         "{rows:#?}"
     );
 }
@@ -716,7 +714,7 @@ fn issues_and_a_blocked_start_read_as_the_browser_says_them() {
     app.event(&ended(Outcome::Partial), now);
     let rows = frame(&mut app, now);
     assert!(
-        rows.iter().any(|row| row.contains("↓ Download ✓"))
+        rows.iter().any(|row| row.contains("2 ↓ Download 10 s [●]"))
             && !rows.iter().any(|row| row.contains("Download Partial")),
         "loaded latency lost leaves the download whole: {rows:#?}"
     );

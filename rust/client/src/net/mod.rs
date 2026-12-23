@@ -19,7 +19,7 @@ use bytes::Bytes;
 use conn::{Answer, Failed};
 use graphite_meter_net::{Connector, Pool, Proxy, Verify, lock};
 use graphite_meter_proto::{
-    discovery::{IpFamily, Probe, Protocol},
+    discovery::{Probe, Protocol},
     envelope::Envelope,
     lane::LaneEnding,
     lease::{LEASE_HEADER, Lease, LeaseRequest},
@@ -141,11 +141,7 @@ impl Client {
     }
 
     /// The protocol a valid probe answer from `origin` came over, and the address family the server saw.
-    pub async fn probe(
-        &self,
-        origin: &Origin,
-        via: Protocol,
-    ) -> Result<(Protocol, IpFamily), Fault> {
+    pub async fn probe(&self, origin: &Origin, via: Protocol) -> Result<(Protocol, Probe), Fault> {
         let request = Request::new(Method::GET, origin, Route::Probe);
         let (version, document) = self
             .exchange(via, request, |data| Ok(data.to_vec()))
@@ -169,7 +165,7 @@ impl Client {
             }
             (via, _) => via,
         };
-        Ok((protocol, probe.client_ip_version))
+        Ok((protocol, probe))
     }
 
     /// A control request's answer, its head within the control timeout; the caller bounds its body.

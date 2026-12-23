@@ -77,6 +77,7 @@ fn console(palette: Palette) -> Buffer {
         stage_limit: Duration::from_secs(300),
         idle_rtt: Some(Duration::from_micros(400)),
         ip_family: IpFamily::V4,
+        load: None,
     };
     let server = ServerPath {
         id: home.clone(),
@@ -84,6 +85,7 @@ fn console(palette: Palette) -> Buffer {
         location: String::new(),
         origin: origin.clone(),
         offered: None,
+        version: None,
         path: Ok(paths),
     };
     let entry = ServerEntry {

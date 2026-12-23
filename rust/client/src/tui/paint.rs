@@ -101,14 +101,6 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn dots(&mut self, dots: &Dots) {
-        self.draw_dots(dots, false);
-    }
-
-    pub fn trace(&mut self, dots: &Dots) {
-        self.draw_dots(dots, true);
-    }
-
-    fn draw_dots(&mut self, dots: &Dots, trace: bool) {
         let area = dots.area.intersection(self.buffer.area);
         for (x, y) in cells(area) {
             let (mask, color, _) = dots.cells[usize::from(y - dots.area.y)
@@ -118,15 +110,7 @@ impl<'a> Canvas<'a> {
                 continue;
             }
             let cell = &mut self.buffer[(x, y)];
-            // Horizontal pairs have continuous scan lines at the same four subcell heights.
-            let glyph = match (trace, mask) {
-                (true, 0x09) => '⎺',
-                (true, 0x12) => '⎻',
-                (true, 0x24) => '⎼',
-                (true, 0xc0) => '⎽',
-                _ => char::from_u32(0x2800 + u32::from(mask)).unwrap_or(' '),
-            };
-            cell.set_char(glyph);
+            cell.set_char(char::from_u32(0x2800 + u32::from(mask)).unwrap_or(' '));
             cell.fg = paint(color, self.profile).unwrap_or(Paint::Reset);
             cell.modifier = Modifier::empty();
         }
