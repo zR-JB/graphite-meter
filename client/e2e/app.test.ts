@@ -265,17 +265,13 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   const saved = await savedResult(page, startedAt);
   expect(saved.result.outcome).toBe("complete");
   await expect(phase(page, "complete")).toHaveCount(1);
-  const phones = [...UPRIGHT, [320, 540], ...SIDEWAYS] as const;
+  const phones = [...UPRIGHT, [320, 540], [320, 561], [530, 320], ...SIDEWAYS] as const;
   await figuresInView(page, phones, ".facts dd", ".wire");
-  await page
-    .locator('.dial-choices button[data-tone="bidirectional"]')
-    .evaluate((choice: HTMLElement) => choice.click());
-  await figuresInView(
-    page,
-    phones.filter(([, height]) => height > 320),
-    ".facts dd",
-    ".wire",
-  );
+  const combined = page.locator('.dial-choices button[data-tone="bidirectional"]');
+  await combined.click();
+  await expect(combined).toHaveAttribute("aria-checked", "true");
+  await page.hover(1, 1);
+  await figuresInView(page, phones, ".facts dd", ".wire");
 });
 
 test.chrome("reduced motion still updates every readout and completes", async (page) => {

@@ -332,22 +332,25 @@
       min-height: 64px;
     }
   }
+  .measurement-stage:has(.compact.short[data-phase="complete"]) {
+    padding-top: var(--space-1);
+  }
   .compact.short[data-phase="complete"] .instrument {
     --key-height: 44px;
-    --card-h: max(172px, 100svh - var(--topbar-h) - var(--statusbar-h) - var(--key-height) - 28px);
+    --action-pad: var(--space-1);
+    --card-h: max(188px, 100svh - var(--topbar-h) - var(--statusbar-h) - var(--key-height) - 12px);
     row-gap: 0;
     & .record .card {
+      min-height: fit-content;
       padding-top: var(--space-1);
+      & .wire {
+        margin-top: 0;
+      }
       & .facts {
         margin-top: 2px;
       }
       &[data-tone="latency"] .strip {
         margin-top: var(--space-1);
-      }
-      &[data-tone="bidirectional"] {
-        align-self: start;
-        height: auto;
-        min-height: var(--card-h);
       }
     }
   }
@@ -515,10 +518,15 @@
           margin-top: 2px;
         }
         & .wire {
-          &,
-          & .label {
-            font-size: var(--type-xs);
-          }
+          margin-top: 0;
+        }
+      }
+    }
+    @media (max-height: 620px) {
+      .compact .record .card.complete .wire {
+        &,
+        & .label {
+          font-size: var(--type-xs);
         }
       }
     }
