@@ -819,7 +819,7 @@
     position: fixed;
     inset: auto;
     width: min(240px, calc(100vw - 2 * var(--space-4)));
-    margin: 6px 0;
+    margin: 6px var(--space-2);
     max-height: min(420px, calc(100dvh - 16px));
     overflow: auto;
     overscroll-behavior: contain;
