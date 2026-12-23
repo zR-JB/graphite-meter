@@ -374,8 +374,5 @@ export const TIP = {
     "Server load\nTests on the server, of the most it admits, when its paths were checked\nPast half of them, they share the bandwidth",
   client: "Client\nThis page's build of the browser client",
   serverInstance: "Server\nEngine version; the instance changes on restart",
-  preflight: "Check time: connection setup and the server’s answer",
   pathCheckRoundTrip: `${CHECK_ROUND_TRIP}\nMedian round trip while its paths were checked\nThe latency server's stretches each warmup to ten round trips, up to 4 s`,
 } as const;
-
-export const preflightNote = (ms: string) => `${TIP.preflight}, ${ms} ms`;

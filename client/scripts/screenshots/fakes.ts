@@ -32,14 +32,14 @@ export interface Scenario {
   loaded: { download: Spread; upload: Spread };
   /** Probe replies per second while measured. */
   replies: { idle: number; loaded: number };
-  /** Each origin's round trip and preflight time as the server checks measure them. */
+  /** Each origin's initial round trip in ms. */
   rtt: Record<string, number>;
 }
 
 export const scenario = (): Scenario => Reflect.get(globalThis, "__gmScenario");
 
 /** An origin's round trip; one the scenario does not name would measure the real network. */
-export function rttOf(origin: string): number {
+function rttOf(origin: string): number {
   const ms = scenario().rtt[origin];
   if (ms === undefined) throw new Error(`the scenario has no round trip for ${origin}`);
   return ms;

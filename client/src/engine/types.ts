@@ -85,9 +85,8 @@ export interface Discovery {
   /** The origin that answered the preflight, and the protocol the browser used for it. */
   origin: string;
   protocol: string | null;
-  /** Monotonic page ms when it was read, and how long the request took. */
+  /** Monotonic page ms when it was read. */
   readAt: number;
-  requestMs: number;
   throughput: Map<string, OriginTargets<ThroughputTarget>>;
   latency: Map<string, OriginTargets<LatencyTarget>>;
 }

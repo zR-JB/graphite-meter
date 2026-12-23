@@ -451,10 +451,9 @@ export function Dial(props: {
   const target = computed(() => {
     const several = live.indicated().length > 1;
     const server = servers.views().get(servers.latencyServer() ?? "");
-    app.idle.version();
     const rttMs =
       server?.readiness === "verified" && server.connectivity !== "offline"
-        ? (app.idle.buckets.at(-1)?.medianRttMs ?? null)
+        ? (server.latency.path?.rttMs ?? null)
         : null;
     return {
       name: several ? SETUP.several(live.indicated().length) : (live.indicated()[0]?.name ?? ""),

@@ -5,7 +5,7 @@ import { ROLES, type Role } from "../../engine/types";
 import type { CatalogEntry } from "../../protocol/documents";
 import { For, Show } from "../../lib/dom";
 import { computed, type Read } from "../../lib/signal";
-import { fmtStageTime } from "../../view/format";
+import { fmtLatency, fmtStageTime } from "../../view/format";
 import { PATH_TIP, READINESS, STAGE, stageControls, TIP } from "../../view/words";
 import { loadSummary } from "../details/facts";
 import { announceChanges } from "../kit/announce";
@@ -126,7 +126,7 @@ function ServerRow(props: { app: App; entry: Read<CatalogEntry> }): Node {
           const state = choice.status();
           return state && state !== "verified"
             ? READINESS[state].label
-            : choice.preflight() && `${choice.preflight()} ms`;
+            : choice.rttMs() !== null && fmtLatency(choice.rttMs());
         }}
       </span>
       <span class="switch-track" aria-hidden="true" />

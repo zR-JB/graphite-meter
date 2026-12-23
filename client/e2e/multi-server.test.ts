@@ -1,6 +1,16 @@
 import { readHistoryRecord } from "../src/app/history/records";
 import { fmtMs } from "../src/view/format";
-import { latencyOnly, openGroup, phase, run, runButton, savedResult, spawnPeer } from "./fleet";
+import {
+  closeSettings,
+  latencyOnly,
+  openGroup,
+  openSettings,
+  phase,
+  run,
+  runButton,
+  savedResult,
+  spawnPeer,
+} from "./fleet";
 import { browser, expect, test } from "./webview";
 
 // Firefox can starve concurrent loopback POSTs for a few hundred ms.
@@ -85,7 +95,21 @@ test("the server whose latency shows at Start keeps the saved focus", async (pag
   await openGroup(page, { duration: { latencyMs: 3000 }, ...latencyOnly }, first!, second!);
   const scope = page.getByRole("combobox", { name: "Show latency to" });
   await scope.fill(second!.id);
-  await expect(page.locator(".gauge-unit", { hasText: " to " })).toBeVisible();
+  await expect(page.locator(".gauge-unit", { hasText: ` to ${second!.name}` })).toBeVisible();
+  await openSettings(page);
+  const [ring, start, settings] = await page.evaluate((name) => {
+    const row = (selector: string) =>
+      [...document.querySelectorAll(selector)].find((el) => el.textContent?.startsWith(name));
+    const rtt = (el?: Element | null) => el?.textContent?.match(/(?:< )?[\d.]+(?= ?ms)/)?.[0];
+    return [
+      rtt(document.querySelector(".gauge-unit")),
+      rtt(row(".setup-list button")),
+      rtt(row(".servers label")),
+    ];
+  }, second!.name);
+  expect(ring).toBeTruthy();
+  expect([start, settings]).toEqual([ring, ring]);
+  await closeSettings(page);
   await runButton(page, "Start test").click();
   await expect(phase(page, "latency")).toHaveCount(1);
   await expect(scope).toHaveValue(second!.id);
