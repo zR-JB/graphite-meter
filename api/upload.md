@@ -34,8 +34,8 @@ rejected, and counter records always carry explicit `bytes` and `nanos`. See als
    nothing is answered. The lane ends with the peer's close or with its [bounds](wire.md#lane-endings), and
    finalizing the upload cuts the connection without a close, so that what a slow peer still holds is never sent.
    An unmasked, text or reserved frame closes it with `1002`, and pings go unanswered. A refusal is the HTTP
-   answer to the upgrade. A browser with `WebSocketStream` prefers it for HTTP/1.1 uploads where `uploadSocket`
-   is advertised, and sends POSTs on a lane whose socket does not open.
+   answer to the upgrade. The browser client prefers it in Chromium for HTTP/1.1 uploads where
+   `uploadSocket` is advertised, and sends POSTs on a lane whose socket does not open.
 4. `DELETE /upload/progress?id=...` finalizes the aggregate. The progress feed
    emits `complete` after active data lanes have drained, then closes.
 

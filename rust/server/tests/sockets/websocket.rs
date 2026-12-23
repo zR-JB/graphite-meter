@@ -166,12 +166,20 @@ async fn an_upload_socket_counts_payload_alone_and_closes_with_its_upload() {
     unmasked.read_to_end(&mut closing).await.unwrap();
     assert_eq!(closing, [0x88, 2, 3, 234]);
 
+    // Frames that carry nothing never fill a batch, yet must not keep the lane from its ending.
+    let mut flooding = open().await;
+    let flood = tokio::spawn(async move {
+        let empty = frame(0x82, &[]).repeat(10_000);
+        while flooding.write_all(&empty).await.is_ok() {}
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
     client
         .request(&format!("DELETE /upload/progress?id={id}"), "")
         .await;
     let mut rest = Vec::new();
     lingering.read_to_end(&mut rest).await.unwrap();
     assert!(rest.is_empty(), "finalizing cuts a socket still open");
+    tokio::time::timeout(Duration::from_secs(1), flood).await.unwrap().unwrap();
     let counters = client
         .request(&format!("POST /upload/checkpoint?id={id}"), "")
         .await;

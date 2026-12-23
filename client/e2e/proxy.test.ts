@@ -40,6 +40,7 @@ test("a buffered progress feed keeps the upload running through an HTTP proxy", 
   proxy.on("upgrade", (incoming, socket, head) => {
     const feed = incoming.url!.startsWith("/ws/progress?");
     if (feed) feeds++;
+    if (incoming.url!.startsWith("/ws/upload?")) uploads++;
     const target = connect(Number(upstream.port), upstream.hostname, () => {
       const headers = incoming.rawHeaders.reduce(
         (text, value, index, all) => (index % 2 ? text : `${text}${value}: ${all[index + 1]}\r\n`),

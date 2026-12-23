@@ -371,7 +371,6 @@ export const TIP = {
   datagramThroughput:
     "Datagram throughput\nAdds WebTransport datagrams as a path\nNever resent; expect lower rates than streams",
   pathEvidence: "HTTP version\nThe HTTP version the browser and the server each saw",
-  uploadData: "Upload data\nHow this browser sends upload bytes on this path",
   uploadFeed: "Upload progress\nHow the server reports the upload bytes it received",
   clientAddress:
     "Your address\nAs the server saw it: proxy header or socket\nHidden until you press the eye beside it",

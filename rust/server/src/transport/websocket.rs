@@ -322,11 +322,15 @@ impl<S: AsyncRead + Unpin> Arrivals for Buffered<S> {
 #[cfg(target_os = "linux")]
 impl Arrivals for super::lowat::BulkReceiver {
     async fn next(&mut self, frames: &mut Frames) -> io::Result<Step> {
-        /// Counted this often while the queue never empties.
+        /// The lane's endings wait this long at most while the queue never empties, whatever its frames carry.
         const BATCH: u64 = 2 << 20;
+        const READS: usize = 64;
         self.ready(u64::MAX).await?;
         let mut counted = 0;
-        while counted < BATCH {
+        for _ in 0..READS {
+            if counted >= BATCH {
+                break;
+            }
             let mut head = [0; Frames::HEAD_MAX];
             let taken = match frames.payload {
                 0 => self.read(&mut head)?,

@@ -19,10 +19,11 @@ const STOP_WAIT_MS = 500;
 /** A body that ends early below this came from something else, such as a proxy's page; a longer one is fetched again. */
 const MIN_DOWNLOAD_BYTES = 1024 * 1024;
 
-/** A socket message lasts about this long, so little is left to send once a stage ends. */
-const MESSAGE_MS = 50;
+/** A socket holds about this much unsent data, topped up four times as often. */
+const QUEUE_MS = 100;
+const MIN_QUEUE_BYTES = 128 * 1024;
+const MAX_QUEUE_BYTES = 4 * 1024 * 1024;
 const MIN_MESSAGE_BYTES = 64 * 1024;
-/** Chromium allocates afresh for each larger message, which costs more than sending it. */
 const MAX_MESSAGE_BYTES = 768 * 1024;
 const POSTED_MS = 250;
 
@@ -131,43 +132,60 @@ function repeated(part: Blob, bytes: number): Blob {
 const laneSpread = (lane: number | undefined, streams: number) =>
   streams > 1 && lane !== undefined ? 0.94 + (0.16 * (lane % streams)) / (streams - 1) : 1;
 
-/** Uploads over a WebSocket, whose data skips the copy through the browser process a POST body takes; null when none opened. */
+/**
+ * Uploads over a WebSocket, whose data skips the copy through the browser process a POST body takes; null when none opened.
+ * Chromium's WebSocketStream would pace itself, but crashes the page when its connection drops during a write (156).
+ */
 async function uploadSocket(url: string, signal: AbortSignal): Promise<LaneReport | null> {
-  const socket = new WebSocketStream(url, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(ESTABLISH_MS)]),
-  });
-  const closed = socket.closed.catch(() => null);
-  const opened = await socket.opened.catch(() => null);
-  if (!opened) return null;
-  const writer = opened.writable.getWriter();
-  const cut = () => void writer.abort().catch(ignore);
+  const socket = new WebSocket(url);
+  const ended = Promise.withResolvers<CloseEvent | null>();
+  const opened = Promise.withResolvers<void>();
+  const cut = () => ended.resolve(null);
+  socket.onopen = () => opened.resolve();
+  socket.onclose = ended.resolve;
   signal.addEventListener("abort", cut);
   if (signal.aborted) cut();
-  const block = randomBlock(MAX_MESSAGE_BYTES);
-  const startedAt = performance.now();
-  let sent = 0;
-  let posted = { bytes: 0, at: startedAt };
+  const wait = (ms: number) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const timer = setTimeout(resolve, ms);
+    return Promise.race([promise, ended.promise]).finally(() => clearTimeout(timer));
+  };
   try {
-    for (;;) {
-      const elapsedMs = Math.max(performance.now() - startedAt, 2 * MESSAGE_MS);
-      const want = Math.max(MIN_MESSAGE_BYTES, (sent * MESSAGE_MS) / elapsedMs);
-      const message = block.subarray(0, Math.min(MAX_MESSAGE_BYTES, Math.floor(want)));
-      await writer.write(message);
-      sent += message.length;
+    await Promise.race([opened.promise, wait(ESTABLISH_MS)]);
+    if (socket.readyState !== WebSocket.OPEN) return null;
+    const block = randomBlock(MAX_MESSAGE_BYTES);
+    const startedAt = performance.now();
+    let queued = 0;
+    let posted = { bytes: 0, at: startedAt };
+    while (!signal.aborted && socket.readyState === WebSocket.OPEN) {
       const now = performance.now();
-      if (posted.bytes && now - posted.at < POSTED_MS) continue;
-      post({ type: "posted", bytes: sent - posted.bytes, elapsedMs: now - posted.at });
-      posted = { bytes: sent, at: now };
+      const sent = queued - socket.bufferedAmount;
+      const perMs = sent / Math.max(now - startedAt, QUEUE_MS);
+      const queue = Math.min(MAX_QUEUE_BYTES, Math.max(MIN_QUEUE_BYTES, perMs * QUEUE_MS));
+      const message = block.subarray(
+        0,
+        Math.min(MAX_MESSAGE_BYTES, Math.max(MIN_MESSAGE_BYTES, Math.floor(queue / 4))),
+      );
+      while (socket.bufferedAmount < queue) {
+        socket.send(message);
+        queued += message.length;
+      }
+      if (sent > posted.bytes && (!posted.bytes || now - posted.at >= POSTED_MS)) {
+        post({ type: "posted", bytes: sent - posted.bytes, elapsedMs: now - posted.at });
+        posted = { bytes: sent, at: now };
+      }
+      await wait(perMs ? queue / perMs / 4 : 1);
     }
-  } catch {
     if (ending) return { type: "stopped" };
-    const { closeCode = 1006, reason = "" } = (await closed) ?? {};
-    const bound = socketClosed(closeCode, reason, "upload socket");
+    const close = await ended.promise;
+    const { code, reason } = close ?? { code: 1006, reason: "" };
+    const bound = socketClosed(code, reason, "upload socket");
     return bound
       ? { type: "ended", ending: bound }
-      : { type: "broken", detail: `the upload socket closed (${closeCode})` };
+      : { type: "broken", detail: `the upload socket closed (${code})` };
   } finally {
     signal.removeEventListener("abort", cut);
+    socket.close();
   }
 }
 

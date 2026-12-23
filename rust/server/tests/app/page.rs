@@ -287,7 +287,7 @@ async fn the_page_connects_to_catalog_servers_and_offered_targets() {
     let app = served(&env);
     let plain = "connect-src 'self' http://other.example:* https://other.example:* ws://other.example:* \
                  wss://other.example:* https://cdn.other.example:8443 wss://cdn.other.example:8443 \
-                 http://speed.example:7246 https://speed.example:7249 ws://speed.example:7246 \
+                 http://speed.example:7246 ws://speed.example:7246 https://speed.example:7249 \
                  wss://speed.example:7249";
     // An HTTPS page cannot use a clear-text source on any host but loopback.
     let secure = "connect-src 'self' https://other.example:* wss://other.example:* https://cdn.other.example:8443 \
