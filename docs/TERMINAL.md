@@ -1,7 +1,7 @@
 # Terminal client
 
-Run `graphite-meter-client` interactively or use `--report` for scripts. Both modes use the same
-[measurement rules](MEASUREMENTS.md#client-differences) on up to four servers.
+The same test as in the browser, for terminals, SSH sessions and scripts. It needs a running
+[Graphite Meter server](../README.md#quick-start) to test against.
 
 <div align="center">
 
@@ -14,29 +14,65 @@ Run `graphite-meter-client` interactively or use `--report` for scripts. Both mo
 
 ## Install
 
-Run these in a directory of your choice, with `arm64` for `amd64` if needed. Each
-[release](https://github.com/zR-JB/graphite-meter/releases/latest) holds a static Linux binary and a Windows one.
-[Verify the archive](DEPLOYMENT.md#without-docker) with
-`gh release verify-asset vX.Y.Z FILE -R zR-JB/graphite-meter`.
+The client is one file. Each [release](https://github.com/zR-JB/graphite-meter/releases/latest) has it for Linux and
+Windows. On a Raspberry Pi or another ARM machine, replace `amd64` with `arm64`.
 
-Linux
+**Linux**
 
 ```sh
 curl -fLO https://github.com/zR-JB/graphite-meter/releases/download/v0.15.0/graphite-meter-client_0.15.0_linux_amd64.tar.gz
 tar -xzf graphite-meter-client_0.15.0_linux_amd64.tar.gz
-./graphite-meter-client_0.15.0_linux_amd64/graphite-meter-client --url http://192.168.1.20:7246
+./graphite-meter-client_0.15.0_linux_amd64/graphite-meter-client --url http://SERVER_IP:7246
 ```
 
-Windows PowerShell
+**Windows PowerShell**
 
 ```powershell
 curl.exe -fLO https://github.com/zR-JB/graphite-meter/releases/download/v0.15.0/graphite-meter-client_0.15.0_windows_amd64.zip
 Expand-Archive graphite-meter-client_0.15.0_windows_amd64.zip -DestinationPath .
-.\graphite-meter-client_0.15.0_windows_amd64\graphite-meter-client.exe --url http://192.168.1.20:7246
+.\graphite-meter-client_0.15.0_windows_amd64\graphite-meter-client.exe --url http://SERVER_IP:7246
 ```
 
-For a [Windows server](DEPLOYMENT.md#on-windows) use Docker Desktop or WSL2. See
-[Development](DEVELOPMENT.md#commands) for source builds.
+To run it as `graphite-meter-client` from anywhere on Linux, as the examples below do, install it:
+
+```sh
+sudo install -m 755 graphite-meter-client_0.15.0_linux_amd64/graphite-meter-client /usr/local/bin/
+```
+
+You can [verify the download](DEPLOYMENT.md#verify-the-download) or [build it from source](DEVELOPMENT.md#commands).
+
+## Run a test
+
+Start the client and press **Enter**. Press **?** for all keys and **q** to quit. When you quit, it prints the last
+result.
+
+```sh
+graphite-meter-client --url http://SERVER_IP:7246
+```
+
+For scripts, `--report` runs one test, prints the result and exits:
+
+```sh
+graphite-meter-client --url http://SERVER_IP:7246 --report
+```
+
+[Reading a result](MEASUREMENTS.md#reading-a-result) explains the figures.
+
+### Several servers
+
+If the server has a [catalog](DEPLOYMENT.md#server-catalog), you can test up to four of its servers together. Pick
+them in Settings (**s**), or name their IDs:
+
+```sh
+graphite-meter-client --url https://meter.example.com --server frankfurt --server amsterdam
+```
+
+The IDs are in the catalog file. A catalog in the short list form generates them. This prints the IDs of a server
+without sign-in:
+
+```sh
+curl -s https://meter.example.com/servers | jq -r '.servers[] | "\(.id)  \(.name)"'
+```
 
 ## The server address
 
@@ -57,8 +93,8 @@ For a [protected server](DEPLOYMENT.md#authentication), press Enter or **o** to 
 Sign in and approve within two minutes only if the codes match. The client receives an in-memory
 measurement grant bound to the server's HTTPS origin. It never sees the password. Signing out revokes the grant.
 
-Approval requires verified HTTPS. HTTP and `--insecure` block sign-in. Report mode returns status 1
-if any selected server requires sign-in.
+Sign-in needs HTTPS with a trusted certificate, so it does not work over HTTP or with `--insecure`. Report mode cannot
+sign in. It returns status 1 if any selected server requires it.
 
 ## Flags
 
@@ -85,18 +121,17 @@ Durations take units such as `800ms`, `4s` or `1m30s`. Boolean flags accept `tru
 | `--report` | `false` | Run once. Automatic when stdout is redirected. |
 | `--version`, `--legal`, `--help` | | Print version, notices or usage and exit. |
 
-The command line enables probes during transfers when the Latency stage is selected or
-`--skip-loaded-latency=false`. To measure loaded latency during a download without an idle stage, run
+Latency during transfers is measured whenever the Latency stage is selected. To measure it without that stage, for
+example during a download only, turn the skip off:
 
 ```sh
-graphite-meter-client --url https://meter.example.net --stages download --skip-loaded-latency=false --report
+graphite-meter-client --url https://meter.example.com --stages download --skip-loaded-latency=false --report
 ```
 
 ## Console
 
-Press **Enter** to start and **?** for all keys. Click a transfer result or scroll over the gauge
+Click a transfer result or scroll over the gauge
 to choose its reading. Hold Shift to select text. **Next test** changes leave the displayed result intact.
-On exit the console prints the latest report.
 
 The console starts with the command-line choices. In Settings, **Latency during transfers** controls
 loaded probes independently of the **Latency** stage. Enable both to see added latency.

@@ -2,16 +2,30 @@
 
 ## Setup
 
-Install [mise](https://mise.jdx.dev/installing-mise.html) at `vars.mise_version` in `mise.toml`, rustup,
-Git, Bash, jq and OpenSSL. Run setup in each worktree. Mise installs pinned tools and rustup supplies Rust.
+You need Linux or WSL2, Git, Bash, jq, OpenSSL, [rustup](https://rustup.rs) and
+[mise](https://mise.jdx.dev/installing-mise.html). Mise installs the other pinned tools and rustup supplies Rust.
+
+The repository also pins mise itself, as `mise_version` in `mise.toml`. With another version, everything installs
+and builds, but `mise run setup` and `mise run doctor` end with `toolchain mismatch: mise`. To match it, run
+`mise self-update VERSION`. If a package manager installed your mise, use the official installer instead:
+
+```sh
+curl -fsSL https://mise.run | MISE_VERSION=vVERSION sh
+```
+
+Then set up the checkout. Each Git worktree needs its own `mise run setup`.
 
 ```sh
 git clone https://github.com/zR-JB/graphite-meter.git
 cd graphite-meter
-mise run setup      # locked tools and dependencies, the Git hook, then `mise run doctor`
-mise run dev        # development build on http://localhost:7246; arguments after -- go to the server
-mise run tui        # terminal client; it asks for the server, or add `-- --url <url>`
+mise trust          # allow this repository's mise.toml
+mise run setup      # tools, dependencies and the Git hook, then a version check
+mise run dev        # development build on http://localhost:7246
+mise run tui        # terminal client, which asks for the server
 ```
+
+Arguments after `--` go to the program, for example `mise run dev -- --h1-addr :8080` or
+`mise run tui -- --url http://localhost:7246`.
 
 ## Commands
 
@@ -157,14 +171,21 @@ Preserve existing data and links when changing the shell.
 
 ## Containers and releases
 
-On amd64 with Docker or Podman, use `mise run container-build` and `mise run container-smoke`.
+On amd64 with Docker or Podman, use `mise run container-build` and `mise run container-smoke`. The build includes
+PGO training and takes several minutes. Use the published images on arm64. To run a source build with Compose:
+
+```sh
+docker compose -f container/docker-compose.yml -f container/docker-compose.build.yml up --build -d
+```
+
 `mise run tui-package VERSION` packages terminal archives. Server archives use the image executable.
 See [license reviews](../legal/README.md) and [release controls](../scripts/ci/README.md).
 Leave tag creation to the release workflow.
 
 Before release, run `mise run screenshots vX.Y.Z` and merge the updated images, captions and
-`docs/assets/screenshots.json`. The browser and terminal render simulated runs. CI warns on source drift.
-Stable releases require `python3 scripts/ci/screenshots.py check vX.Y.Z` to pass.
+`docs/assets/screenshots.json`. The same task updates the version in the guides' download commands. The browser and
+terminal render simulated runs. CI warns on source drift. Stable releases require
+`python3 scripts/ci/screenshots.py check vX.Y.Z` to pass.
 
 ## Toolchain pins
 
@@ -189,6 +210,6 @@ Rust updates also need a matching manifest hash and builder image.
 | Browser dependencies             | `client/package.json`, `client/bun.lock`                | Frozen Bun installs                       |
 | External GitHub Actions          | Their `uses:` SHA                                       | Immutable workflow refs                   |
 
-To change a pin, edit its owner, then run `mise lock`, `mise run toolchain-sync`, `mise run setup` and `mise run check`.
-`mise run toolchain-sync` updates the Dockerfile, mise bootstrap and workflow literals, and `mise run workflow-check`
-rejects drift. Python tooling uses the pinned interpreter and the standard library only.
+To change a pin, edit its owner, then run `mise lock`, `mise run toolchain-sync`, `mise run setup` and
+`mise run check`. `mise run toolchain-sync` updates the Dockerfile, mise bootstrap and workflow literals, and
+`mise run workflow-check` rejects drift. Python tooling uses the pinned interpreter and the standard library only.

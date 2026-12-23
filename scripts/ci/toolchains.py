@@ -267,7 +267,7 @@ def doctor(root: Path = ROOT) -> None:
     for name, found in actual.items():
         print(f"{name}: {found} (expected {tools[name]})")
     if mismatch := [name for name, found in actual.items() if found != tools[name]]:
-        raise ValueError(f"toolchain mismatch: {', '.join(mismatch)}")
+        raise ValueError(f"toolchain mismatch: {', '.join(mismatch)}; see Setup in docs/DEVELOPMENT.md")
 
 
 def main() -> None:

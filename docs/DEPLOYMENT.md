@@ -1,78 +1,42 @@
 # Deployment
 
-The server embeds the browser app. For a trusted LAN use [one container](#one-container),
-[Compose](#docker-compose), [Podman](#podman-and-quadlet) or a [Linux binary](#without-docker).
-[Windows](#on-windows) hosts can use Docker Desktop or WSL2. For public access configure
-[authentication](#authentication) with [native TLS](#native-tls) or an [HTTPS proxy](#reverse-proxies).
+Install the server on the machine you want to measure to. The browser app is built in, so there is nothing else to
+host. On a network you trust, one install below is all you need. Everything after that is optional.
 
-Pin `:X.Y.Z` or an image digest for reproducibility. See the [server reference](REFERENCE.md) for settings
-and limits. Paths under `container/` start at the repository root.
+| Step | Section |
+| --- | --- |
+| 1. Install | [Docker](#docker), [Docker Compose](#docker-compose), [Podman](#podman-and-quadlet), [Linux binary](#linux-binary) or [Windows](#windows) |
+| 2. Let other devices in | [Ports and firewall](#ports-and-firewall) |
+| 3. Name it or change limits | [Settings](#settings) |
+| 4. Open it to the internet | [HTTPS and sign-in](#https-and-sign-in) |
+| 5. Test several servers from one page | [Server catalog](#server-catalog) |
+| Something is wrong | [Troubleshooting](#troubleshooting) |
 
-## One container
+Examples use `meter.example.com` for your host name and `SERVER_IP` for the server's address.
+
+## Docker
 
 ```sh
 docker run -d --name graphite-meter --restart unless-stopped -p 7246:7246 ghcr.io/zr-jb/graphite-meter:latest
 ```
 
-Open <http://localhost:7246> or `http://SERVER_IP:7246`. The default is HTTP/1.1 and WebSocket without
-sign-in. For another port change the first number, as in `-p 8080:7246`.
+Open `http://SERVER_IP:7246`. If port 7246 is taken, change the first number: `-p 8080:7246` serves port 8080.
 
-## Without Docker
-
-[Linux releases](https://github.com/zR-JB/graphite-meter/releases/latest) include the image's static server
-and license notices. Replace `X.Y.Z` with the version and `amd64` with `arm64` if needed.
+To **update**, pull the new image, remove the container and run the first command again. The server stores nothing, so
+nothing is lost.
 
 ```sh
-curl -fLO https://github.com/zR-JB/graphite-meter/releases/download/vX.Y.Z/graphite-meter-server_X.Y.Z_linux_amd64.tar.gz
-gh release verify-asset vX.Y.Z graphite-meter-server_X.Y.Z_linux_amd64.tar.gz -R zR-JB/graphite-meter
-tar -xzf graphite-meter-server_X.Y.Z_linux_amd64.tar.gz
-./graphite-meter-server_X.Y.Z_linux_amd64/graphite-meter-server
+docker pull ghcr.io/zr-jb/graphite-meter:latest
+docker rm -f graphite-meter
 ```
 
-Use [GitHub CLI](https://cli.github.com) after `gh auth login` to verify the immutable release attestation.
-`sha256sum --check --ignore-missing checksums.txt` detects corruption but cannot authenticate files obtained
-together. The server binds all addresses. It uses system CA roots for OIDC.
-
-For systemd, install the binary and create an unprivileged user and settings file.
-
-```sh
-sudo install -m 755 graphite-meter-server_X.Y.Z_linux_amd64/graphite-meter-server /usr/local/bin/
-sudo useradd --system graphite-meter
-sudo install -d /etc/graphite-meter && sudo touch /etc/graphite-meter/env
-sudo chmod 0600 /etc/graphite-meter/env
-```
-
-Save `/etc/systemd/system/graphite-meter.service` and put `GM_*` settings in `/etc/graphite-meter/env`.
-The file can be empty.
-
-```ini
-[Unit]
-Description=Graphite Meter
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-User=graphite-meter
-EnvironmentFile=/etc/graphite-meter/env
-ExecStart=/usr/local/bin/graphite-meter-server
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Run `sudo systemctl enable --now graphite-meter` and inspect `journalctl -u graphite-meter`. Grant the
-service read access to required keys and secrets. Ports below 1024 may require
-`AmbientCapabilities=CAP_NET_BIND_SERVICE`. Check [UDP buffers](#udp-buffers) for fast HTTP/3 links.
-
-### On Windows
-
-Run the image with Docker Desktop or the Linux binary under WSL2. The [terminal client](TERMINAL.md#install)
-runs natively on Windows.
+`docker logs graphite-meter` shows the log. A healthy start ends with `ready`. For a setup that never changes on its
+own, use a version such as `:X.Y.Z` or an image digest instead of `:latest`.
 
 ## Docker Compose
 
-The base file pulls the published image.
+Use Compose if you want the setup in a file, or one of the ready-made files for HTTPS, sign-in, Traefik or several
+servers. Remove a container from the previous section first, because both use port 7246.
 
 ```sh
 git clone https://github.com/zR-JB/graphite-meter.git
@@ -80,126 +44,286 @@ cd graphite-meter
 docker compose -f container/docker-compose.yml up -d
 ```
 
+Run every `docker compose` command from this directory. The other files in [`container/`](../container) add one
+feature each. Name them after the base file, and pass the same `-f` list to every later command.
+
+| Add this file | For |
+| --- | --- |
+| `docker-compose.tls.yml` | [HTTPS, HTTP/2 and HTTP/3](#native-tls) |
+| `docker-compose.auth.yml` | [Sign-in behind a proxy on the same machine](#sign-in-behind-a-proxy) |
+| `docker-compose.traefik.yml` | [Traefik with Let's Encrypt](#traefik) |
+| `docker-compose.catalog.yml` | [Several servers](#server-catalog) |
+| `docker-compose.build.yml` | [An image built from source](DEVELOPMENT.md#containers-and-releases) |
+
+To update, run `docker compose -f container/docker-compose.yml pull`, then the `up -d` command again. To remove
+everything, use `down` in place of `up -d`.
+
+## Podman and Quadlet
+
+For a quick try, the [Docker](#docker) command works with `podman` in place of `docker`. To keep the server running
+after a reboot, let systemd manage it with the [Quadlet guide](../container/quadlet/README.md). It also covers HTTPS
+with automatic certificates and a [Tailscale sidecar](../container/quadlet/README.md#tailscale-sidecar).
+
+## Linux binary
+
+The binary is static and needs nothing installed. On a Raspberry Pi or another ARM machine, replace `amd64` with
+`arm64`.
+
+```sh
+curl -fLO https://github.com/zR-JB/graphite-meter/releases/download/v0.15.0/graphite-meter-server_0.15.0_linux_amd64.tar.gz
+tar -xzf graphite-meter-server_0.15.0_linux_amd64.tar.gz
+./graphite-meter-server_0.15.0_linux_amd64/graphite-meter-server
+```
+
+It runs until you press Ctrl+C. [Open the firewall](#ports-and-firewall) if other devices cannot reach it.
+
+### Verify the download
+
+Every release carries a signed attestation. With [GitHub CLI](https://cli.github.com) installed and signed in
+(`gh auth login`), this proves that the file came from this project:
+
+```sh
+gh release verify-asset v0.15.0 graphite-meter-server_0.15.0_linux_amd64.tar.gz -R zR-JB/graphite-meter
+```
+
+`checksums.txt` on the release page only detects a damaged download.
+
+### Run it as a service
+
+1. Install the binary, a user without privileges and an empty settings file.
+
+   ```sh
+   sudo install -m 755 graphite-meter-server_0.15.0_linux_amd64/graphite-meter-server /usr/local/bin/
+   sudo useradd --system graphite-meter
+   sudo install -d /etc/graphite-meter
+   sudo touch /etc/graphite-meter/env
+   sudo chmod 0600 /etc/graphite-meter/env
+   ```
+
+2. Save this as `/etc/systemd/system/graphite-meter.service`.
+
+   ```ini
+   [Unit]
+   Description=Graphite Meter
+   Wants=network-online.target
+   After=network-online.target
+
+   [Service]
+   User=graphite-meter
+   EnvironmentFile=/etc/graphite-meter/env
+   ExecStart=/usr/local/bin/graphite-meter-server
+   Restart=on-failure
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+3. Start it and read its log.
+
+   ```sh
+   sudo systemctl enable --now graphite-meter
+   journalctl -u graphite-meter
+   ```
+
+[Settings](#settings) go into `/etc/graphite-meter/env`, one per line. Run `sudo systemctl restart graphite-meter`
+after a change. A port below 1024 needs `AmbientCapabilities=CAP_NET_BIND_SERVICE` under `[Service]`.
+
+To update, download the new version, repeat the `install -m 755` line and restart the service. To remove it:
+
+```sh
+sudo systemctl disable --now graphite-meter
+sudo rm -r /etc/systemd/system/graphite-meter.service /usr/local/bin/graphite-meter-server /etc/graphite-meter
+sudo userdel graphite-meter
+```
+
+## Windows
+
+Run the [Docker](#docker) command in Docker Desktop, or the [Linux binary](#linux-binary) under WSL2. The
+[terminal client](TERMINAL.md#install) runs on Windows directly.
+
+## Ports and firewall
+
+| Port | Carries | Needed |
+| --- | --- | --- |
+| 7246 TCP | HTTP/1.1 without encryption, the page and all tests | Always on. Private networks only |
+| 7247 TCP | HTTPS with HTTP/1.1, the page and all tests | With [native TLS](#native-tls) |
+| 7248 TCP | HTTPS with HTTP/2, transfers | With native TLS |
+| 7249 TCP and UDP | HTTP/3 and WebTransport | With native TLS |
+
+Docker opens its published ports by itself. For Podman and the Linux binary, a firewall on the server must allow them:
+
+```sh
+sudo ufw allow 7246/tcp                                                           # Ubuntu, Debian
+sudo firewall-cmd --permanent --add-port=7246/tcp && sudo firewall-cmd --reload   # Fedora, RHEL
+```
+
+## Settings
+
+Everything works without settings. Each one is an environment variable, and the
+[server reference](REFERENCE.md#settings) lists them all. These two help you tell servers apart:
+
+```env
+GM_SERVER_NAME=Living room
+GM_SERVER_LOCATION=Home
+```
+
+| Install | Where settings go |
+| --- | --- |
+| Docker | `-e GM_SERVER_NAME="Living room"` before the image name, or `--env-file graphite-meter.env` for a file |
+| Docker Compose | Under `environment:` in `container/docker-compose.yml` |
+| Quadlet | `Environment=` lines in the `.container` file |
+| Linux service | `/etc/graphite-meter/env` |
+
+## HTTPS and sign-in
+
+Before you open the server to the internet, encrypt it and require a password. There are two ways to add HTTPS.
+
+| | [Native TLS](#native-tls) | [Reverse proxy](#reverse-proxies) |
+| --- | --- | --- |
+| Choose it when | You want the most accurate results | You already run nginx, Caddy or Traefik |
+| Measures | HTTP/1.1, HTTP/2, HTTP/3 and WebTransport, directly | The path through the proxy, no WebTransport |
+| You need | A host name, a certificate and ports 7247 to 7249 | A working HTTPS proxy |
+
+A browser reaches WebTransport on another machine only over HTTPS. The proxy is an extra stop, so its speed and its
+buffers become part of the result.
+
 ### Native TLS
 
-Supply a Let's Encrypt-style tree with `live/` symlinks into `archive/`. The overlay mounts it read-only
-and publishes TCP 7247–7249 and UDP 7249.
+You need a host name that points to the server and a certificate for it, for example from
+[certbot](https://certbot.eff.org). The steps below expect certbot's layout in `/etc/letsencrypt`. With Podman, use
+the [TLS Quadlet](../container/quadlet/README.md#native-tls-with-certbot), which gets and renews the certificate for
+you.
+
+1. Let the container [read the certificate](#container-user). Without this step the server restarts in a loop and logs
+   `permission denied`.
+
+2. Create a password hash. Enter a password twice and copy the line that starts with `$argon2id$`.
+
+   ```sh
+   docker run --rm -it ghcr.io/zr-jb/graphite-meter:latest hash-password
+   ```
+
+3. Save the hash. Keep the single quotes, because the line contains `$` signs.
+
+   ```sh
+   sudo install -d /etc/graphite-meter
+   echo 'PASTE_THE_HASH_HERE' | sudo tee /etc/graphite-meter/auth-password-hash
+   sudo chown 65532:65532 /etc/graphite-meter/auth-password-hash
+   sudo chmod 0400 /etc/graphite-meter/auth-password-hash
+   ```
+
+4. Save this as `graphite-meter.env` and replace `meter.example.com` everywhere.
+
+   ```env
+   GM_H1_TLS_ADDR=:7247
+   GM_H2_ADDR=:7248
+   GM_H3_ADDR=:7249
+   GM_TLS_CERT=/etc/letsencrypt/live/meter.example.com/fullchain.pem
+   GM_TLS_KEY=/etc/letsencrypt/live/meter.example.com/privkey.pem
+   GM_ADVERTISED_NATIVE_ENDPOINTS=http1-tls,http2,http3
+   GM_AUTH_MODE=password
+   GM_AUTH_PUBLIC_URL=https://meter.example.com:7247
+   GM_AUTH_PASSWORD_HASH_FILE=/etc/graphite-meter/auth-password-hash
+   ```
+
+5. Start the server. Remove the container from the quick start first with `docker rm -f graphite-meter`.
+
+   ```sh
+   docker run -d --name graphite-meter --restart unless-stopped \
+     -p 7247:7247 -p 7248:7248 -p 7249:7249 -p 7249:7249/udp \
+     -v /etc/letsencrypt:/etc/letsencrypt:ro -v /etc/graphite-meter:/etc/graphite-meter:ro \
+     --env-file graphite-meter.env ghcr.io/zr-jb/graphite-meter:latest
+   ```
+
+6. Open `https://meter.example.com:7247` and sign in.
+
+For the [Linux service](#run-it-as-a-service), put the same lines in `/etc/graphite-meter/env`, create the hash with
+`graphite-meter-server hash-password` and use `graphite-meter` in place of `65532` in both permission steps.
+
+The server loads a renewed certificate by itself and keeps the old one if a renewal is incomplete. HTTP/3 beyond about
+1 Gbit/s may need larger [UDP buffers](#udp-buffers).
+
+#### With Compose, without sign-in
+
+On a private network, the TLS file adds the same listeners. It reads your host name, the certificate's directory
+name under `live/` and the certificate tree from these variables:
 
 ```sh
 export GM_PUBLIC_HOST=meter.example.com GM_CERT_NAME=meter.example.com GM_CERTIFICATE_TREE=/etc/letsencrypt
 docker compose -f container/docker-compose.yml -f container/docker-compose.tls.yml up -d
 ```
 
-These variables configure Compose. Grant the [container user](#container-user) key access.
-The [TLS Quadlet](../container/quadlet/README.md#native-tls-with-certbot) automates ECDSA issuance
-and renewal via Cloudflare DNS-01.
-
-### Authentication overlay
-
-The [authentication overlay](../container/docker-compose.auth.yml) needs Compose 2.24.4 or newer. It
-assumes a host HTTPS proxy, publishes 7246 on `127.0.0.1` and trusts the gateway. Never add public ports
-to this setup. Loopback and IPv6 clients can arrive from that same trusted address.
-
-1. Save one [password hash](#authentication) line to `/etc/graphite-meter/auth-password-hash`, readable
-   by the [container user](#container-user).
-2. Edit the overlay's public URL and secret path.
-3. Configure [proxy forwarding](#proxy-requirements) and start both files.
-
-```sh
-docker compose -f container/docker-compose.yml -f container/docker-compose.auth.yml up -d
-```
-
-### Build from source
-
-```sh
-docker compose -f container/docker-compose.yml -f container/docker-compose.build.yml up --build -d  # image
-mise run server-build && rust/target/release/graphite-meter-server                                # binary
-```
-
-Free port 7246 first. Build the image on amd64 or use published images on arm64. Local binary builds
-have unreviewed notices and must not be redistributed.
-
 ### Container user
 
-The image runs as `65532:65532` and writes nothing. Grant read access only to required keys and secrets.
+The image runs as user and group `65532` and writes nothing. It can read a certificate or a secret only if you allow
+it.
 
-- For Docker and native TLS grant directory traversal and access to this certificate only. Use the
-  [overlay variables](#native-tls) and ensure the key stays readable across renewals.
+For a certificate from certbot, this opens the two directories above it and this one certificate, nothing else. Set
+the name in the first line. Check after the first renewal that the new key is still readable.
 
-  ```sh
-  (
-    set -eu
-    cd "${GM_CERTIFICATE_TREE:?}"
-    sudo chgrp 65532 live archive "live/$GM_CERT_NAME" "archive/$GM_CERT_NAME"
-    sudo chmod g+x live archive "live/$GM_CERT_NAME" "archive/$GM_CERT_NAME"
-    sudo chgrp 65532 "live/$GM_CERT_NAME/privkey.pem" "live/$GM_CERT_NAME/fullchain.pem"
-    sudo chmod g+r "live/$GM_CERT_NAME/privkey.pem" "live/$GM_CERT_NAME/fullchain.pem"
-  )
-  ```
-
-- For Docker secret files use `sudo chown 65532:65532 FILE && sudo chmod 0400 FILE`.
-- TLS and Tailscale Quadlets map your user with `UserNS=keep-id:uid=65532,gid=65532`. Podman secrets
-  can be world-readable inside the container. A rootful Quadlet mounting root-owned keys needs the
-  same read access as Docker.
-
-### Health check
-
-`healthcheck` reads the environment, so set the listener there if overriding its default. It requires a
-clear `/probe` response within 2 s. Docker checks every 30 s, every second during startup. Compose can
-wait for `service_healthy` or change the interval.
-
-```yaml
-services:
-  graphite-meter:
-    healthcheck:
-      interval: 60s
+```sh
+export GM_CERT_NAME=meter.example.com GM_CERTIFICATE_TREE=/etc/letsencrypt
+(
+  set -eu
+  cd "${GM_CERTIFICATE_TREE:?}"
+  sudo chgrp 65532 live archive "live/$GM_CERT_NAME" "archive/$GM_CERT_NAME"
+  sudo chmod g+x live archive "live/$GM_CERT_NAME" "archive/$GM_CERT_NAME"
+  sudo chgrp 65532 "live/$GM_CERT_NAME/privkey.pem" "live/$GM_CERT_NAME/fullchain.pem"
+  sudo chmod g+r "live/$GM_CERT_NAME/privkey.pem" "live/$GM_CERT_NAME/fullchain.pem"
+)
 ```
 
-For Podman set the Quadlet check explicitly. The image has no shell, so use a JSON array.
+For a secret file use `sudo chown 65532:65532 FILE && sudo chmod 0400 FILE`.
 
-```ini
-[Container]
-HealthCmd=["/graphite-meter","healthcheck"]
-HealthInterval=30s
-```
+With rootless Podman, the TLS and Tailscale Quadlets map your own user to the image's with
+`UserNS=keep-id:uid=65532,gid=65532`, so your files need no change. A rootful Quadlet needs the same access as Docker.
 
-## Native listeners
+## Authentication
 
-Clear HTTP/1.1 is required. Both HTTP/1.1 listeners serve the UI, discovery, WebSockets and measurements.
-HTTP/2 and HTTP/3 serve probes, transfers, leases and upload control. HTTP/3 also serves WebTransport and
-requires both TCP and UDP on the same port. Remote browser WebTransport requires HTTPS.
+Sign-in is off by default. Once on, it covers everything: the page, the tests and discovery. Sign-in always needs
+HTTPS.
 
-Set listener addresses to enable TLS. All share one certificate and key. The server reloads a valid replacement
-automatically and keeps the previous pair during incomplete renewals.
+| `GM_AUTH_MODE` | Who can sign in |
+| --- | --- |
+| `off` | No sign-in. |
+| `password` | Anyone with the one operator password. |
+| `oidc` | Members of allowed groups at an OpenID Connect provider such as Authelia. |
+| `hybrid` | Both. The password still works while the provider is down. |
+
+[Native TLS](#native-tls) above and [sign-in behind a proxy](#sign-in-behind-a-proxy) below give complete password
+setups. These rules apply to both:
+
+- `GM_AUTH_PUBLIC_URL` is the exact address people open, with the scheme and any port, without a path and without
+  `:443`.
+- `GM_ADVERTISED_NATIVE_ENDPOINTS` must leave out unencrypted HTTP. Use `http1-tls,http2,http3` for native TLS and
+  `none` together with `GM_PUBLIC_ORIGINS=self` behind a proxy. The server refuses to start otherwise and says why.
+- Every advertised address must use the host name of `GM_AUTH_PUBLIC_URL`. Ports may differ.
+
+**OIDC.** Register a confidential client at the provider with the authorization code flow, PKCE S256,
+`client_secret_basic`, the scopes `openid profile groups` and this redirect address: `GM_AUTH_PUBLIC_URL` followed
+by `/auth/oidc/callback`. Then set:
 
 ```env
-GM_H1_TLS_ADDR=:7247
-GM_H2_ADDR=:7248
-GM_H3_ADDR=:7249
-GM_TLS_CERT=/etc/letsencrypt/live/meter.example.com/fullchain.pem
-GM_TLS_KEY=/etc/letsencrypt/live/meter.example.com/privkey.pem
-GM_H1_TLS_PUBLIC_ORIGIN=https://meter.example.com:7247
-GM_H2_PUBLIC_ORIGIN=https://meter.example.com:7248
-GM_H3_PUBLIC_ORIGIN=https://meter.example.com:7249
+GM_AUTH_MODE=oidc
+GM_AUTH_OIDC_ISSUER=https://auth.example.com
+GM_AUTH_OIDC_CLIENT_ID=graphite-meter
+GM_AUTH_OIDC_CLIENT_SECRET_FILE=/etc/graphite-meter/auth-oidc-client-secret
+GM_AUTH_OIDC_ALLOWED_GROUPS=meter-users
 ```
 
-### Advertised measurement paths
+In `oidc` mode the server starts only when it can reach the provider. `hybrid` also needs the password hash and
+keeps trying in the background.
 
-`/preflight` advertises enabled native listeners by protocol and negotiated origins (usually proxies).
-Use `GM_ADVERTISED_NATIVE_ENDPOINTS` to select native listeners and `GM_H*_PUBLIC_ORIGIN` to override
-their public address. Without one, the HTTP/1.1 listener that answers `/preflight` is advertised at the
-address the client used, unless a proxy forwarded the request. Match each scheme. For negotiated origins set
-`GM_PUBLIC_ORIGINS` for both roles or the [role-specific variables](REFERENCE.md#settings). `self` means the
-discovery origin. Only a latency-only origin can overlap a native endpoint. Use HTTPS paths from HTTPS pages.
+**Terminal client.** It shows a short code, and you approve it in the browser. The client never sees the password.
+It receives a grant that allows measuring only, stays in memory and ends when you sign out. See
+[sign-in](TERMINAL.md#sign-in).
 
-Browser uploads use the discovery origin for checkpoints and finalization. Progress runs over
-`/ws/progress` when discovery confirmed HTTP/1.1 and offered WebSocket on that origin, otherwise
-`/upload/progress`. WebTransport carries progress in its own session.
+Session length and attempt limits are in the [reference](REFERENCE.md#sign-in-limits).
 
 ## Reverse proxies
 
-A proxy can accept HTTP/2 or HTTP/3 and forward HTTP/1.1. Advertise the proxy as a negotiated origin.
-This example trusts one proxy container at a fixed address.
+The proxy handles HTTPS and forwards plain HTTP/1.1 to port 7246. The server needs three settings to hand out the
+proxy's address and to believe what the proxy says about its clients:
 
 ```env
 GM_ADVERTISED_NATIVE_ENDPOINTS=none
@@ -207,15 +331,26 @@ GM_PUBLIC_ORIGINS=self
 GM_TRUSTED_PROXIES=172.30.0.2/32
 ```
 
-Trust only the proxy's address as seen by the server. It identifies clients and the HTTPS origin.
-Avoid shared gateway addresses. Disabling advertisement leaves listeners running. Publish no backend
-ports for proxy-only access. WebTransport requires a direct HTTP/3 endpoint because a TCP proxy cannot
-carry it.
+`GM_TRUSTED_PROXIES` is the proxy's address **as the server sees it**, which depends on where both run:
+
+| Proxy | Server | Trust |
+| --- | --- | --- |
+| Container on the same network | Container | The proxy container's address. Give it a fixed one |
+| On the host | Docker with a published port | The Docker network's gateway, such as `172.17.0.1/32` for `docker run` |
+| On the host | Rootless Podman with a published port | The host's own LAN address, not `127.0.0.1` |
+| On the host | Linux binary, or a container with host networking | `127.0.0.1/32` |
+
+Not sure? Set `GM_VERBOSE=1`, open the page through the proxy and read the address in a log line such as
+`GET /login from 172.17.0.1`. Trust that one address, never a whole network.
+
+Only the proxy should reach port 7246, so publish it as `127.0.0.1:7246:7246`, or not at all when the proxy runs on
+the same container network. WebTransport cannot pass through a proxy. To offer it as well, add
+[native TLS](#native-listeners).
 
 ### nginx
 
-Merge the upstream, map and location into your HTTPS configuration. Follow the
-[proxy requirements](#proxy-requirements), including log redaction.
+Add this to your HTTPS configuration and check it with `nginx -t`. `graphite-meter` is the container's name on a
+shared network. For a proxy on the host, use `127.0.0.1:7246`.
 
 ```nginx
 upstream graphite_meter {
@@ -251,10 +386,9 @@ server {
 }
 ```
 
-In Nginx Proxy Manager enable WebSockets, disable caching and paste the complete `location /` block under
-Advanced. Use `proxy_set_header Connection $http_connection;` there because `map` requires HTTP context.
-Skip the `/` Custom Location so the default `$host` forwarding cannot strip a nonstandard port.
-Verify with `nginx -t`.
+**Nginx Proxy Manager:** enable WebSockets, disable caching and paste the complete `location /` block under
+Advanced. Replace the `Connection` line with `proxy_set_header Connection $http_connection;`, because `map` is not
+allowed there. Do not create a Custom Location for `/`: its default `$host` forwarding drops a nonstandard port.
 
 ### Caddy
 
@@ -271,71 +405,78 @@ meter.example {
 
 ### Traefik
 
-The [Traefik v3 overlay](../container/docker-compose.traefik.yml) terminates Let's Encrypt TLS.
+The [Traefik file](../container/docker-compose.traefik.yml) runs Traefik beside the server and gets a Let's Encrypt
+certificate. It needs ports 80 and 443 and a host name that points to this machine.
 
-```sh
-docker compose -f container/docker-compose.yml -f container/docker-compose.traefik.yml up -d
-```
+1. In `container/docker-compose.traefik.yml`, replace `meter.example.com` and `admin@example.com`. Let's Encrypt
+   refuses the example address.
 
-The overlay disables the request read timeout for long uploads and sets a 10 s upstream idle timeout.
-With sign-in, stack `docker-compose.auth.yml` first. Traefik replaces the gateway as trusted proxy.
-Keep clients out of `forwardedHeaders.trustedIPs` and leave `insecure` off so Traefik replaces untrusted
-forwarding headers. WebSocket `wss` counts as HTTPS.
+2. Start both files.
+
+   ```sh
+   docker compose -f container/docker-compose.yml -f container/docker-compose.traefik.yml up -d
+   ```
+
+3. For sign-in, follow [the next section](#sign-in-behind-a-proxy) and put `docker-compose.auth.yml` between the two
+   files. Traefik then replaces the gateway as the trusted proxy.
+
+The file already lifts the read timeout for long uploads and closes idle upstream connections after 10 s. Keep
+clients out of `forwardedHeaders.trustedIPs` and leave `insecure` off, so that Traefik replaces forwarding headers
+it cannot trust.
+
+### Sign-in behind a proxy
+
+The [sign-in file](../container/docker-compose.auth.yml) is for a proxy on the same machine. It needs Compose 2.24.4
+or newer. It publishes port 7246 on `127.0.0.1` only and trusts the network's gateway, so never add public ports to
+it.
+
+1. Create and save a password hash with steps 2 and 3 of [native TLS](#native-tls).
+2. In `container/docker-compose.auth.yml`, set `GM_AUTH_PUBLIC_URL` to the proxy's address, such as
+   `https://meter.example.com`.
+3. Point the proxy at `127.0.0.1:7246` and start both files.
+
+   ```sh
+   docker compose -f container/docker-compose.yml -f container/docker-compose.auth.yml up -d
+   ```
+
+4. Open the proxy's address. It should lead to the sign-in page. A `403` when you sign in means that the server does
+   not trust the proxy's address. The log and the [table above](#reverse-proxies) help you find the right one.
 
 ### Proxy requirements
 
-- Set `GM_TRUSTED_PROXIES` to proxy peers only. Otherwise clients share the proxy's limits and proxied
-  HTTPS sign-in fails. Preserve `Host` and overwrite `X-Forwarded-Proto` and `X-Forwarded-Host`.
-- Replace `X-Real-IP` with the connection peer. If present, `X-Forwarded-For` must end in that same IP.
-  Graphite Meter ignores `Forwarded`.
-- Keep all routes on one backend. Use Graphite Meter authentication without `forward_auth`.
-- Redact the `/auth/oidc/callback` query and `lease=` on `/ws/ping` and `/ws/progress` from logs.
-  A live lease grants its holder the original client's measurement access.
-- Allow WebSocket upgrades on both paths. Stream `/upload/progress` without buffering, caching, compression
-  or transformation. Disable upload buffering, size and bandwidth limits on measurement routes.
-- Expire upstream connections before the server's 15 s idle limit.
+The examples above meet these. Check them for any other proxy.
 
-## Authentication
-
-Authentication is off by default. When enabled, it covers the UI, discovery, probes, transfers, progress,
-WebSockets and WebTransport. Password mode needs one hash source. OIDC needs an issuer, a client ID, one secret
-source and at least one allowed group. Hybrid needs both and keeps the password usable while the provider is down.
-
-```sh
-docker run --rm -it ghcr.io/zr-jb/graphite-meter:latest hash-password   # or: graphite-meter-server hash-password
-```
-
-Set `GM_AUTH_PUBLIC_URL` to the canonical HTTPS origin. Register a confidential authorization-code client
-with redirect URI `${GM_AUTH_PUBLIC_URL}/auth/oidc/callback`, PKCE S256, `client_secret_basic` and scopes
-`openid profile groups`. OIDC mode refuses to start until issuer discovery
-succeeds, and hybrid retries it in the background.
-
-Advertised origins must use the authentication hostname, but their ports may differ. Clear HTTP/1.1 cannot be
-advertised. The default `GM_ADVERTISED_NATIVE_ENDPOINTS=all` includes it, so behind a proxy set `none` with
-`GM_PUBLIC_ORIGINS=self`. For native TLS list only enabled secure listeners, such as `http1-tls,http2,http3`.
-
-Sessions, device cookies and rate limits are listed under [sign-in limits](REFERENCE.md#sign-in-limits).
-
-The [terminal client](TERMINAL.md#sign-in) never sees the operator password. An operator approves its short code in
-the browser, and the client receives an in-memory, measurement-only grant bound to that login and HTTPS origin.
-Sign-out revokes the grant.
+- **Client address.** Set `X-Real-IP` to the address the proxy accepted the connection from. If `X-Forwarded-For` is
+  present, it must end in the same address. `Forwarded` is ignored.
+- **Public address.** Keep `Host` and overwrite `X-Forwarded-Proto` and `X-Forwarded-Host`.
+- **Trust.** List only the proxy in `GM_TRUSTED_PROXIES`. Without it, all clients share the proxy's limits and
+  sign-in fails.
+- **No buffering.** Turn off request and response buffering, caching, compression, body size limits and bandwidth
+  limits. `/upload/progress` must stream.
+- **WebSockets.** Allow upgrades on `/ws/ping` and `/ws/progress`.
+- **Timeouts.** Close idle upstream connections before the server does after 15 s.
+- **One backend.** Send every route to the same server and use its own sign-in instead of `forward_auth`.
+- **Logs.** Hide the query of `/auth/oidc/callback` and the `lease=` value on both WebSocket paths. Whoever has a
+  live lease can measure as that client.
 
 ## Server catalog
 
-Clients connect directly to one to four servers. The default is the page's own server.
-Peers never exchange catalogs or credentials. Set `GM_SERVER_CATALOG` inline or `GM_SERVER_CATALOG_FILE`
-to an absolute, preferably read-only path and restart. Supply origins without paths.
+A catalog lets one page test several servers. People choose up to four at a time, and their browsers connect to each
+one directly. The servers never talk to each other. Every server runs the normal image with its own settings, and
+only the one whose page you open needs the catalog.
 
-```sh
-export GM_SERVER_CATALOG='["https://fra.example.net","https://ams.example.net"]'
+The short form is a list of addresses without paths:
+
+```env
+GM_SERVER_CATALOG=["https://fra.example.net","https://ams.example.net"]
 ```
 
-Each server supplies its own name, location and paths through `/preflight`. Use the
-[object form](REFERENCE.md#server-catalog) for IDs, defaults and extra hosts.
+The long form in a file adds IDs, names and a default selection. Point `GM_SERVER_CATALOG_FILE` to its absolute path
+and restart. `self` is the server that holds the catalog.
 
 ```json
 {
-  "defaultSelection": ["self"],
+  "defaultSelection": ["self", "frankfurt"],
   "servers": [
     { "id": "frankfurt", "url": "https://fra.example.net", "name": "Frankfurt" },
     {
@@ -348,40 +489,97 @@ Each server supplies its own name, location and paths through `/preflight`. Use 
 }
 ```
 
-For Compose save [the example](../container/server-catalog.example.json) as `container/server-catalog.json`
-and add [the catalog overlay](../container/docker-compose.catalog.yml).
+`additionalOrigins` is only for transfer addresses on another host name. The
+[reference](REFERENCE.md#server-catalog) has every rule.
 
-- Keep the page's connection policy, streaming and `Authorization` headers intact through proxies.
-  Discovery cannot authorize unrelated hosts. Protected servers accept grants only on their own hostname.
-- Browsers remember ID and origin together. If either changes, select again. A failed server leaves
-  [survivors running](MEASUREMENTS.md#coordinated-servers). The terminal accepts repeated [`--server`](TERMINAL.md#flags).
-- HTTPS pages block remote clear HTTP. Protected peers need HTTPS at both ends. For private or loopback
-  peers allow local-network access. Chrome requires a secure page. Use DNS for separate IPv6 origins in
-  Chromium. The terminal accepts literals and has no mixed-content rule.
-- In Settings use **Sign in** for protected peers. Approve only matching eight-character codes.
-  The in-memory grant is bound to the peer, requesting origin and login. Reloading requires approval
-  again. Signing out revokes it.
+With Compose, copy [the example](../container/server-catalog.example.json), edit it and add the catalog file to your
+usual ones:
 
-## Podman and Quadlet
+```sh
+cp container/server-catalog.example.json container/server-catalog.json
+docker compose -f container/docker-compose.yml -f container/docker-compose.catalog.yml up -d
+```
 
-See [Quadlet](../container/quadlet/README.md) and its [Tailscale sidecar](../container/quadlet/README.md#tailscale-sidecar).
-Rootless networking may cap throughput. `Network=host` removes network isolation, so apply host firewall policy.
+Good to know:
 
-## Troubleshooting
+- **HTTPS pages need HTTPS servers.** Browsers block plain HTTP from an HTTPS page. The terminal client does not.
+- **Servers on a private network** may need the browser's permission for local network access, which Chrome only
+  offers to HTTPS pages. In Chromium, use DNS names for separate IPv6 servers.
+- **Protected servers** need HTTPS on both ends. Choose **Sign in** beside the server in Settings and approve only
+  if the eight-character codes match. Reloading the page or signing out ends the approval.
+- **Changing an ID or address** drops it from saved selections, so people have to select it again.
+- **Proxies** must keep the page's connection policy and the `Authorization` header.
+- **If one server fails**, the test [continues with the others](MEASUREMENTS.md#coordinated-servers).
+- **In the terminal**, `--server` takes the [IDs](TERMINAL.md#several-servers).
 
-| Symptom | Check |
+## Advanced
+
+### Native listeners
+
+The server has four listeners, all sharing one certificate and key. A listener with an empty address is off, except
+for `GM_H1_ADDR`, which is required.
+
+| Setting | Serves |
 | --- | --- |
-| Page unreachable | Use the server IP and allow TCP 7246. |
-| Page loads but tests fail | Match scheme, published native listener ports and certificate hostname. |
-| A terminal test on the server's own machine stalls | Rootless Podman's port forwarder gives one busy connection all its time. Run the server with `--network=host`. |
-| WebTransport unavailable | Check HTTPS, browser support, certificate trust, HTTP/3 advertisement and TCP/UDP reachability. |
-| WebTransport paused after eight failed handshakes | Check UDP filtering, then wait up to 5 min or reload. |
-| Private peer unavailable | Check HTTPS, local-network permission and IPv6 naming in the [catalog](#server-catalog). |
-| Connections refused | Check `admission` logs, trusted proxy configuration and `GM_MAX_CONNECTIONS_PER_CLIENT`. |
-| Upload fails behind proxy | Check [proxy requirements](#proxy-requirements) and timeouts. |
-| The server logs that plain HTTP downloads will cost more CPU | Other programs of the server's user, often rootless Podman's `pasta`, use up its pipe memory. Run the server as another user or set `fs.pipe-user-pages-soft=0`. |
-| Low throughput | Compare the terminal client on a direct listener. Check CPU, Wi-Fi and container networking. |
-| Missing figures | Check [stage evidence](MEASUREMENTS.md#reading-a-result). |
+| `GM_H1_ADDR` | The page, discovery, WebSockets and transfers over plain HTTP/1.1 |
+| `GM_H1_TLS_ADDR` | The same over HTTPS |
+| `GM_H2_ADDR` | Probes, transfers, leases and upload control over HTTP/2 |
+| `GM_H3_ADDR` | The same over HTTP/3, plus WebTransport. Needs TCP and UDP on the same port |
+
+The server assumes that clients reach HTTP/2 and HTTP/3 on the page's host name and the listener's own port. If you
+publish them elsewhere, for example with `-p 8448:7248`, set `GM_H2_PUBLIC_ORIGIN` or `GM_H3_PUBLIC_ORIGIN` to the
+address clients use. The HTTP/1.1 listeners follow the address in the request by themselves.
+
+### Advertised measurement paths
+
+Clients learn from `/preflight` where they can measure. It lists the native listeners by protocol and any negotiated
+origins, usually proxies, where the browser and the proxy agree on the HTTP version.
+
+- `GM_ADVERTISED_NATIVE_ENDPOINTS` selects the native listeners. Leaving one out hides it but does not turn it off.
+- `GM_H*_PUBLIC_ORIGIN` overrides a listener's address. Match its scheme. Without one, the HTTP/1.1 listener that
+  answers `/preflight` is advertised at the address the client used, unless a proxy forwarded the request.
+- `GM_PUBLIC_ORIGINS` adds negotiated origins for throughput and latency. Use the
+  [throughput-only or latency-only settings](REFERENCE.md#public-addresses) to split them. `self` means the origin
+  that answered discovery. Only a latency-only origin can overlap a native endpoint.
+- Pages on HTTPS need HTTPS paths.
+
+Browser uploads use the discovery origin for checkpoints and finalization. Progress runs over `/ws/progress` when
+discovery confirmed HTTP/1.1 and offered WebSocket on that origin, otherwise `/upload/progress`. WebTransport
+carries progress in its own session.
+
+### Health check
+
+The image checks itself: Docker runs `healthcheck` every 30 s, and every second during startup. It passes when the
+plain HTTP listener answers `/probe` within 2 s. Compose can wait for `service_healthy` or change the interval.
+
+```yaml
+services:
+  graphite-meter:
+    healthcheck:
+      interval: 60s
+```
+
+The command reads the environment, not the flags of a running server. If you change `GM_H1_ADDR`, set it as a
+variable. Outside a container, load the same settings first, or it checks port 7246.
+
+For your own Podman unit, set the check explicitly. The image has no shell, so use a JSON array.
+
+```ini
+[Container]
+HealthCmd=["/graphite-meter","healthcheck"]
+HealthInterval=30s
+```
+
+### UDP buffers
+
+HTTP/3 asks for 7 MiB of socket buffer per direction. Small Linux limits can drop bursts above about 1 Gbit/s, and
+the server logs a `udp` warning. Raise the limits on the host, for containers too. This also keeps them after a
+reboot:
+
+```sh
+printf 'net.core.rmem_max=7500000\nnet.core.wmem_max=7500000\n' | sudo tee /etc/sysctl.d/90-graphite-meter.conf
+sudo sysctl --system
+```
 
 ### TCP on lossy links
 
@@ -396,12 +594,24 @@ namespace, adjusting the port as needed. Compare throughput, queued data, loaded
 effect on competing flows. Record the algorithm with the results. A proxy terminating TCP controls
 its own client connections. Upload senders and QUIC connections choose their own congestion control.
 
-### UDP buffers
+## Troubleshooting
 
-HTTP/3 requests 7 MiB per direction across sockets, at least 2 MiB per socket. Small kernel limits can
-drop bursts above about 1 Gbit/s. If you see the `udp` buffer warning, raise the Linux host caps for
-both native and container deployments. Persist both keys under `/etc/sysctl.d/`.
+Read the server's log first: `docker logs graphite-meter`, or `journalctl -u graphite-meter` for the Linux service.
+It names the setting that stopped a start.
 
-```sh
-sudo sysctl --write net.core.rmem_max=7500000 net.core.wmem_max=7500000
-```
+| Symptom | What to do |
+| --- | --- |
+| The page does not open from another device | Use the server's address, not `localhost`. Open the [firewall](#ports-and-firewall). |
+| `port is already allocated` or `address in use` | Another program or an earlier container uses the port. Remove it or [choose another port](#docker). |
+| The container keeps restarting | For `permission denied`, give it access to the [certificate or secret](#container-user). |
+| The page opens but tests fail | Check that ports 7247 to 7249 are published and open, and that the certificate names the host. |
+| Results are slower than expected | Try a cable instead of Wi-Fi, compare the [terminal client](TERMINAL.md), bypass the proxy and check the CPU on both ends. With rootless Podman try `Network=host`. |
+| A figure shows a dash | There was [not enough data](MEASUREMENTS.md#reading-a-result). |
+| Sign-in fails behind a proxy | Check the [trusted address](#reverse-proxies) and `GM_AUTH_PUBLIC_URL`. |
+| Uploads fail or stall behind a proxy | Check buffering, size limits and timeouts in the [proxy requirements](#proxy-requirements). |
+| WebTransport is unavailable | It needs HTTPS, a trusted certificate, browser support and port 7249 open for TCP and UDP. |
+| WebTransport is paused after eight failed handshakes | Check whether UDP is blocked, then wait up to 5 min or reload. |
+| A server in the catalog is unavailable | Check HTTPS, local network permission and IPv6 names in the [catalog](#server-catalog). |
+| Connections are refused | Look for `admission` in the log. Check the trusted proxy and `GM_MAX_CONNECTIONS_PER_CLIENT`. |
+| A terminal test on the server's own machine stalls | Rootless Podman's port forwarder gives one busy connection all its time. Use `--network=host`. |
+| The log says that plain HTTP downloads will cost more CPU | Other programs of the server's user, often rootless Podman's `pasta`, use up its pipe memory. Run the server as another user or set `fs.pipe-user-pages-soft=0`. |
