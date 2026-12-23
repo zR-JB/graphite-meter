@@ -143,20 +143,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - parallel:
-          - name: Set up Bun and Rust
-            uses: ./.github/actions/setup-project
-            with: {bun: 'true', client-deps: 'true', rust: 'true'}
-          - id: browser
-            name: Set up selected browser
-            uses: ./.github/actions/setup-browser
-            with:
-              browser: ${{ matrix.browser }}
-              version: ${{ matrix.browser == 'chrome' && needs.plan.outputs.chrome || needs.plan.outputs.firefox }}
-              firefox-sha256: ${{ needs.plan.outputs.firefox_sha256 }}
-          # The network scenarios shape the loopback of private network namespaces.
-          - name: Let this throwaway machine's user create network namespaces
-            run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Set up Bun and Rust
+        uses: ./.github/actions/setup-project
+        with: {bun: 'true', client-deps: 'true', rust: 'true'}
+      - id: browser
+        name: Set up selected browser
+        uses: ./.github/actions/setup-browser
+        with:
+          browser: ${{ matrix.browser }}
+          version: ${{ matrix.browser == 'chrome' && needs.plan.outputs.chrome || needs.plan.outputs.firefox }}
+          firefox-sha256: ${{ needs.plan.outputs.firefox_sha256 }}
+      # The network scenarios shape the loopback of private network namespaces.
+      - name: Let this throwaway machine's user create network namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build the server
         run: mise run e2e-server
       - name: Run the browser suite
@@ -201,10 +200,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      # Only the arm64 image's checks run arm64 code, so emulation sets up while the image builds.
-      - id: qemu
-        name: Set up arm64 emulation
-        background: true
+      - name: Set up arm64 emulation
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           # setup-qemu runs this image privileged to register binfmt. Pin the
@@ -212,12 +208,11 @@ jobs:
           image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
           platforms: arm64
           cache-image: 'false'
-      - parallel:
-          - name: Set up Python
-            uses: ./.github/actions/setup-project
-          - id: buildx
-            name: Set up Buildx
-            uses: ./.github/actions/setup-buildx
+      - name: Set up Python
+        uses: ./.github/actions/setup-project
+      - id: buildx
+        name: Set up Buildx
+        uses: ./.github/actions/setup-buildx
       - name: Verify the fork pins against their branches, upstream tags and reviewed change sets
         run: python3 -m scripts.legal.check_git_sources --verify
       - name: Build the images and source offers
@@ -234,7 +229,6 @@ jobs:
           BUILDX_BUILDER: ${{ steps.buildx.outputs.name }}
           RELEASE_DIST: ${{ runner.temp }}/tui
         run: mise run tui-package "$VERSION"
-      - wait: qemu
       - parallel:
           - name: Check both images
             env: {GM_CLIENT_REVISION: source}

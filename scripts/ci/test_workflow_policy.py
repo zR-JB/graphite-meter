@@ -113,6 +113,8 @@ MUTATIONS: tuple[tuple[str, str | None, str, str], ...] = (
     (RELEASE, None, "# ${{ github.event.pull_request.head.sha }}\n", "pull_request.head"),
     (RELEASE, "secrets.GHCR_TOKEN", "secrets['GHCR_TOKEN']", r"secrets\["),
     (W + "ci.yml", "check_git_sources --verify\n", "check_git_sources\n", "check_git_sources --verify"),
+    (W + "ci.yml", None, "  extra:\n    steps:\n      - parallel:\n          - uses: ./x\n", "only run steps"),
+    (W + "ci.yml", None, "  extra:\n    steps:\n      - background: true\n        uses: ./x\n", "only run steps"),
     (W + "ci.yml", "plan, checks,", "plan,", r"Gate must need every job: \['checks'\]"),
     (W + "ci.yml", "run: mise run rust-check\n", "run: cargo test\n", "CI must run mise run rust-check"),
 )

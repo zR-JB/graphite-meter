@@ -118,8 +118,8 @@ source was built but does not authenticate it. Build arguments carry no secrets 
 `arbitre` (`.github/arbitre.yaml`) checks workflow syntax, expressions and parallel steps, plus its default
 security and policy rules. `zizmor` (`.github/zizmor.yml`) requires full-SHA action pins, non-persisted checkout
 credentials and no dangerous triggers other than the reviewed `workflow_run`. `workflow_policy.py` holds the project's
-own trust rules, and `test_workflow_policy.py` breaks a copy of the repository once per rule: pinned runner images,
-secrets only in the approved publish job and release identity only from the run context.
+own rules, and `test_workflow_policy.py` breaks a copy of the repository once per rule: pinned runner images, secrets
+only in the approved publish job, release identity only from the run context, and actions never side by side.
 
 When adding an external action, review it and its composite dependencies, allow it in repository settings, pin the SHA
 with a version comment for Dependabot and run the checks above.

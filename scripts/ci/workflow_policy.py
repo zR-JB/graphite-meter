@@ -144,6 +144,10 @@ def check_actions(root: Path) -> None:
             fail(f"{name}: rustup must install toolchains with --no-self-update")
         if any("${{" in script for script in run_scripts(text)):
             fail(f"{name}: run scripts must read expressions through env, not interpolate them")
+        # The runner rewrites one shared event file per action step, so actions side by side read it half written.
+        together = run_scripts(text, "parallel") + [step for step in STEP.split(text) if "background: true" in step]
+        if any(USES.search(steps) for steps in together):
+            fail(f"{name}: only run steps may run in parallel or in the background")
         for step in STEP.split(text):
             if "uses: actions/checkout@" in step:
                 if re.search(r"\bref: (?!\$\{\{ github\.sha \}\}$)", step, re.M):
