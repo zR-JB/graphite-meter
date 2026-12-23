@@ -541,7 +541,6 @@ export function StageGraph(props: StripProps): HTMLElement {
       while (n && bins.t[n - 1]! >= t) n--;
       const rate =
         leading && n && bins.line[n - 1] === current ? leading.rate(plot.direction, now) : null;
-      // The curve grows on the page's frames; its head and the line to it move every frame between.
       if (dirty || (plot.drawn !== n && !(leading && moving && page.waits(now)))) {
         plot.drawn = n;
         curve(plot, n, h, ceiling, !!leading);

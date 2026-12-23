@@ -12,19 +12,19 @@ import {
 } from "../../lib/signal";
 import { warmTips } from "../kit/tip";
 
-const BEAT_GAP_MS = 250;
-
 /** The frames a live view may draw, decided once a frame so views change together: every frame drawn costs the transfer CPU. */
 const pace = (gapMs: number, rest: true | number) => {
   let at = Number.NEGATIVE_INFINITY;
   return {
-    /** What a painter asks for between two draws. */
     rest,
     /** False on a frame that draws, else what to ask for until the next that does. */
     waits(now: number): false | true | number {
       if (now !== at && now >= at && now - at < gapMs) return rest === true || at + rest - now;
       at = now;
       return false;
+    },
+    redraw() {
+      at = Number.NEGATIVE_INFINITY;
     },
   };
 };
@@ -35,28 +35,11 @@ export const drift = pace(31, 34);
 /** Ten frames a second for all that repaints the page, on the same ones; between them only layers move. */
 export const page = pace(96, 101);
 
-let beatAt = Number.NEGATIVE_INFINITY;
-let beatSeen: number | null = null;
-let beaten = Number.NEGATIVE_INFINITY;
-let onBeat = true;
-
-/** Whether a frame draws views on `beat`, decided once a frame so far-apart views change together: the page's next after it moves, else every 250 ms. */
-export function beatFrame(now: number, beat: number | null): boolean {
-  if (beat === null) return true;
-  if (now !== beatAt) {
-    beatAt = now;
-    onBeat = !page.waits(now) && (beat !== beatSeen || now < beaten || now - beaten >= BEAT_GAP_MS);
-    if (onBeat) [beatSeen, beaten] = [beat, now];
-  }
-  return onBeat;
-}
-
-/** A view's painter: `wake()` draws on its next frame and on while `draw` returns true or a rest in ms, on `beat`'s frames if given; `wake(true)` draws before the next layout. */
+/** A view's painter: `wake()` draws on its next frame and on while `draw` returns true or a rest in ms; `wake(true)` draws before the next layout. */
 export function painter(
   draw: (now: number) => boolean | number,
   away?: Read<boolean>,
   at = smooth,
-  beat?: () => number | null,
 ): (resized?: boolean) => void {
   let stop: (() => void) | null = null;
   let due = false;
@@ -73,7 +56,6 @@ export function painter(
   const frame = (now: number) => {
     const wait = at.waits(now);
     if (wait) return wait;
-    if (beat && !beatFrame(now, beat())) return at.rest;
     const next = paint(now);
     if (next === false) stop = null;
     return next === true ? at.rest : next;

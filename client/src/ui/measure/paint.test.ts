@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { scope, signal } from "../../lib/signal";
-import { painter } from "./paint";
+import { page, painter } from "./paint";
 
 const frames: ((now: number) => void)[] = [];
 const saved = globalThis.requestAnimationFrame;
@@ -60,24 +60,21 @@ test("a queued resize never paints or restarts after its view is disposed", asyn
   expect(draws).toBe(0);
 });
 
-test("painters on a beat draw together on the page's frame after it moves, and at most 300 ms apart without it", () => {
-  let beat = 0;
+test("views on the page's frames change together however they were woken, and at once after a redraw", () => {
   const views: number[][] = [[], []];
-  const [, dispose] = scope(() => {
-    for (const drawn of views)
-      painter(
-        (now) => (drawn.push(Math.round(now)), true),
-        undefined,
-        undefined,
-        () => beat,
-      )();
-  });
-  tick(1000);
-  tick(1017);
-  beat++;
-  tick(1033);
-  tick(1050);
-  for (let now = 1067; now <= 1400; now += 16.5) tick(now);
-  for (const drawn of views) expect(drawn).toEqual([1000, 1100, 1397]);
+  const [wakes, dispose] = scope(() => [
+    painter((now) => (page.waits(now) || views[0]!.push(Math.round(now)), true)),
+    painter((now) => (views[1]!.push(Math.round(now)), true), undefined, page),
+  ]);
+  for (let frame = 0; frame < 24; frame++) {
+    if (frame === 0) wakes[0]!();
+    if (frame === 4) wakes[1]!();
+    if (frame === 20) page.redraw();
+    tick(1000 + frame * 16.7);
+  }
+  expect(views).toEqual([
+    [1000, 1100, 1200, 1301, 1334],
+    [1100, 1200, 1301, 1334],
+  ]);
   dispose();
 });

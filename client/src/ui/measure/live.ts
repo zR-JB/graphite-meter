@@ -421,7 +421,6 @@ export function createLive(app: App) {
     moved: moved as Read<number>,
     /** The bytes moved, read a few times a second; what reads beside them follows it. */
     tally: tally as Read<{ run: number; stage: number }>,
-    beat: () => (rateStage.peek() === null ? null : moved.peek()),
     /** Painting may stop once no run is live and the last change has landed. */
     active: (now: number) => run.running.peek() || now - movedAt < SETTLE_MS,
     states,

@@ -45,7 +45,7 @@ import {
 } from "./dial-model";
 import { Horizon } from "./horizon";
 import type { Live } from "./live";
-import { beatFrame, drift, Figure, inView, measure, painter, resized, svg } from "./paint";
+import { drift, Figure, inView, measure, page, painter, resized, svg } from "./paint";
 
 /** A result leaves as its arcs drain back to zero, so the next run starts empty. */
 const RESULT_DRAIN_MS = 160;
@@ -347,7 +347,6 @@ export function Dial(props: {
   let drawn = Number.NaN;
   let lit = false;
   let written = Number.NaN;
-  let figured = false;
   function draw(now: number): boolean | number {
     const kind = pointing.peek();
     const target =
@@ -373,14 +372,13 @@ export function Dial(props: {
     }
     const on = needle.lit(visible.peek(), motion.peek());
     if (on !== lit) needleLayer.classList.toggle("visible", (lit = on));
-    // The figure reads the shown view, glided, on the cards' beat, so one quantity never reads two values at once.
-    if (beatFrame(now, figured ? live.beat() : null)) {
-      figured = true;
+    // The figure draws on the cards' frames, so one quantity never reads two values at once.
+    if (!page.waits(now)) {
       const shown = figure.shown.peek().reading;
-      const page = units.peek();
+      const unit = units.peek();
       const amount =
         shown === "rate"
-          ? toRateUnit(live.down.at(now) + live.up.at(now), page, page.tier ?? 0)
+          ? toRateUnit(live.down.at(now) + live.up.at(now), unit, unit.tier ?? 0)
           : (live.completedRtt.peek() ?? live.rtt.at(now));
       const key = shown === null ? -1 : amount;
       if (key !== written) {
@@ -408,12 +406,12 @@ export function Dial(props: {
     figure.shown();
     units();
     written = Number.NaN;
+    page.redraw();
     wake();
   });
   effect(() => {
     live.moved();
     run.running();
-    figured = false;
     wake();
   });
   effect(() => {

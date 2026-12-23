@@ -45,7 +45,7 @@ import {
 } from "./cards-model";
 import { CARDS, FACT, GRID } from "./copy";
 import type { Live } from "./live";
-import { drift, Figure, painter } from "./paint";
+import { Figure, page, painter } from "./paint";
 import { StageGraph, type Cursor } from "./strip";
 
 function revealReading(target: HTMLElement) {
@@ -718,11 +718,11 @@ export function ResultCards(props: {
     effect(() => {
       const shown = glided();
       if (!shown) return;
-      const page = units();
-      const tier = page.tier ?? 0;
-      const unit = rateUnit(page, tier);
+      const shownUnits = units();
+      const tier = shownUnits.tier ?? 0;
+      const unit = rateUnit(shownUnits, tier);
       const rateText = (rate: number | null) =>
-        rate === null ? MISSING : fmtSpeed(toRateUnit(rate, page, tier));
+        rate === null ? MISSING : fmtSpeed(toRateUnit(rate, shownUnits, tier));
       const glide = shown === "rtt" ? live.rtt : stage === "upload" ? live.up : live.down;
       let previous: number | null = Number.NaN;
       let lastUp: number | null = Number.NaN;
@@ -750,8 +750,7 @@ export function ResultCards(props: {
           );
         },
         props.away,
-        drift,
-        live.beat,
+        page,
       );
       effect(() => {
         if (shown === "rtt") live.replies();
