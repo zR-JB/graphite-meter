@@ -355,7 +355,8 @@ impl App {
         if !ready {
             let title = Rect::new(area.x + 8, area.y, end - column as u16 - area.x - 8, 1);
             if self.offers(Action::Latency) {
-                self.latency_title(canvas, title, "");
+                let width = area.width - 8;
+                self.latency_title(canvas, Rect { width, ..title }, "");
             } else {
                 canvas.right(
                     title.x,

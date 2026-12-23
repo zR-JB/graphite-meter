@@ -654,6 +654,30 @@ fn four_stages_keep_the_running_status_and_both_rates_at_small_sizes() {
 }
 
 #[test]
+fn the_shown_latency_server_is_named_beside_a_bidirectional_result_at_every_width() {
+    let now = Instant::now();
+    let plan = [Stage::Latency, Stage::Bidirectional].map(|stage| (stage, SECOND * 10));
+    let mut app = running(&["berlin", "paris"], &plan, now);
+    measuring(&mut app, Stage::Bidirectional, SECOND * 10, now);
+    app.event(
+        &Event::StageFinished(result_of(Stage::Bidirectional)),
+        now + SECOND,
+    );
+    app.event(&ended(Outcome::Complete), now + SECOND);
+    for name in ["BERLIN", "PARIS"] {
+        for width in 60..120 {
+            let rows = rows_at(&mut app, now + SECOND, Rect::new(0, 0, width, 24));
+            let title = format!("Latency to {name} l");
+            assert!(
+                rows.iter().any(|row| row.contains(&title)),
+                "{width}: {rows:#?}"
+            );
+        }
+        press(&mut app, KeyCode::Char('l'), now + SECOND);
+    }
+}
+
+#[test]
 fn a_reply_track_draws_only_the_replies_it_has() {
     let now = Instant::now();
     let plan = [(Stage::Latency, SECOND * 4), (Stage::Download, SECOND * 10)];
