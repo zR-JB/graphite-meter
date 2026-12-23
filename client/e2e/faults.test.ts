@@ -24,7 +24,7 @@ async function measured(
 
 test("a restarted peer resumes the upload under a replacement receiver", async (page) => {
   await using oslo = await spawnPeer("Oslo");
-  const uploadMs = 4_000;
+  const uploadMs = 6_000;
   await openGroup(page, { duration: { uploadMs } }, frankfurt, oslo.server);
   await page.button("Start test").click();
   await measured(page, "upload", uploadMs);
