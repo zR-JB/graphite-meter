@@ -109,6 +109,8 @@ const UPRIGHT = [
   [390, 844],
 ] as const;
 const SIDEWAYS = [
+  [533, 320],
+  [540, 320],
   [568, 320],
   [640, 360],
   [740, 360],
@@ -140,7 +142,9 @@ async function figuresInView(
                 covered: shown
                   .filter((figure) => {
                     const box = figure.getBoundingClientRect();
-                    return !figure.contains(document.elementFromPoint(box.x + 20, box.bottom - 1));
+                    return !figure.contains(
+                      document.elementFromPoint(box.x + box.width / 2, box.bottom - 4),
+                    );
                   })
                   .map((figure) => figure.innerText),
                 crowded: [...card.querySelectorAll<HTMLElement>(".value-axis > *")]
@@ -163,11 +167,34 @@ test("stopping during download freezes elapsed time, and a rerun starts afresh a
   await open(page, home.url, {
     config: {
       stages: { bidirectional: true },
-      duration: { downloadMs: 3000, bidirectionalMs: 3000 },
+      duration: { latencyMs: 4000, downloadMs: 3000, bidirectionalMs: 3000 },
     },
   });
   await ready(page);
+  for (const [width, height] of SIDEWAYS) {
+    await page.setViewportSize({ width, height });
+    await expect
+      .poll(() =>
+        page
+          .locator(".quick-duration button, .stage-track .chip, .run-button")
+          .all((controls: HTMLElement[]) =>
+            controls
+              .filter((control) => {
+                const box = control.getBoundingClientRect();
+                return !control.contains(
+                  document.elementFromPoint(box.x + box.width / 2, box.bottom - 2),
+                );
+              })
+              .map((control) => control.innerText),
+          ),
+      )
+      .toEqual([]);
+  }
   await runButton(page, "Start test").click();
+  await expect(phase(page, "latency")).toHaveCount(1, { timeout: 10_000 });
+  await figuresInView(page, SIDEWAYS, ".facts dd");
+  await expect(phase(page, "latency")).toHaveCount(1);
+  await page.setViewportSize({ width: 390, height: 844 });
   await expect(phase(page, "download")).toHaveCount(1, { timeout: 10_000 });
   // The download's own rate, not the latency figure the dial hands over from.
   await expect(page.locator('.results .card[data-tone="download"] .headline .num')).toHaveText(
