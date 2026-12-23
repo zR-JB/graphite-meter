@@ -44,6 +44,9 @@
     & .card .strip {
       height: var(--plot-h);
     }
+    & .card.active > .line:empty {
+      display: none;
+    }
     & .card:is(.active, .complete)[data-tone="bidirectional"] {
       & .face {
         height: 20px;
@@ -57,7 +60,10 @@
         }
       }
       & .strip {
-        height: calc(var(--plot-h) - 20px - var(--space-1));
+        height: calc(var(--plot-h) - var(--space-2));
+      }
+      & .graph {
+        gap: var(--space-1);
       }
     }
     & .card .facts {
