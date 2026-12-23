@@ -336,5 +336,4 @@ export interface TestConfig {
   /** Saved selections: "auto", "protocol:<http1|http2|http3>", "transport:<kind>", "<origin>", "<origin>::wt[dg]". */
   transports: { throughputTarget: string; latencyTarget: string };
   adaptive: boolean;
-  visualization: { throughputMaxBytesPerSec: number | "auto" };
 }

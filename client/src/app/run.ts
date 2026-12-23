@@ -39,9 +39,9 @@ import { BucketSeries, ThroughputSeries } from "./series";
 const SESSION_MARGIN_MS = 60_000;
 const sessionMs = (config: TestConfig) =>
   totalMs(adaptWarmup(config, Number.POSITIVE_INFINITY)) + SESSION_MARGIN_MS;
-const LIVE: readonly (keyof TestConfig)[] = ["stages", "duration", "adaptive", "visualization"];
+const LIVE: readonly (keyof TestConfig)[] = ["stages", "duration", "adaptive"];
 
-function split(config: Partial<TestConfig>, now: readonly (keyof TestConfig)[] = LIVE) {
+function split(config: Partial<TestConfig>, now = LIVE) {
   const groups = Object.groupBy(Object.entries(config), ([key]) =>
     now.includes(key as keyof TestConfig) ? "live" : "later",
   );
@@ -468,14 +468,12 @@ export function createRun(env: RunEnvironment) {
     const runningNow = active;
     if (!valid({ ...upcoming.peek(), ...patch })) return false;
     if (preparing.peek() || runningNow) {
-      const { live, later } = split(patch, preparing.peek() ? ["visualization"] : LIVE);
+      const { live, later } = split(patch, preparing.peek() ? [] : LIVE);
       if (Object.keys(later).length) wait(later);
       patch = live;
     }
-    const keys = Object.keys(patch);
-    if (!keys.length) return true;
-    const changing = keys.some((key) => key !== "visualization");
-    if (runningNow && changing) {
+    if (!Object.keys(patch).length) return true;
+    if (runningNow) {
       const config = { ...preferences.config.peek(), ...patch };
       const { engine: current, rttMs, limit } = runningNow;
       const refuse = (message: string) => (refusal.set(message), false);
@@ -496,8 +494,8 @@ export function createRun(env: RunEnvironment) {
       }
       plan.set(current.plan);
     }
-    // A change to what Start would run lapses a refused or failed start; the gauge alone leaves it be.
-    if (changing && !queued.peek()) cancel();
+    // A change to what Start would run lapses a refused or failed start.
+    if (!queued.peek()) cancel();
     preferences.set({ config: { ...preferences.config.peek(), ...patch } });
     return true;
   }

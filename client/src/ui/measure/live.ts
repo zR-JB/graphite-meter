@@ -86,7 +86,6 @@ export function createLive(app: App) {
         combined: finishedPeak() ?? peaks().combined,
         running: run.running(),
       },
-      preferences.config().visualization.throughputMaxBytesPerSec,
       units(),
     );
     if (

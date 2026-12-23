@@ -27,7 +27,6 @@ export const CONFIG: TestConfig = {
   experimentalDatagramThroughput: false,
   transports: { throughputTarget: "auto", latencyTarget: "auto" },
   adaptive: true,
-  visualization: { throughputMaxBytesPerSec: "auto" },
 };
 
 export const page: PageConfig = {

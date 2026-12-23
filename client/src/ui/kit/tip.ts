@@ -7,7 +7,6 @@ type Text = string | (() => string);
 interface Entry {
   node: HTMLElement;
   text?: string;
-  explains: boolean;
   kind: Kind;
 }
 
@@ -55,7 +54,7 @@ function attach(entry: Entry) {
 
 function register(node: HTMLElement, kind: Kind) {
   const actionable = node.matches(ACTIONABLE);
-  const entry = { node, kind, text: "", explains: kind !== "clip" && !actionable };
+  const entry = { node, kind, text: "" };
   attach(entry);
   // Only remove a tab stop the tip itself gave this word.
   let gave = false;
@@ -108,7 +107,6 @@ let lastPointer = "";
 
 let anchoring: boolean | undefined;
 const anchored = () => (anchoring ??= CSS.supports("position-area", "block-start"));
-const explainOnClick = () => document.documentElement.dataset.explanations === "click";
 const warm = () => !!open || pageMs() < coolUntil;
 
 /** A plot's reading just closed: the next tip nearby answers a short rest. */
@@ -268,7 +266,7 @@ const hovers = (event: PointerEvent) => event.pointerType !== "touch";
 function settle(event: PointerEvent): void {
   if (!hovers(event) || event.buttons) return;
   const entry = find(event.target);
-  if (!entry || (entry.explains && explainOnClick())) return;
+  if (!entry) return;
   const { node } = entry;
   if (open?.node === node || clicked === node) return;
   const { clientX: x, clientY: y } = event;
@@ -299,21 +297,17 @@ function pointerdown(event: PointerEvent): void {
   endPress();
   const entry = find(event.target);
   if (!entry) return;
-  const { node, explains } = entry;
+  const { node } = entry;
   const direct = asks(entry);
   if (hovers(event)) {
     cancelRest();
     clicked = node;
-    const asked = explains && explainOnClick();
-    if (asked && direct && open?.node === node) return hide();
-    if (direct) return show(entry, asked);
-    hide();
-    if (!asked) return;
+    return direct ? show(entry) : hide();
   }
   const current = { node, x: event.clientX, y: event.clientY, timer: 0, opened: false };
   press = current;
   if (!direct && open?.node !== node)
-    // Not motion: a long press asks a control for its tip, with a mouse too once explanations wait to be asked.
+    // Not motion: a long press asks a control for its tip.
     current.timer = window.setTimeout(() => {
       show(entry, true);
       current.opened = open?.node === node;
@@ -432,7 +426,7 @@ const clippedText = (node: HTMLElement) =>
 
 export function lazyClip(node: HTMLElement) {
   node.dataset.clip = "";
-  attach({ node, kind: "clip", explains: false });
+  attach({ node, kind: "clip" });
 }
 
 const clipped = new WeakMap<Element, () => void>();

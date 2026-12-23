@@ -60,7 +60,9 @@ test.chrome(
     await expect(settings.getByRole("spinbutton", { name: "Download stage time" })).toHaveValue(
       "12 s",
     );
-    const loaded = settings.getByRole("group", { name: "Loaded interval" }).button("250 ms");
+    const loaded = settings
+      .getByRole("group", { name: "Latency during transfers" })
+      .button("250 ms");
     await loaded.click();
     await expect(loaded).toHaveAttribute("aria-pressed", "true");
   },
