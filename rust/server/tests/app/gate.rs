@@ -88,7 +88,7 @@ async fn an_http11_request_names_exactly_one_valid_host() {
 #[tokio::test]
 async fn only_mounted_http_routes_answer_cors_preflights() {
     let app = app(&ALL_LISTENERS);
-    let ui = "/preflight /probe /download /upload /upload/progress /lease /ws/ping /ws/progress /servers \
+    let ui = "/preflight /probe /download /upload /upload/progress /lease /ws/ping /ws/progress /ws/upload /servers \
               /upload/checkpoint";
     let h2 = "/probe /download /upload /upload/progress /lease /upload/checkpoint";
     let companion = "/probe /download /upload";

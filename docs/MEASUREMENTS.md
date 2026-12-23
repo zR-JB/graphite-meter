@@ -62,6 +62,10 @@ For HTTP/1.1 and paths with an unknown HTTP version, browser download lanes on a
 a 768 MiB budget for response bodies. Each lane requests another body when it consumes its share.
 The clock and byte counters keep running between requests.
 
+Over HTTP/1.1, Chromium uploads through a [WebSocket](../api/upload.md) per lane where the server offers one. Its data
+skips a copy through the browser process, so the same CPU sends more. The receiver counts its payload as it counts a
+POST body. Other browsers, other protocols and lanes whose socket does not open send POSTs.
+
 Concurrent browser POSTs on all servers share a separate request body budget. With up to 2 GiB of
 reported device memory the budget is 16 MiB, with up to 4 GiB it is 24 MiB, and above that it is
 256 MiB. If the device does not report its memory, the budget is 192 MiB. Browser memory also includes

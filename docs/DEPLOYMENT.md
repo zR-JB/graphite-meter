@@ -453,10 +453,10 @@ The examples above meet these. Check them for any other proxy.
   sign-in fails.
 - **No buffering.** Turn off request and response buffering, caching, compression, body size limits and bandwidth
   limits. `/upload/progress` must stream.
-- **WebSockets.** Allow upgrades on `/ws/ping` and `/ws/progress`.
+- **WebSockets.** Allow upgrades on `/ws/ping`, `/ws/progress` and `/ws/upload`.
 - **Timeouts.** Close idle upstream connections before the server does after 15 s.
 - **One backend.** Send every route to the same server and use its own sign-in instead of `forward_auth`.
-- **Logs.** Hide the query of `/auth/oidc/callback` and the `lease=` value on both WebSocket paths. Whoever has a
+- **Logs.** Hide the query of `/auth/oidc/callback` and the `lease=` value on the WebSocket paths. Whoever has a
   live lease can measure as that client.
 
 ## Server catalog

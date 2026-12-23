@@ -28,6 +28,7 @@
       "required": ["uploadCheckpoint", "maxStageMs", "throughput", "latency"],
       "properties": {
         "uploadCheckpoint": { "type": "boolean", "description": "The server answers POST /upload/checkpoint (upload.md)." },
+        "uploadSocket": { "type": "boolean", "description": "The server takes upload bytes at /ws/upload (upload.md). A server before 0.15.1 does not say." },
         "maxStageMs": {
           "type": "integer", "minimum": 1000, "maximum": 86400000,
           "description": "Longest stage a client may plan against this server."

@@ -91,6 +91,9 @@ pub struct ServerInfo {
 pub struct Capabilities {
     /// Fresh owner-checked receiver checkpoints are available.
     pub upload_checkpoint: bool,
+    /// `/ws/upload` takes upload bytes; a server before 0.15.1 does not say.
+    #[serde(default)]
+    pub upload_socket: bool,
     pub max_stage_ms: u64,
     #[serde(deserialize_with = "throughput_targets")]
     pub throughput: Vec<ThroughputTarget>,

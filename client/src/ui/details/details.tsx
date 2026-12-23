@@ -2,7 +2,7 @@
 import "./details.css";
 import type { App } from "../../app/app";
 import { protocolFromNextHop } from "../../engine/net/paths";
-import { describeStreams, feedSocket, needsPings } from "../../engine/net/streams";
+import { describeStreams, feedSocket, laneSocket, needsPings } from "../../engine/net/streams";
 import { activities } from "../../engine/run/schedule";
 import { ROLES, type Role } from "../../engine/types";
 import { For, Show } from "../../lib/dom";
@@ -124,6 +124,14 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
     const plan = server && throughput && discovery ? { server, discovery, throughput } : null;
     return describeStreams(runConfig().transferStreams, schedule(), plan);
   });
+  const dataSocket = () => {
+    const { discovery, throughput } = facts();
+    return (
+      !!discovery &&
+      throughput?.target.transport === "fetch-stream" &&
+      laneSocket(discovery.uploadSocket, throughput.fetch.protocol)
+    );
+  };
   const uploadFeed = () => {
     const shown = target("throughput");
     if (!shown) return unknown();
@@ -363,6 +371,9 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
             tip(TIP.forcedStreams),
             () => streams().aside,
           )}
+          <Show when={dataSocket}>
+            {() => fact("Upload data", () => TRANSPORT.websocket, tip(TIP.uploadData))}
+          </Show>
           {fact("Upload progress", uploadFeed, tip(TIP.uploadFeed))}
           <Show when={latencyNeeded}>
             {() =>

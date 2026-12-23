@@ -80,6 +80,10 @@ export const feedSocket = (discovery: PlanServer["discovery"]): boolean =>
     .get(discovery.origin)
     ?.targets.some(({ transport }) => transport === "websocket");
 
+/** HTTP/1.1 upload data rides WebSockets where the server takes them and the browser waits for their writes. */
+export const laneSocket = (offered: boolean, protocol: HttpProtocol): boolean =>
+  offered && !isMultiplexed(protocol) && "WebSocketStream" in globalThis;
+
 // Fill smaller requests first. A tie leaves spare slots to earlier servers and directions.
 function cap(lanes: Lanes[], available: number, by: "pool" | "lease"): void {
   const waiting = lanes.sort((a, b) => b.planned - a.planned);

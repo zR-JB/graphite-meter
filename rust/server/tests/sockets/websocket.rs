@@ -110,3 +110,71 @@ async fn a_progress_socket_carries_the_feed_from_ready_to_complete_and_a_refusal
     let mut refused = feed(&server, "forged").await;
     assert!(matches!(record(&mut refused).await, Record::Error { code, .. } if code == "invalid"));
 }
+
+/// A client's frame: its first byte, then `payload` under an all-zero mask.
+fn frame(first: u8, payload: &[u8]) -> Vec<u8> {
+    let mut frame = vec![first];
+    match payload.len() {
+        length @ 0..126 => frame.push(0x80 | length as u8),
+        length @ 126..0x1_0000 => {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(length as u16).to_be_bytes());
+        }
+        length => {
+            frame.push(0x80 | 127);
+            frame.extend_from_slice(&(length as u64).to_be_bytes());
+        }
+    }
+    frame.extend_from_slice(&[0; 4]);
+    frame.extend_from_slice(payload);
+    frame
+}
+
+#[tokio::test]
+async fn an_upload_socket_counts_payload_alone_and_closes_with_its_upload() {
+    let server = start(&[]).await;
+    let id = server.upload_id().await;
+    let mut client = server.connect().await;
+    let open = async || {
+        let stream = TcpStream::connect(server.address).await.unwrap();
+        let url = format!("ws://{}/ws/upload?id={id}", server.address);
+        client_async(url, stream).await.unwrap().0.into_inner()
+    };
+    let (mut stream, mut lingering) = (open().await, open().await);
+    lingering.write_all(&frame(0x82, &[7])).await.unwrap();
+    // One message in fragments of every length form with a ping between, its frames split across writes.
+    let wire = [
+        frame(0x02, &[1; 5]),
+        frame(0x89, b"ping"),
+        frame(0x00, &[2; 300]),
+        frame(0x00, &[]),
+        frame(0x80, &[3; 300_000]),
+        frame(0x88, &1000u16.to_be_bytes()),
+    ]
+    .concat();
+    for part in wire.chunks(70_001) {
+        stream.write_all(part).await.unwrap();
+        tokio::task::yield_now().await;
+    }
+    let mut closing = Vec::new();
+    stream.read_to_end(&mut closing).await.unwrap();
+    assert_eq!(closing, [0x88, 2, 3, 232]);
+
+    let mut unmasked = open().await;
+    unmasked.write_all(&[0x82, 1, 7]).await.unwrap();
+    let mut closing = Vec::new();
+    unmasked.read_to_end(&mut closing).await.unwrap();
+    assert_eq!(closing, [0x88, 2, 3, 234]);
+
+    client
+        .request(&format!("DELETE /upload/progress?id={id}"), "")
+        .await;
+    let mut rest = Vec::new();
+    lingering.read_to_end(&mut rest).await.unwrap();
+    assert!(rest.is_empty(), "finalizing cuts a socket still open");
+    let counters = client
+        .request(&format!("POST /upload/checkpoint?id={id}"), "")
+        .await;
+    let body = String::from_utf8(counters.body).unwrap();
+    assert!(body.starts_with(r#"{"bytes":300306,"#), "{body}");
+}

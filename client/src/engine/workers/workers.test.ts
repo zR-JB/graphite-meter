@@ -7,6 +7,7 @@ const GLOBALS = [
   "onmessage",
   "postMessage",
   "fetch",
+  "WebSocketStream",
   "WebTransport",
   "WebSocket",
   "location",
@@ -130,6 +131,7 @@ const DOWNLOAD = {
 const UPLOAD = {
   type: "upload",
   url: "https://peer.example/upload",
+  socket: null,
   request: RECIPE,
   streams: 1,
   maxPostBytes: 128 << 20,
@@ -307,6 +309,48 @@ test("upload POSTs grow past their turnaround, so one lane stays about 90 % busy
     const busy = steady.slice(0, -1).map(({ at, ms }, i) => ms / (steady[i + 1]!.at - at));
     for (const share of busy) expect(share, `${pathMs} ms, RTT ${rttMs}`).toBeGreaterThan(0.89);
   }
+});
+
+test("an upload fills its socket until a stop, and sends POSTs where none opens", async () => {
+  const messages: number[] = [];
+  let aborted = false;
+  const posts: string[] = [];
+  let opens = true;
+  const lane = await boot<LaneCommand>("./lane.ts", {
+    WebSocketStream: class {
+      closed = Promise.withResolvers<never>().promise;
+      opened = opens
+        ? Promise.resolve({
+            writable: new WritableStream<Uint8Array>({
+              write: async ({ length }) => {
+                messages.push(length);
+                await new Promise((resolve) => setTimeout(resolve, 10));
+              },
+              abort: () => void (aborted = true),
+            }),
+          })
+        : Promise.reject(new Error("refused"));
+    },
+    fetch: async (url: string) => {
+      posts.push(url);
+      return new Response("no", { status: 429 });
+    },
+  });
+  lane.send({ ...UPLOAD, socket: "wss://peer.example/ws/upload" });
+  await elapse(1_000);
+  lane.send({ type: "stop" });
+  await elapse(20);
+  expect(aborted).toBe(true);
+  expect(messages[0]).toBe(64 * 1024);
+  expect(messages.at(-1)).toBeGreaterThan(messages[0]!);
+  expect(lane.posted.at(-1)).toEqual({ type: "stopped" });
+  expect(posts).toEqual([]);
+
+  opens = false;
+  lane.send({ ...UPLOAD, socket: "wss://peer.example/ws/upload" });
+  await elapse(20);
+  expect(posts).toEqual([UPLOAD.url]);
+  expect(lane.posted.at(-1)).toMatchObject({ type: "ended", ending: { reason: "client-limit" } });
 });
 
 test("a session's stop finalizes its upload id, then acknowledges on the terminal record or after 1 s", async () => {

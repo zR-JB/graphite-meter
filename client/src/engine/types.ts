@@ -81,6 +81,7 @@ export interface Discovery {
   engineVersion: string;
   server: { name: string; location?: string };
   maxStageMs: number;
+  uploadSocket: boolean;
   maxMeasurements: number;
   /** The origin that answered the preflight, and the protocol the browser used for it. */
   origin: string;

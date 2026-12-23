@@ -1,6 +1,13 @@
 // One server's resources for one stage; a failure or ended sign-in reaches the run once.
 import { ROUTES } from "../../protocol/routes";
-import { BROWSER_POOL, feedSocket, isGecko, isMultiplexed, needsPings } from "../net/streams";
+import {
+  BROWSER_POOL,
+  feedSocket,
+  isGecko,
+  isMultiplexed,
+  laneSocket,
+  needsPings,
+} from "../net/streams";
 import {
   CADENCE_MS,
   SignInRequired,
@@ -356,9 +363,16 @@ class Stage implements StageResources {
                 timed: this.#timed,
                 until: this.#untilMs,
               };
+            const socket = laneSocket(
+              server.discovery.uploadSocket,
+              server.throughput.fetch.protocol,
+            )
+              ? auth.socket(`${target.origin.replace(/^http/, "ws")}${ROUTES.wsUpload}?${query}`)
+              : null;
             return {
               type: "upload",
               url,
+              socket,
               request,
               streams: count,
               maxPostBytes: maxBodyBytes.up,
