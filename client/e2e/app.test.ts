@@ -166,11 +166,22 @@ async function figuresInView(
                     );
                   })
                   .map((figure) => figure.innerText),
-                crowded: [...card.querySelectorAll<HTMLElement>(".value-axis > *")]
+                crowded: [
+                  ...card.querySelectorAll<HTMLElement>(
+                    ".value-axis > *, .facts dt, .facts .figure",
+                  ),
+                ]
                   .filter((label) => label.checkVisibility({ visibilityProperty: true }))
                   .map((label) => label.getBoundingClientRect())
                   .some((a, i, all) =>
-                    all.some((b, j) => j > i && a.top < b.bottom && b.top < a.bottom),
+                    all.some(
+                      (b, j) =>
+                        j > i &&
+                        a.top < b.bottom &&
+                        b.top < a.bottom &&
+                        a.left < b.right &&
+                        b.left < a.right,
+                    ),
                   ),
               };
             }),
