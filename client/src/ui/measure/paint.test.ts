@@ -60,7 +60,7 @@ test("a queued resize never paints or restarts after its view is disposed", asyn
   expect(draws).toBe(0);
 });
 
-test("painters on a beat draw together on the frame after it moves, and every 250 ms without it", () => {
+test("painters on a beat draw together on the page's frame after it moves, and at most 300 ms apart without it", () => {
   let beat = 0;
   const views: number[][] = [[], []];
   const [, dispose] = scope(() => {
@@ -77,7 +77,7 @@ test("painters on a beat draw together on the frame after it moves, and every 25
   beat++;
   tick(1033);
   tick(1050);
-  for (let now = 1067; now <= 1300; now += 16.5) tick(now);
-  for (const drawn of views) expect(drawn).toEqual([1000, 1033, 1298]);
+  for (let now = 1067; now <= 1400; now += 16.5) tick(now);
+  for (const drawn of views) expect(drawn).toEqual([1000, 1100, 1397]);
   dispose();
 });

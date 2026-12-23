@@ -311,8 +311,10 @@ export function Dial(props: {
     art.append(path);
     return { art, path, from: i * SECTOR_DEG, end: NaN };
   });
+  const ripple = (<span class="ripple" />) as HTMLElement;
   const head = (
     <div class="live-head">
+      {ripple}
       <span class="dial-pin" />
     </div>
   ) as HTMLElement;
@@ -432,7 +434,7 @@ export function Dial(props: {
   });
 
   // One ring per idle reply, never two at once: a steady link is seen to answer, a stalled one holds still.
-  let beating = false;
+  let ring: Animation | undefined;
   const reply = computed(() => {
     if (phase() === "latency")
       return live.buckets().findLast((bucket) => bucket.medianRttMs !== null)?.startT ?? null;
@@ -442,17 +444,11 @@ export function Dial(props: {
       : null;
   });
   effect(() => {
-    if (reply() === null || beating || !motion.peek()) return;
-    beating = true;
-    const ripple = document.createElement("span");
-    ripple.className = "ripple";
-    const done = () => {
-      ripple.remove();
-      beating = false;
-    };
-    ripple.addEventListener("animationend", done);
-    ripple.addEventListener("animationcancel", done);
-    head.prepend(ripple);
+    if (reply() === null || ring?.playState === "running" || !motion.peek()) return;
+    ring = ripple.animate(
+      { scale: [1, 2.2], opacity: [0.32, 0] },
+      { duration: 1_100, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+    );
   });
 
   const planning = computed(() => hero.shown().key === "plan");

@@ -20,10 +20,11 @@ const pace = (gapMs: number, rest: true | number) => {
   return {
     /** What a painter asks for between two draws. */
     rest,
-    draws(now: number) {
-      if (now !== at && now >= at && now - at < gapMs) return false;
+    /** False on a frame that draws, else what to ask for until the next that does. */
+    waits(now: number): false | true | number {
+      if (now !== at && now >= at && now - at < gapMs) return rest === true || at + rest - now;
       at = now;
-      return true;
+      return false;
     },
   };
 };
@@ -31,18 +32,20 @@ const pace = (gapMs: number, rest: true | number) => {
 const smooth = pace(15.5, true);
 /** At most ~30 fps, for what only drifts. A request between two display ticks gets the earlier one, so the rest ends just past the second. */
 export const drift = pace(31, 34);
+/** Ten frames a second for all that repaints the page, on the same ones; between them only layers move. */
+export const page = pace(96, 101);
 
 let beatAt = Number.NEGATIVE_INFINITY;
 let beatSeen: number | null = null;
 let beaten = Number.NEGATIVE_INFINITY;
 let onBeat = true;
 
-/** Whether a frame draws views on `beat`, decided once a frame so far-apart views change together: after it moves, else every 250 ms. */
+/** Whether a frame draws views on `beat`, decided once a frame so far-apart views change together: the page's next after it moves, else every 250 ms. */
 export function beatFrame(now: number, beat: number | null): boolean {
   if (beat === null) return true;
   if (now !== beatAt) {
     beatAt = now;
-    onBeat = beat !== beatSeen || now < beaten || now - beaten >= BEAT_GAP_MS;
+    onBeat = !page.waits(now) && (beat !== beatSeen || now < beaten || now - beaten >= BEAT_GAP_MS);
     if (onBeat) [beatSeen, beaten] = [beat, now];
   }
   return onBeat;
@@ -68,8 +71,9 @@ export function painter(
     return untrack(() => draw(now));
   };
   const frame = (now: number) => {
-    if (!at.draws(now)) return true;
-    if (beat && !beatFrame(now, beat()) && !due) return at.rest;
+    const wait = at.waits(now);
+    if (wait) return wait;
+    if (beat && !beatFrame(now, beat())) return at.rest;
     const next = paint(now);
     if (next === false) stop = null;
     return next === true ? at.rest : next;

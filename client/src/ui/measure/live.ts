@@ -13,7 +13,7 @@ import {
   type Stage,
   type TransferStage,
 } from "../../engine/run/schedule";
-import { nextFrame, pageMs } from "../../lib/frame";
+import { animate, pageMs } from "../../lib/frame";
 import { Glide } from "../../lib/motion";
 import { batch, computed, effect, onCleanup, signal, untrack, type Read } from "../../lib/signal";
 import type { RateUnits } from "../../view/format";
@@ -22,6 +22,7 @@ import { stageState, type StageFacts, type StageState } from "../../view/words";
 import { selectedServers } from "../kit/scope";
 import { cardLine, shownEvidence } from "./cards-model";
 import { resultArcs } from "./dial-model";
+import { page } from "./paint";
 
 /** How often a running card's facts and the byte counts read; sooner they would only flicker. */
 const TALLY_MS = 250;
@@ -185,7 +186,7 @@ export function createLive(app: App) {
     const id = focus();
     return id ? run.latency(id) : null;
   });
-  // A late reply revises a closed bucket hundreds of times a second, so views follow the series at most once a frame.
+  // A late reply revises a closed bucket hundreds of times a second, so views follow the series on the page's frames.
   const bucketFrame = signal(0);
   let bucketPending: (() => void) | null = null;
   onCleanup(() => bucketPending?.());
@@ -193,9 +194,12 @@ export function createLive(app: App) {
     series()?.version();
     untrack(() => {
       if (!bucketPending)
-        bucketPending = nextFrame(() => {
+        bucketPending = animate((now) => {
+          const wait = page.waits(now);
+          if (wait) return wait;
           bucketPending = null;
           bucketFrame.set(bucketFrame.peek() + 1);
+          return false;
         });
     });
   });

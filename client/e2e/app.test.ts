@@ -43,9 +43,15 @@ test("an HTTP/1.1 and WebSocket run is saved and listed after reload", async (pa
         cards.map((card) => card.textContent?.replace(/\s+/g, " ").trim()),
       );
   const replies = (root: string) =>
-    page.locator(`${root} .card[data-tone="latency"] .track line.reply:not(.reply-cursor)`);
-  const count = await replies(".results").count();
-  expect(count).toBeGreaterThan(0);
+    page.locator(`${root} .card[data-tone="latency"] .track .reply:not(.reply-cursor)`).all(
+      (bars: Element[]) =>
+        bars
+          .map((bar) => bar.getAttribute("d"))
+          .join("")
+          .split("M").length - 1,
+    );
+  const count = await replies(".results");
+  expect(count).toBeGreaterThan(1);
   const live = await readouts(".results");
   expect(live.length).toBeGreaterThan(0);
   await page.getByRole("switch", { name: /^Latency stage/ }).click();
@@ -55,7 +61,7 @@ test("an HTTP/1.1 and WebSocket run is saved and listed after reload", async (pa
   await page.goto(`${home.http}/#/history/${saved.id}`);
   await expect(page.locator(".detail-pane .card")).toHaveCount(live.length);
   expect(await readouts(".detail-pane")).toEqual(live);
-  await expect(replies(".detail-pane")).toHaveCount(count);
+  expect(await replies(".detail-pane")).toBe(count);
   await expect(page.locator(".detail-pane .head-facts")).toContainText(
     new RegExp(`Transferred\\s*${transferred}`),
   );

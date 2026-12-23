@@ -18,7 +18,7 @@ import {
 import { STAGE } from "../../view/words";
 import { latencyCeilingMs } from "../../view/scales";
 import { CARDS } from "./copy";
-import { drift, inView, measure, painter, scrub, setAttr, svg } from "./paint";
+import { drift, inView, measure, page, painter, scrub, setAttr, svg } from "./paint";
 import {
   columnsFor,
   Lane,
@@ -30,8 +30,6 @@ import {
 
 const TOP_PAD = 3;
 const GAP = 10;
-/** The curve is drawn anew this often; its head and the line to it move every frame between. */
-const CURVE_MS = 100;
 /** Finished columns settle in groups of this many into the still part of the curve, so only its newest part repaints. */
 const GROUP = 16;
 
@@ -92,12 +90,17 @@ export function StageGraph(props: StripProps): HTMLElement {
   };
 
   // The track holds the idle median's dashed line, one bar per joined bucket and the cursor.
+  // The bars share paths: an inserted element makes the browser restyle the page through its :has() rules.
   const track = (<div class={trackOnly ? "track full" : "track"} />) as HTMLElement;
   const trackArt = svg("svg", "art");
   trackArt.setAttribute("aria-hidden", "true");
   const median = svg("line", "reply-median");
+  const replies = svg("path", "reply");
+  const newest = svg("path", "reply newest");
+  const over = svg("path", "reply-over");
+  const read = svg("path", "reply reply-cursor");
   const trackCursor = svg("line", "cursor");
-  trackArt.append(median, trackCursor);
+  trackArt.append(median, replies, newest, over, trackCursor, read);
   track.append(trackArt);
   shown(median, false);
   shown(trackCursor, false);
@@ -151,7 +154,6 @@ export function StageGraph(props: StripProps): HTMLElement {
       dot: circle("cursor-dot", 3.5),
       bins: new Lane(),
       drawn: -1,
-      drawnAt: 0,
       end: [0, 0] as readonly [number, number],
     };
   });
@@ -305,38 +307,15 @@ export function StageGraph(props: StripProps): HTMLElement {
     </div>
   ) as HTMLElement;
 
-  // Each reply bar spans its group's fastest to slowest reply on a whole pixel, clamped under an arrowhead past the top; only changes are written.
-  type Mark = {
-    line: SVGLineElement;
-    over?: SVGPathElement;
-    x?: number;
-    low?: number;
-    high?: number;
-  };
-  const marks: Mark[] = [];
-  const drawBar = (mark: Mark, bar: ReplyBar, h: number, top: number, cursor = false) => {
-    const at = Math.round(x(bar.t));
+  // Each reply bar spans its group's fastest to slowest reply on a whole pixel, clamped under an arrowhead past the top.
+  const barPath = (bar: ReplyBar) => {
+    const h = trackSize().height;
+    const top = latencyTop() || 1;
     const low = trackY(bar.lo, h, top);
     const high = Math.min(trackY(bar.hi, h, top), low - 1.5);
-    const clamped = !cursor && bar.hi > top;
-    if (mark.x === at && mark.low === low && mark.high === high && !!mark.over === clamped) return;
-    if (mark.x !== at) {
-      mark.line.setAttribute("x1", String(at));
-      mark.line.setAttribute("x2", String(at));
-      mark.x = at;
-    }
-    setAttr(mark.line, "y1", fixed(low));
-    setAttr(mark.line, "y2", fixed(high));
-    mark.low = low;
-    mark.high = high;
-    if (clamped) {
-      if (!mark.over) mark.line.after((mark.over = svg("path", "reply-over")));
-      setAttr(mark.over, "d", `M${at - 2.5} 5.5L${at} 0.5L${at + 2.5} 5.5Z`);
-    } else if (mark.over) {
-      mark.over.remove();
-      mark.over = undefined;
-    }
+    return `M${Math.round(x(bar.t))} ${fixed(low)}V${fixed(high)}`;
   };
+  let grown: number | undefined;
   effect(() => {
     const { width: w, height: h } = trackSize();
     trackArt.setAttribute("width", String(w));
@@ -356,17 +335,20 @@ export function StageGraph(props: StripProps): HTMLElement {
       setAttr(median, "y1", y);
       setAttr(median, "y2", y);
     }
-    list.forEach((bar, index) => {
-      const mark = (marks[index] ??= {
-        line: trackArt.insertBefore(svg("line", "reply"), trackCursor),
-      });
-      drawBar(mark, bar, h, top);
-    });
-    while (marks.length > list.length) {
-      const extra = marks.pop()!;
-      extra.line.remove();
-      extra.over?.remove();
-    }
+    const last = list.at(-1);
+    setAttr(replies, "d", list.slice(0, -1).map(barPath).join(""));
+    setAttr(newest, "d", last ? barPath(last) : "");
+    setAttr(
+      over,
+      "d",
+      list
+        .filter((bar) => bar.hi > top)
+        .map((bar) => Math.round(x(bar.t)))
+        .map((at) => `M${at - 2.5} 5.5L${at} 0.5L${at + 2.5} 5.5Z`)
+        .join(""),
+    );
+    if (trackOnly && last && last.t0 !== grown) newest.getAnimations()[0]?.play();
+    grown = last?.t0;
   });
 
   // The readout is a plate beside the cursor on a side it fits, in the half of the plot the curve leaves free.
@@ -431,8 +413,6 @@ export function StageGraph(props: StripProps): HTMLElement {
   });
 
   // The reading marks a dot on each lane's curve and its reply bar drawn over the track.
-  const replyMark: Mark = { line: svg("line", "reply reply-cursor") };
-  trackArt.append(replyMark.line);
   effect(() => {
     const now = reading();
     lanes.forEach(({ dot, index }) => {
@@ -442,8 +422,7 @@ export function StageGraph(props: StripProps): HTMLElement {
       setAttr(dot, "cx", fixed(now.x));
       setAttr(dot, "cy", fixed(rateY(value, props.ceiling() || 1, plotSize().height, index)));
     });
-    shown(replyMark.line, !!now?.bar);
-    if (now?.bar) drawBar(replyMark, now.bar, trackSize().height, latencyTop() || 1, true);
+    setAttr(read, "d", now?.bar ? barPath(now.bar) : "");
   });
   effect(() => {
     const focus = cursor();
@@ -562,10 +541,9 @@ export function StageGraph(props: StripProps): HTMLElement {
       while (n && bins.t[n - 1]! >= t) n--;
       const rate =
         leading && n && bins.line[n - 1] === current ? leading.rate(plot.direction, now) : null;
-      const rests = leading && moving && now - plot.drawnAt < CURVE_MS;
-      if (dirty || (plot.drawn !== n && !rests)) {
+      // The curve grows on the page's frames; its head and the line to it move every frame between.
+      if (dirty || (plot.drawn !== n && !(leading && moving && page.waits(now)))) {
         plot.drawn = n;
-        plot.drawnAt = now;
         curve(plot, n, h, ceiling, !!leading);
       }
       lead.hidden = dot.hidden = rate === null;
