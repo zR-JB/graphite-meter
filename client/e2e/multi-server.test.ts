@@ -92,9 +92,19 @@ test("the server whose latency shows at Start keeps the saved focus", async (pag
   const [first, second] = await Promise.all(
     ["Oslo", "Lisbon"].map(async (name) => page.resources.use(await spawnPeer(name)).server),
   );
+  await page.setViewportSize({ width: 568, height: 320 });
   await openGroup(page, { duration: { latencyMs: 3000 }, ...latencyOnly }, first!, second!);
   const scope = page.getByRole("combobox", { name: "Show latency to" });
+  await expect
+    .poll(() =>
+      scope.evaluate((picker: HTMLElement) => {
+        const { x, y, width, height } = picker.getBoundingClientRect();
+        return picker.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      }),
+    )
+    .toBe(true);
   await scope.fill(second!.id);
+  await page.setViewportSize({ width: 1280, height: 800 });
   await expect(page.locator(".gauge-unit", { hasText: ` to ${second!.name}` })).toBeVisible();
   await openSettings(page);
   const [ring, start, settings] = await page.evaluate((name) => {

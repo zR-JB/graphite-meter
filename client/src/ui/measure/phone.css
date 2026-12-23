@@ -401,6 +401,41 @@
     & .setup-stages {
       order: 0;
     }
+    &:has(.setup-list) {
+      --key-height: var(--hit);
+      --face-h: 100%;
+      height: 100%;
+      min-height: calc(4 * var(--target-h) + var(--space-6) + var(--key-height));
+      contain: size;
+      grid-template-areas: "dial stages" "server stages" "server key";
+      grid-template-rows: minmax(112px, 1fr) minmax(0, auto) var(--key-height);
+      row-gap: var(--space-2);
+      & .gauge-face {
+        min-height: 0;
+      }
+      & .setup {
+        display: contents;
+      }
+      & .setup-stages {
+        align-self: center;
+      }
+      & .setup-server {
+        display: grid;
+        grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+        min-height: 0;
+        & h3 {
+          display: none;
+        }
+        & .setup-row {
+          gap: var(--space-1);
+        }
+      }
+      & .setup-list {
+        align-self: center;
+        min-height: min(100%, 2 * var(--target-h));
+        max-height: round(down, 100%, var(--target-h));
+      }
+    }
   }
   .wide.tablet .instrument {
     grid-template-columns: minmax(222px, 39%) minmax(0, 1fr);
