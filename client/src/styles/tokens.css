@@ -290,6 +290,10 @@
 [data-tone] {
   --tone-line: color-mix(in oklab, var(--tone) 38%, var(--border));
   --tone-wash: color-mix(in oklab, var(--tone) 14%, transparent);
+  --tone-fill: light-dark(
+    color-mix(in oklab, var(--tone) 6%, var(--workspace)),
+    color-mix(in oklab, var(--tone) 11%, var(--workspace))
+  );
   --tone-band: color-mix(in oklab, var(--tone) 36%, var(--surface-1));
   /* A light page needs more text in the mix for small type to keep 4.5:1 on a wash. */
   --tone-ink: light-dark(
