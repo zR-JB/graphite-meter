@@ -75,6 +75,7 @@ pub async fn interactive(
     let mut frame = pin!(tokio::time::sleep_until(painted.into()));
     let mut scheduled = true;
     let (mut changed, mut resized) = (true, true);
+    let mut held = None;
     loop {
         let (mut effects, mut paint, mut from_input, mut ticked) =
             (Vec::new(), false, false, false);
@@ -85,7 +86,12 @@ pub async fn interactive(
                 effects = app.signal(status);
                 paint = true;
             }
-            event = input.next() => {
+            event = async {
+                match held.take() {
+                    Some(event) => Some(event),
+                    None => input.next().await,
+                }
+            } => {
                 from_input = true;
                 take_input(&mut app, event, Instant::now(), &mut effects, &mut paint, &mut resized);
             }
@@ -109,6 +115,11 @@ pub async fn interactive(
                     break;
                 }
                 match poll_fn(|cx| Poll::Ready(input.as_mut().poll_next(cx))).await {
+                    // A press or the wheel lands on what is drawn, so it waits for this batch's frame.
+                    Poll::Ready(Some(event @ Input::Mouse(_))) if immediate(&event) => {
+                        held = Some(event);
+                        break;
+                    }
                     Poll::Ready(event) => {
                         take_input(&mut app, event, now, &mut effects, &mut paint, &mut resized);
                     }
@@ -169,6 +180,17 @@ pub async fn interactive(
     }
 }
 
+fn immediate(event: &Input) -> bool {
+    match event {
+        Input::Mouse(mouse) => !matches!(
+            mouse.kind,
+            MouseEventKind::Moved | MouseEventKind::Drag(_) | MouseEventKind::Up(_)
+        ),
+        Input::Key(key) => key.kind != KeyEventKind::Release,
+        _ => true,
+    }
+}
+
 fn take_input(
     app: &mut App,
     event: Option<Input>,
@@ -177,14 +199,7 @@ fn take_input(
     paint: &mut bool,
     resized: &mut bool,
 ) {
-    *paint |= match &event {
-        Some(Input::Mouse(mouse)) => !matches!(
-            mouse.kind,
-            MouseEventKind::Moved | MouseEventKind::Drag(_) | MouseEventKind::Up(_)
-        ),
-        Some(Input::Key(key)) => key.kind != KeyEventKind::Release,
-        _ => true,
-    };
+    *paint |= event.as_ref().is_none_or(immediate);
     *resized |= matches!(&event, Some(Input::Resize(..)));
     match event {
         Some(event) => effects.extend(app.input(event, now)),

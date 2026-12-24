@@ -85,6 +85,15 @@ fn ctrl_c_during_a_run_exits_130() {
     assert!(session.restored);
 }
 
+#[test]
+fn a_press_queued_behind_the_settings_key_never_reaches_the_start_key_they_cover() {
+    let Some(session) = drive("covered") else {
+        return;
+    };
+    assert_eq!(session.keys, 2, "{:?}", session.text);
+    assert!(!session.text.contains("\x1b]9;4;3\x07"), "a test started");
+}
+
 /// The unanswered background query holds the report for 2 s in raw mode, so it cannot exit by itself meanwhile.
 #[cfg(target_os = "linux")]
 #[test]

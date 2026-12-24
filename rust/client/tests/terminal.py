@@ -1,6 +1,6 @@
 """Drive the client binary in the working directory through a pseudo-terminal.
 
-    python3 terminal.py quit|interrupt|signals|query PORT
+    python3 terminal.py quit|interrupt|covered|signals|query PORT
 
 Prints the exit status, the client's output and whether the terminal echoes again as JSON; signals adds the seconds
 from SIGTERM to the exit.
@@ -23,13 +23,14 @@ ANSWER = b"\x1b]11;rgb:0000/0000/0000\x1b\\\x1b[?62;22c"
 MODES = {
     "quit": ([], [(FRAME, (14, 50)), (b"Enlarge", (24, 80)), (b"Start", b"q")], {}),
     "interrupt": ([], [(FRAME, b"r"), (PREPARING, b"\x03")], {"TERM_PROGRAM": "ghostty"}),
+    "covered": ([], [(b"Start", b"s\x1b[<0;12;19M"), (b"\x1b[?2026l", b"\x03")], {"TERM_PROGRAM": "ghostty"}),
     "signals": (["--report"], [], {}),
     "query": (["--report"], [(QUERY, b"\x03")], {}),
 }
 
 mode, port = sys.argv[1], int(sys.argv[2])
 if mode not in MODES or not 0 < port <= 65535:
-    raise SystemExit("usage: terminal.py quit|interrupt|signals|query PORT")
+    raise SystemExit("usage: terminal.py quit|interrupt|covered|signals|query PORT")
 arguments, keys, named = MODES[mode]
 master, slave = pty.openpty()
 termios.tcsetwinsize(slave, (24, 100))
