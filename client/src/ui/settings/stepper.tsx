@@ -40,8 +40,7 @@ export function Stepper(
   const { field: name } = props;
   const count = name === "streams";
   const [min, ceiling] = count ? ([1, MAX_STREAMS] as const) : DURATION_LIMITS[name];
-  const max =
-    props.field === "streams" || props.field === "warmupMs" ? () => ceiling : props.stageLimitMs;
+  const max = props.field === "streams" ? () => ceiling : props.stageLimitMs;
   const clamp = (value: number) => Math.min(max(), Math.max(min, value));
   const unit = count ? 1 : 1000;
   const text = computed(() => (count ? String(props.value()) : fmtStageTime(props.value())));

@@ -6,13 +6,12 @@ import { fmtStageTime, parseDuration } from "../../view/format";
 export type Preset = keyof typeof DURATION_PRESETS;
 export const PRESETS = Object.keys(DURATION_PRESETS) as Preset[];
 export type Direction = 1 | -1;
-export type Field = "streams" | keyof TestConfig["duration"];
+export type Field = "streams" | Exclude<keyof TestConfig["duration"], "warmupMs">;
 const KEYS = Object.keys(DURATION_LIMITS) as (keyof TestConfig["duration"])[];
 
 /** A stage's step grows with its time and is chosen from the value being left, so 10 s steps down by 0.5 s and up by 1 s. */
 function step(field: Field, ms: number, direction: Direction): number {
   if (field === "streams") return 1;
-  if (field === "warmupMs") return 100;
   const from = direction < 0 ? ms - 1 : ms;
   if (from < 10_000) return 500;
   if (from < 60_000) return 1_000;

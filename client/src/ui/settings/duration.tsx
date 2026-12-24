@@ -2,7 +2,6 @@
 import { DURATION_PRESETS } from "../../app/preferences";
 import type { App } from "../../app/app";
 import type { Stage } from "../../engine/run/schedule";
-import type { TestConfig } from "../../engine/types";
 import { For, Show } from "../../lib/dom";
 import { batch, computed, type Signal } from "../../lib/signal";
 import { compactTime, fmtDuration, fmtStageTime } from "../../view/format";
@@ -13,18 +12,18 @@ import { Roll } from "../kit/roll";
 import { Segments } from "../kit/segments";
 import { Switch } from "../kit/switch";
 import { tip } from "../kit/tip";
-import { PRESETS, presetOf, type Preset } from "./model";
+import { type Field, PRESETS, presetOf, type Preset } from "./model";
 import type { Edits } from "./settings";
 import { Stepper } from "./stepper";
 import { disclosure, Unfold } from "./unfold";
 
-type DurationKey = keyof TestConfig["duration"];
+type StageField = Exclude<Field, "streams">;
 const CHOICES = [...PRESETS, "custom" as const];
 const NAME = { short: "Short", medium: "Medium", long: "Long", custom: "Custom" } as const;
 
 function StageStepper(props: {
   app: App;
-  field: DurationKey;
+  field: StageField;
   label: string;
   edit?: (change: () => boolean) => boolean;
 }) {
@@ -148,7 +147,7 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits:
       }}
     />
   );
-  const stepper = (field: DurationKey, label: string) => (
+  const stepper = (field: StageField, label: string) => (
     <StageStepper app={app} field={field} label={label} edit={edit} />
   );
   const stageRow = (stage: Stage) => (
