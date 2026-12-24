@@ -88,9 +88,14 @@ export function mountConsole(
       offset =
         from - centre + offset * (1 - (slides[0]?.effect!.getComputedTiming().progress ?? 1));
       for (const running of slides) running.cancel();
-      slides = [...frame.querySelectorAll(":scope > .stage")].map((stage) =>
+      const started = [...frame.querySelectorAll(":scope > .stage")].map((stage) =>
         stage.animate({ translate: [`${offset}px`, "0px"] }, SLIDE),
       );
+      slides = started;
+      // A kept animation would keep the stage of a view the user has left.
+      started[0]!.onfinish = () => {
+        if (slides === started) slides = [];
+      };
     });
 
     const toast = views.toast(shell) as HTMLElement;
