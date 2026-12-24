@@ -79,6 +79,9 @@ export function mountConsole(
       }`;
     });
 
+    const toast = views.toast(shell) as HTMLElement;
+    effect(() => toast.style.setProperty("--docked", `${ctl.docks().right.column}px`));
+
     const { away } = shell;
     const previous = computed(
       () => app.run.preparation() === "failed" && app.run.phase() !== "idle",
@@ -141,7 +144,7 @@ export function mountConsole(
         <ShortcutHints app={app} shell={shell} />
       </footer>,
       sheet(app, ctl, "details", "Details", () => views.details(shell)),
-      views.toast(shell),
+      toast,
       <Announcements />,
       <ConfirmDialog
         open={ctl.reset.open}

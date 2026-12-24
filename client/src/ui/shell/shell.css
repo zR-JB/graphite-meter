@@ -147,11 +147,8 @@
     overscroll-behavior: contain;
     transition: translate var(--dur-sheet) var(--ease-out-head);
     /* Even unused anchors make a moving stage lay out on every frame. */
-    &:has(~ .phase-toast:is(.visible, .leaving)) {
-      anchor-name: --stage;
-    }
     :root:not([data-layout="flyout"]) &:not(:has(:popover-open)) {
-      & :is([popovertarget], .run-keys) {
+      & :is(.run-keys, .view-trigger, [popovertarget^="duration-"]) {
         anchor-name: none !important;
       }
       & [popover] {
