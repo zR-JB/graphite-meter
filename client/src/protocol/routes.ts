@@ -10,6 +10,7 @@ export const ROUTES = {
   lease: "/lease",
   ping: "/ws/ping",
   wsProgress: "/ws/progress",
+  wsUpload: "/ws/upload",
   wtDownload: "/wt/download",
   wtUpload: "/wt/upload",
   wtPing: "/wt/ping",

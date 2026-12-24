@@ -55,6 +55,24 @@ before its first byte, ends with an `invalid` error record. A displaced ID stays
 refused for two minutes after displacement. A WebTransport lane refused after the session opened gets its `error`
 record on a new server stream. The shared classifications are in [refusal codes](refusals.txt).
 
+## Upload socket
+
+With `GM_UPLOAD_SOCKET=true`, the server advertises `uploadSocket: true` and accepts
+`GET /ws/upload?id=...` on HTTP/1.1. The browser may upgrade on a verified HTTP/1.1
+throughput origin that also offers WebSockets. A proxy must forward the upgrade.
+Without the capability or if the connection fails to open, the browser uses POST.
+The terminal client always uses the existing HTTP or WebTransport data paths.
+
+The handshake uses the ping socket's lease and origin rules plus the upload's
+ID, owner and lane checks. Each socket is one data lane. Send masked binary
+messages up to 1 MiB each, optionally fragmented. The receiver counts payload
+bytes as they arrive, including partial frames. Headers, control frames and
+queued client bytes contribute nothing. Checkpoints, progress and finalization
+use the same aggregate as POST. Finalization cuts outstanding socket lanes.
+
+This is experimental. It can reduce browser CPU on fast links at the cost of
+more server work. Some browsers also send more slowly. Keep POST as the default.
+
 ## Lifetime and capacity
 
 An unused upload ID expires two minutes after minting. Minting alone reserves no

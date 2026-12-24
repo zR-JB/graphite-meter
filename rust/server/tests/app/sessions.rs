@@ -188,3 +188,22 @@ async fn a_progress_socket_presenting_the_lease_attaches_its_feed() {
     let opened = outcome(&app, Endpoint::H1Tls, "192.0.2.1", open).await;
     assert!(matches!(opened, Outcome::WebSocket(_, Socket::Feed(..))));
 }
+
+#[tokio::test]
+async fn an_upload_socket_requires_its_owners_lease_and_origin() {
+    let app = auth_app(&[("GM_UPLOAD_SOCKET", "true")]);
+    let owner = upload_lease(&app, &operator(&app)).await;
+    let sibling = upload_lease(&app, &operator(&app)).await;
+    let path = |token: &str| format!("/ws/upload?id={}&lease={token}", owner.uploads[0]);
+    let open = || websocket(&path(&owner.token), PUBLIC);
+    let joined = outcome(&app, Endpoint::H1Tls, "192.0.2.1", open()).await;
+    assert!(matches!(joined, Outcome::WebSocket(_, Socket::Upload(..))));
+    drop(joined);
+    let foreign = tls(&app, websocket(&path(&owner.token), BROWSER)).await;
+    assert_eq!(header(&foreign, "graphite-meter-auth"), Some("required"));
+    let other = tls(&app, websocket(&path(&sibling.token), PUBLIC)).await;
+    assert_eq!(
+        header(&other, "graphite-meter-refusal"),
+        Some("owner-mismatch")
+    );
+}

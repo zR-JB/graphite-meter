@@ -106,11 +106,13 @@ export const sessionClosed = (code: number | undefined): Ending | null =>
 
 /** A WebSocket closed at the server's idle or lifetime bound or its shutdown, as an ending, or null; a proxy's own 1001 says no shutdown. */
 export const socketClosed = (code: number, reason: string, label: string): Ending | null =>
-  code === SHUTDOWN.socket && reason === SHUTDOWN.reason
-    ? { ...STOPPED, detail: `${label} closed at the server's shutdown` }
-    : SOCKET_BOUNDS.includes(code)
-      ? { reason: "timeout", retry: true, bound: true, detail: `${label} reached its bound` }
-      : null;
+  code === REVOKED.socket && reason === REVOKED.reason
+    ? { ...SIGN_IN, detail: `${label} revoked` }
+    : code === SHUTDOWN.socket && reason === SHUTDOWN.reason
+      ? { ...STOPPED, detail: `${label} closed at the server's shutdown` }
+      : SOCKET_BOUNDS.includes(code)
+        ? { reason: "timeout", retry: true, bound: true, detail: `${label} reached its bound` }
+        : null;
 
 /** One lane's or feed's restart pause: 300 ms, raised by Retry-After within 1.2 s. */
 export const restartMs = (ending: Ending) =>

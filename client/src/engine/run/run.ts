@@ -169,6 +169,7 @@ export type RunEvent =
 interface Participant {
   id: string;
   prepared: PreparedServer;
+  uploadMethod?: ServerMeasurementSummary["throughput"]["uploadMethod"];
   latency: ServerLatency;
   buckets: LatencyBuckets;
   /** Out of the run; a sole server is reinstated at each new stage. */
@@ -858,6 +859,11 @@ export class Run {
         if (role === "throughput" || name === "latency")
           this.#remove(server, "sign-in-required", message);
         else this.#failure(server, "latency", "sign-in-required", message);
+      },
+      uploadMethod: (method) => {
+        if (live())
+          server.uploadMethod =
+            server.uploadMethod && server.uploadMethod !== method ? "mixed" : method;
       },
       uploadHint: (lane, bytes, elapsedMs) => {
         if (live()) stage.live.hint(server.id, lane, bytes, elapsedMs, this.#clock.read());
@@ -1608,6 +1614,7 @@ export class Run {
         origin: throughput.target.origin,
         transport: throughput.target.transport,
         protocol: throughput.target.protocol,
+        ...(server.uploadMethod && { uploadMethod: server.uploadMethod }),
         ...(throughput.target.transport === "fetch-stream" && throughput.browserProtocol
           ? { browserProtocol: throughput.browserProtocol }
           : {}),

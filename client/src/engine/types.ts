@@ -1,11 +1,11 @@
 // The engine's shared vocabulary and the contract between the run and each server's stage resources.
 import type { Probe } from "../protocol/documents";
-import type { Ending, ProbeOutcome, RequestRecipe } from "../protocol/messages";
+import type { Ending, ProbeOutcome, RequestRecipe, UploadMethod } from "../protocol/messages";
 import type { FailureReason } from "../protocol/reasons";
 import type { Lease } from "./net/lease";
 import type { Activity, Stage } from "./run/schedule";
 
-export type { Ending, FailureReason, Probe, ProbeOutcome, RequestRecipe, Stage };
+export type { Ending, FailureReason, Probe, ProbeOutcome, RequestRecipe, Stage, UploadMethod };
 export type Direction = "down" | "up";
 export const ROLES = ["throughput", "latency"] as const;
 export const MAX_SELECTED = 4;
@@ -81,6 +81,7 @@ export interface Discovery {
   engineVersion: string;
   server: { name: string; location?: string };
   maxStageMs: number;
+  uploadSocket: boolean;
   maxMeasurements: number;
   /** The origin that answered the preflight, and the protocol the browser used for it. */
   origin: string;
@@ -200,7 +201,7 @@ export interface StageEvents {
   latencyResumed(): void;
   failed(reason: FailureReason, message: string): void;
   signInRequired(role: Role): void;
-  /** A locally timed upload POST: presentation evidence while a receiver pauses. */
+  uploadMethod(method: UploadMethod): void;
   uploadHint(lane: number, bytes: number, elapsedMs: number): void;
 }
 
