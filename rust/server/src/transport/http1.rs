@@ -526,8 +526,7 @@ impl<S> Io<S> {
             State::Exchange(Some(watch), bulk) if watch.admitted().is_some() => {
                 let remaining = bulk.unwrap_or(0).saturating_sub(self.read_before_admission);
                 #[cfg(target_os = "linux")]
-                let batch = S::PLAIN
-                    && remaining > UPLOAD_READ_MIN
+                let batch = remaining > UPLOAD_READ_MIN
                     && tcp_path_info(self.inner.socket())
                         .ok()
                         .is_some_and(|info| info.min_rtt_us >= MIN_PACING_RTT_US);
@@ -561,7 +560,7 @@ impl<S> Io<S> {
             return Ok(());
         };
         #[cfg(target_os = "linux")]
-        if S::PLAIN && matches!(self.state, State::Upload(_)) {
+        if matches!(self.state, State::Upload(_)) {
             self.bulk_read.finish(self.inner.socket())?;
         }
         if let State::Exchange(Some(watch), _) = &state {
@@ -655,8 +654,7 @@ impl<S: AsyncRead + Rehome + Unpin> AsyncRead for Io<S> {
                     *remaining,
                 )?;
             }
-        } else if cfg!(target_os = "linux") && S::PLAIN && matches!(this.state, State::Exchange(..))
-        {
+        } else if cfg!(target_os = "linux") && matches!(this.state, State::Exchange(..)) {
             this.read_before_admission += moved as u64;
         }
         this.burst.moved(moved);
