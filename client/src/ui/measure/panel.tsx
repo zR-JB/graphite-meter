@@ -42,7 +42,10 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
     const list = section.classList;
     const roomy = wide() && width() >= 1040;
     const reflow = wide() && list.contains("wide") && list.contains("roomy") !== roomy;
-    const play = reflow && ready.peek() && !away.peek() ? prepareFlip(section) : undefined;
+    const play =
+      reflow && ready.peek() && !away.peek() && section.parentElement?.getAnimations().length
+        ? prepareFlip(section)
+        : undefined;
     list.toggle("wide", wide());
     list.toggle("short", width() >= 492 && short());
     list.toggle("tablet", wide() && !desktop());
