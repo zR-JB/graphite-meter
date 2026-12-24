@@ -364,19 +364,19 @@ class ReleasePublicationTests(unittest.TestCase):
     def test_a_hung_call_is_cut_by_its_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
-            (root / "gh").write_text('#!/bin/sh\necho "$*" >>"$CALLS"\nexec sleep 30\n')
+            (root / "gh").write_text("#!/bin/sh\nexec sleep 30\n")
             (root / "gh").chmod(0o755)
-            env = {"PATH": f"{directory}{os.pathsep}{os.environ['PATH']}", "CALLS": str(root / "calls"),
-                   "GH_TOKEN": "secret-token"}
+            env = {"PATH": f"{directory}{os.pathsep}{os.environ['PATH']}", "GH_TOKEN": "secret-token"}
             with (patch.dict(os.environ, env), patch("github_api.time.sleep"),
                   patch.multiple("github_api", TIMEOUT_SECONDS=0.05, UPLOAD_TIMEOUT_SECONDS=0.05),
+                  patch("github_api.subprocess.run", wraps=subprocess.run) as run,
                   contextlib.redirect_stderr(io.StringIO())):
                 for call, attempts in ((lambda: api("repos/owner/repo/releases/1"), 3),
                                        (lambda: api("upload", method="POST", upload=root / "gh"), 1)):
-                    (root / "calls").write_text("")
+                    run.reset_mock()
                     with self.assertRaisesRegex(ControlPlaneError, "timeout after 0.05 s"):
                         call()
-                    self.assertEqual(len((root / "calls").read_text().splitlines()), attempts)
+                    self.assertEqual(run.call_count, attempts)
 
 
 if __name__ == "__main__":
