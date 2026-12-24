@@ -2,7 +2,7 @@ fn main() {
     if let Err(error) = graphite_meter_legal::embed(false) {
         panic!("client build inputs: {error}");
     }
-    if let Ok(argument) = std::env::var("DEP_GRAPHITE_MEMMOVE_LINK_ARG") {
-        println!("cargo:rustc-link-arg-bins={argument}");
+    if std::env::var_os("DEP_GRAPHITE_MEMMOVE_WRAP").is_some() {
+        println!("cargo:rustc-link-arg-bins=-Wl,--wrap=memmove");
     }
 }
