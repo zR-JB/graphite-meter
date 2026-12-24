@@ -586,8 +586,6 @@
   .live-head,
   .result-head {
     position: absolute;
-    left: var(--center-x);
-    top: var(--center-y);
     width: 0;
     height: 0;
   }
