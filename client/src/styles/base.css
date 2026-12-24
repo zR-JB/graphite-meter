@@ -186,18 +186,8 @@
       box-shadow:
         0 0 0 var(--edge) var(--border-strong),
         var(--elev-float);
-      opacity: 0;
-      transition:
-        opacity var(--dur-hover) var(--ease-out),
-        overlay var(--dur-hover) allow-discrete,
-        display var(--dur-hover) allow-discrete;
-    }
-    select:open::picker(select) {
-      opacity: 1;
-    }
-    @starting-style {
-      select:open::picker(select) {
-        opacity: 0;
+      @media (prefers-reduced-motion: no-preference) {
+        animation: fade-in var(--dur-hover) var(--ease-out);
       }
     }
     option {
