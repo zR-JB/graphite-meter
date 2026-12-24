@@ -113,14 +113,16 @@ const measured = new Map<HTMLElement, Signal<Size>>();
 const fresh = new Set<HTMLElement>();
 let sizer: ResizeObserver | null = null;
 
-export function resized(element: HTMLElement): boolean {
+function setSize(element: HTMLElement, width: number, height: number): boolean {
   const size = measured.get(element);
   if (!size) return false;
-  const width = element.offsetWidth;
-  const height = element.offsetHeight;
   if (size.peek().width === width && size.peek().height === height) return false;
   size.set({ width, height });
   return true;
+}
+
+export function resized(element: HTMLElement): boolean {
+  return setSize(element, element.offsetWidth, element.offsetHeight);
 }
 
 function seed() {
@@ -133,7 +135,14 @@ function seed() {
 export function measure(element: HTMLElement): Read<Size> {
   sizer ??= new ResizeObserver((records) =>
     batch(() => {
-      for (const record of records) resized(record.target as HTMLElement);
+      for (const record of records) {
+        const box = record.borderBoxSize[0]!;
+        setSize(
+          record.target as HTMLElement,
+          Math.round(box.inlineSize),
+          Math.round(box.blockSize),
+        );
+      }
     }),
   );
   const size = signal({ width: 0, height: 0 });

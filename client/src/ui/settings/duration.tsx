@@ -19,6 +19,7 @@ import { Stepper } from "./stepper";
 import { disclosure, Unfold } from "./unfold";
 
 type DurationKey = keyof TestConfig["duration"];
+const CHOICES = [...PRESETS, "custom" as const];
 const NAME = { short: "Short", medium: "Medium", long: "Long", custom: "Custom" } as const;
 
 function StageStepper(props: {
@@ -80,7 +81,7 @@ export function DurationKey(props: { app: App; custom: Signal<boolean>; class: s
     >
       <Segments
         label="Duration preset"
-        options={[...PRESETS, "custom" as const].map((value) => ({ value, label: NAME[value] }))}
+        options={CHOICES.map((value) => ({ value, label: NAME[value] }))}
         value={mode}
         choose={(preset) => {
           custom.set(preset === "custom");
@@ -130,11 +131,10 @@ export function DurationGroup(props: { app: App; custom: Signal<boolean>; edits:
     return `${NAME[preset]}\n${parts.join(" · ")}`;
   };
 
-  const choices = [...PRESETS, "custom" as const];
   const presets = (
     <Segments
       label="Duration preset"
-      options={choices.map((preset) => ({
+      options={CHOICES.map((preset) => ({
         value: preset,
         label: NAME[preset],
         tip: () => presetTip(preset),

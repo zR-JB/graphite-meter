@@ -68,9 +68,6 @@ export function createApp() {
   const online = signal(navigator.onLine);
   const latencyPin = signal<string | null>(null);
   const idle = new BucketSeries(IDLE_LIMIT);
-  const clearIdle = () => {
-    idle.clear();
-  };
   let idleServer: string | null = null;
   /** Whether a test runs or starts, bound once the run exists: the servers it needs are made first. */
   const busy = signal<() => boolean>(() => false);
@@ -91,7 +88,7 @@ export function createApp() {
       batch(() => {
         if (id !== idleServer) {
           idleServer = id;
-          clearIdle();
+          idle.clear();
         }
         for (const { observedAt, rttMs, timedOut } of outcomes)
           idle.upsert(idleBucket(observedAt, rttMs, timedOut));
@@ -168,7 +165,7 @@ export function createApp() {
   const stopIdle = effect(() => {
     servers.latencyServer();
     run.running();
-    clearIdle();
+    idle.clear();
   });
 
   const onVisibility = () => {

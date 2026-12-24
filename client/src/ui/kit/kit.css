@@ -42,7 +42,7 @@
       box-shadow: none;
       color: var(--err);
     }
-    & > :last-child {
+    & > .btn-primary {
       order: 1;
     }
   }

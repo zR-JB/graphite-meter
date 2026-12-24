@@ -307,6 +307,9 @@ export function StageGraph(props: StripProps): HTMLElement {
     </div>
   ) as HTMLElement;
 
+  const seen = inView(graph, false);
+  const away = computed(() => props.away() || !seen());
+
   // Each reply bar spans its group's fastest to slowest reply on a whole pixel, clamped under an arrowhead past the top.
   const barPath = (bar: ReplyBar) => {
     const h = trackSize().height;
@@ -318,12 +321,12 @@ export function StageGraph(props: StripProps): HTMLElement {
   let grown: number | undefined;
   effect(() => {
     const { width: w, height: h } = trackSize();
-    trackArt.setAttribute("width", String(w));
-    trackArt.setAttribute("height", String(h));
-    trackCursor.setAttribute("y2", String(h));
+    setAttr(trackArt, "width", String(w));
+    setAttr(trackArt, "height", String(h));
+    setAttr(trackCursor, "y2", String(h));
   });
   effect(() => {
-    if (props.away()) return;
+    if (away()) return;
     const h = trackSize().height;
     const top = latencyTop() || 1;
     const list = bars();
@@ -383,8 +386,8 @@ export function StageGraph(props: StripProps): HTMLElement {
       }}
     </div>,
   );
-  // Its width is measured, never read on a move; it hides until known.
-  const plate = measure(readout);
+  const inspecting = computed(() => !!reading());
+  const plate = computed(() => (inspecting() ? measure(readout) : null));
   let placed = false;
   effect(() => {
     const now = reading();
@@ -393,7 +396,7 @@ export function StageGraph(props: StripProps): HTMLElement {
       placed = false;
       return;
     }
-    const wide = plate().width;
+    const wide = plate()?.().width ?? 0;
     const room = width();
     readout.classList.toggle("unmeasured", !wide);
     const after = now.x + GAP + wide;
@@ -452,9 +455,6 @@ export function StageGraph(props: StripProps): HTMLElement {
   });
   if (trackOnly) return graph;
 
-  // Only a short lead and its dot move between samples. A recovery gets no lead from the old line.
-  const seen = inView(graph, false);
-  const away = computed(() => props.away() || !seen());
   let dirty = true;
   let xs = new Float64Array(0);
   let ys = new Float64Array(0);
@@ -560,15 +560,16 @@ export function StageGraph(props: StripProps): HTMLElement {
     return !!leading && moving;
   }
 
+  const columns = computed(() => columnsFor(scale().covered));
   const wake = painter(draw, away, drift);
   effect(() => {
     if (away()) return;
     const start = props.start();
     const span = props.span();
-    const columns = columnsFor(scale().covered);
+    const count = columns();
     const samples = props.samples();
     for (const lane of lanes) {
-      lane.bins.fill(samples, stage, lane.direction, start, span, columns);
+      lane.bins.fill(samples, stage, lane.direction, start, span, count);
       lane.drawn = -1;
     }
     wake();

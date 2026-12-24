@@ -19,6 +19,7 @@ import {
   type Word,
 } from "../../view/words";
 import { announce } from "../kit/announce";
+import { fact } from "../kit/fact";
 import { Icon } from "../kit/icon";
 import { tipGroup } from "../kit/rove";
 import { selectedServers, ServerScope } from "../kit/scope";
@@ -234,20 +235,6 @@ export function DetailsPanel({ app, shell }: { app: App; shell: Shell }): Node {
     announce(done ? "Diagnostic report copied." : "Could not copy the diagnostic report.");
   }
 
-  const fact = (
-    label: string,
-    value: string | (() => string),
-    explain?: (node: HTMLElement) => void,
-    aside?: string | (() => string),
-  ) => (
-    <div>
-      <dt ref={explain}>{label}</dt>
-      <dd>
-        {value}
-        {aside && <span class="aside">{aside}</span>}
-      </dd>
-    </div>
-  );
   const list = (label: string, items: () => string[] | null) => (
     <div>
       <dt>{label}</dt>

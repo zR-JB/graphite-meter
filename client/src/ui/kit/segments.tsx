@@ -14,7 +14,6 @@ export function Segments<T extends string | boolean>(props: {
   label: string;
   options: readonly Segment<T>[];
   value: () => T;
-  disabled?: () => boolean;
   choose(value: T): void;
 }): Node {
   const selected = computed(() => {
@@ -33,7 +32,6 @@ export function Segments<T extends string | boolean>(props: {
           type="button"
           aria-pressed={() => String(selected() === i)}
           aria-expanded={option.expanded && (() => String(option.expanded!()))}
-          disabled={props.disabled}
           ref={option.tip && tip(option.tip)}
           onclick={() => props.choose(option.value)}
         >

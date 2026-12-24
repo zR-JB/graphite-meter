@@ -152,7 +152,18 @@ test.chrome(
     expect(await stored(page)).toEqual(upgraded);
 
     const management = page.button("History actions");
+    const beside = async (floating: ReturnType<typeof page.locator>) => {
+      const box = (element: Element) => element.getBoundingClientRect().toJSON() as DOMRect;
+      const [key, opened] = [await management.evaluate(box), await floating.evaluate(box)];
+      expect(opened.left < key.right && opened.right > key.left).toBe(true);
+      expect(opened.top < key.bottom + 20 && opened.bottom > key.top - 20).toBe(true);
+    };
+    await management.hover();
+    const tip = page.getByRole("tooltip");
+    await expect(tip).toBeVisible();
+    await beside(tip);
     await management.click();
+    await beside(page.locator(".more-menu:popover-open"));
     await page.getByRole("menuitem", { name: "Clear History" }).click();
     await page.getByRole("alertdialog", { name: "Clear History?" }).button("Clear History").click();
     await expect(page.getByRole("heading", { name: "No saved results" })).toBeVisible();

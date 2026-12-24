@@ -77,7 +77,7 @@
       background: Canvas;
       border: var(--hairline) solid CanvasText;
     }
-    :is(select, input, .field-unit, .check, .switch-track) {
+    :is(select, input, .check, .switch-track) {
       border: 1px solid;
     }
     :is(.data-surface, .notice, .stepper, .float, .tooltip, .inspect-card) {

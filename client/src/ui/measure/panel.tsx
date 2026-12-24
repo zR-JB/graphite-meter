@@ -1,6 +1,5 @@
 // The console body; width classes come from its measured box, as a size container would restyle every frame.
 import type { App } from "../../app/app";
-import { STAGES } from "../../engine/run/schedule";
 import { Show } from "../../lib/dom";
 import { reducedMotion, STAGE_MS } from "../../lib/motion";
 import { computed, effect, onCleanup } from "../../lib/signal";
@@ -41,35 +40,35 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
   const { ready } = live;
   effect(() => {
     const list = section.classList;
+    const roomy = wide() && width() >= 1040;
+    const reflow = wide() && list.contains("wide") && list.contains("roomy") !== roomy;
+    const play =
+      reflow && ready.peek() && !away.peek() && section.parentElement?.getAnimations().length
+        ? prepareFlip(section)
+        : undefined;
     list.toggle("wide", wide());
     list.toggle("short", width() >= 492 && short());
     list.toggle("tablet", wide() && !desktop());
-    list.toggle("roomy", wide() && width() >= 1040);
+    list.toggle("roomy", roomy);
     list.toggle("compact", !wide());
+    play?.();
   });
 
   // A page scrolled on the start screen or a result would run with its dial cut off.
   effect(() => {
-    if (run.running())
+    if (!run.running()) return;
+    queueMicrotask(() => {
       section
         .closest(".measurement-stage")
         ?.scrollTo({ top: 0, behavior: reducedMotion.peek() ? "instant" : "smooth" });
+    });
   });
   effect(() => {
     ready();
     live.latencyEnabled();
     if (!section.isConnected || away.peek()) return;
     if (desktop.peek() || (!ready.peek() && wide.peek())) {
-      const play = prepareFlip([
-        "dial",
-        "choices",
-        "plan",
-        "run",
-        "server",
-        "connection",
-        "lanes",
-        ...STAGES.map((stage) => `card-${stage}`),
-      ]);
+      const play = prepareFlip(section);
       if (play) queueMicrotask(play);
     } else if (!reducedMotion.peek() && !document.hidden) {
       const entry = section.animate(

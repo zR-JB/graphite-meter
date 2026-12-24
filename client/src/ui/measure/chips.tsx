@@ -26,7 +26,7 @@ import { flip } from "../flip";
 import { announceChanges } from "../kit/announce";
 import { Icon } from "../kit/icon";
 import { Roll } from "../kit/roll";
-import { clip, tip } from "../kit/tip";
+import { lazyClip, tip } from "../kit/tip";
 import { DurationKey } from "../settings/duration";
 import { settled, runningStage } from "./cards-model";
 import { CHIPS } from "./copy";
@@ -247,7 +247,7 @@ function Chip(props: { app: App; live: Live; away: Read<boolean>; stage: Stage }
         >
           {() => <span class="switch-track" aria-hidden="true" />}
         </Show>
-        <span class="chip-label" ref={clip()}>
+        <span class="chip-label" ref={lazyClip}>
           {stage === "download" || stage === "upload"
             ? [
                 <span class="phone-stage">{compactStage(stage)}</span>,

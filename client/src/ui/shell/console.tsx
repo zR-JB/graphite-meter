@@ -45,6 +45,9 @@ const settle = (frame: HTMLElement) => {
       animation.finish();
 };
 
+/** Beside a sheet, on its --dur-sheet and curve. */
+const SLIDE = { duration: 220, easing: "cubic-bezier(0.215, 0.743, 0.41, 0.945)" };
+
 /** Mounts the console into `root` and renders the URL it loaded with; the disposer takes it down again. */
 export function mountConsole(
   root: HTMLElement,
@@ -67,31 +70,36 @@ export function mountConsole(
     const ctl = createShell(app, layout);
     const { shell } = ctl;
 
-    // A dock resizes the workspace for real, so nothing in it is stretched and a reversal goes on from where it is.
-    let shown = "";
-    let sliding: Animation | undefined;
+    const stageStyle = computed(() => {
+      const { left, right } = ctl.docks();
+      return `margin-inline: ${left.column}px ${right.column}px`;
+    });
+    // A stage takes its final place at once and slides there from the old one; a dragged edge tracks the pointer.
+    let panels = ctl.panels.peek();
+    let centre = 0;
+    let offset = 0;
+    let slides: Animation[] = [];
     effect(() => {
       const { left, right } = ctl.docks();
-      const columns = `${left.column}px minmax(0, 1fr) ${right.column}px`;
-      const next = `${left.column > 0} ${right.column > 0}`;
-      const now =
-        shown &&
-        next !== shown &&
-        !reducedMotion.peek() &&
-        !document.hidden &&
-        layout.mode.peek() !== "flyout"
-          ? getComputedStyle(frame).gridTemplateColumns
-          : "";
-      shown = next;
-      sliding?.cancel();
-      frame.style.gridTemplateColumns = columns;
-      if (!now) return;
-      const [from, , to] = now.split(" ");
-      sliding = frame.animate(
-        { gridTemplateColumns: [`${from} minmax(0, 1fr) ${to}`, columns] },
-        { duration: 320, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      const [from, before] = [centre, panels];
+      centre = (left.column - right.column) / 2;
+      panels = ctl.panels();
+      if (panels === before || centre === from || reducedMotion.peek() || document.hidden) return;
+      offset =
+        from - centre + offset * (1 - (slides[0]?.effect!.getComputedTiming().progress ?? 1));
+      for (const running of slides) running.cancel();
+      const started = [...frame.querySelectorAll(":scope > .stage")].map((stage) =>
+        stage.animate({ translate: [`${offset}px`, "0px"] }, SLIDE),
       );
+      slides = started;
+      // A kept animation would keep the stage of a view the user has left.
+      started[0]!.onfinish = () => {
+        if (slides === started) slides = [];
+      };
     });
+
+    const toast = views.toast(shell) as HTMLElement;
+    effect(() => toast.style.setProperty("--docked", `${ctl.docks().right.column}px`));
 
     const { away } = shell;
     const previous = computed(
@@ -102,6 +110,7 @@ export function mountConsole(
         class={() =>
           `stage measurement-stage${away() ? " away" : ""}${previous() ? " previous" : ""}`
         }
+        style={stageStyle}
         aria-label="Measurement workspace"
         tabindex="-1"
         aria-hidden={() => (away() ? "true" : undefined)}
@@ -123,6 +132,7 @@ export function mountConsole(
         {() => (
           <section
             class="stage history-stage"
+            style={stageStyle}
             inert={ctl.flyout}
             ref={(node) => {
               ctl.elements.history = node;
@@ -137,7 +147,7 @@ export function mountConsole(
       </Show>,
       <Show when={() => ctl.workspace() === "not-found"}>
         {() => (
-          <section class="stage history-stage" inert={ctl.flyout}>
+          <section class="stage history-stage" style={stageStyle} inert={ctl.flyout}>
             <div class="empty-state">
               <h1>Page not found</h1>
               <a class="btn btn-accent" href="#/">
@@ -153,7 +163,7 @@ export function mountConsole(
         <ShortcutHints app={app} shell={shell} />
       </footer>,
       sheet(app, ctl, "details", "Details", () => views.details(shell)),
-      views.toast(shell),
+      toast,
       <Announcements />,
       <ConfirmDialog
         open={ctl.reset.open}

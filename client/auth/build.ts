@@ -9,18 +9,18 @@ const output = join(here, "../../rust/server/src/auth/assets");
 const FACES = ["/fonts/ibm-plex-sans-var-latin1.woff2", "/fonts/ibm-plex-mono-600-latin1.woff2"];
 const STYLES = join(here, "../src/styles");
 // The app's rules the pages use, by selector, in cascade order: unlayered there, the tones beat .notice.
-const input = 'input:where([type="number"], [type="text"], [type="search"], [type="password"])';
+const input = 'input:where([type="text"], [type="search"], [type="password"])';
 const enabled = ':not(:disabled, [aria-disabled="true"])';
 const SHARED = [
   "*, ::before, ::after",
   "*, ::before, ::after, ::backdrop",
   "button, input, select, textarea",
   "button, summary, label:has(input:not(:disabled))",
-  '[hidden]:not([hidden="until-found"])',
+  "[hidden]",
   ":disabled",
   ':focus-visible, label:has(> :is([type="radio"], [type="checkbox"]):focus-visible)',
-  "select, " + input + ", .field-unit",
-  "select:focus-visible, " + input + ":focus-visible, .field-unit:has(input:focus-visible)",
+  "select, " + input + "",
+  "select:focus-visible, " + input + ":focus-visible",
   ".topbar",
   ".btn",
   ".btn::before",

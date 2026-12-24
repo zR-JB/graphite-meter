@@ -1,6 +1,5 @@
 /* The console's frame; the layout owner stamps <html data-layout> and data-bottom-sheet, so breakpoints live in one place. */
 @layer components {
-  /* Dock columns are written inline from the resolved widths; they restyle the grid alone. */
   #console {
     position: relative;
     isolation: isolate;
@@ -8,12 +7,10 @@
     grid-template-rows: var(--topbar-h) minmax(0, 1fr) calc(
         var(--statusbar-h) + env(safe-area-inset-bottom, 0px)
       );
-    grid-template-areas:
-      "topbar   topbar  topbar"
-      "leftdock stage   rightdock"
-      "status   status  status";
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "topbar" "stage" "status";
     height: 100dvh;
-    background: var(--canvas);
+    background: var(--workspace);
     color: var(--text);
   }
 
@@ -136,10 +133,8 @@
     }
   }
 
-  /* The stage is the anchor the phase toast keeps to, clear of docked sheets. */
   .stage {
     position: relative;
-    anchor-name: --stage;
     grid-area: stage;
     display: flex;
     flex-direction: column;
@@ -150,9 +145,14 @@
     /* A panel gliding to its place may pass the edge; it never scrolls the stage sideways. */
     overflow: clip auto;
     overscroll-behavior: contain;
-    /* A workspace appears in one quick fade, never piece by piece. */
-    @media (prefers-reduced-motion: no-preference) {
-      animation: fade-in var(--dur-slide) var(--ease-out) backwards;
+    /* Even unused anchors make a moving stage lay out on every frame. */
+    :root:not([data-layout="flyout"]) &:not(:has(:popover-open)) {
+      & :is(.run-keys, .view-trigger, [popovertarget^="duration-"]) {
+        anchor-name: none !important;
+      }
+      & [popover] {
+        transition: none;
+      }
     }
     & > .gauge-panel {
       flex: 1 1 0;
@@ -163,6 +163,9 @@
     }
   }
   .measurement-stage {
+    @media (prefers-reduced-motion: no-preference) {
+      animation: fade-in var(--dur-slide) var(--ease-out) backwards;
+    }
     /* Under History the console keeps its layout and skips rendering; skipped content advances no transition, so none starts there. */
     &.away {
       content-visibility: hidden;
@@ -235,7 +238,7 @@
   }
 
   @media (max-width: 520px), (max-height: 520px) and (pointer: coarse) {
-    #console:not(:has(.instrument:not(.ready) .run-button.running)) {
+    #console:is([data-phase="idle"], [data-phase="complete"], [data-phase="aborted"]) {
       grid-template-rows: var(--topbar-h) minmax(0, 1fr) env(safe-area-inset-bottom, 0px);
       & footer.status {
         display: none;
@@ -303,13 +306,23 @@
     overflow: hidden;
     background: var(--sheet);
     color: var(--text);
-    &[data-rest] {
-      content-visibility: hidden;
+    transform: var(--closed);
+    &:not([data-rest]) {
+      transition: transform var(--dur-sheet) var(--ease-out-head);
     }
-    &.left[data-rest] {
-      content-visibility: visible;
-      & > * {
-        visibility: hidden;
+    &[open] {
+      transform: none;
+    }
+    /* From rest it slides in from its closed place. */
+    @starting-style {
+      &[open] {
+        transform: var(--closed);
+      }
+    }
+    &[data-rest] {
+      visibility: hidden;
+      &.right {
+        content-visibility: hidden;
       }
     }
     /* Skipped content advances no transition, so a style read forced at rest applies at once. */
@@ -319,10 +332,12 @@
       transition: none !important;
     }
   }
-  /* Docked, the sheet is its column, cut from the stage by one hairline; closed, the column is 0 wide and it hangs past the edge. */
+  /* A docked sheet rests just beyond its edge. */
   :root:not([data-layout="flyout"]) .side-sheet {
-    grid-area: rightdock;
-    justify-self: start;
+    --closed: translateX(100%);
+    grid-area: stage;
+    z-index: var(--z-panel);
+    justify-self: end;
     position: relative;
     inset: auto;
     width: var(--sheet-w);
@@ -331,23 +346,9 @@
     /* Nothing clips the resize handle that straddles the edge. */
     overflow: visible;
     &.left {
-      grid-area: leftdock;
-      justify-self: end;
+      --closed: translateX(-100%);
+      justify-self: start;
       border-width: 0 var(--hairline) 0 0;
-    }
-    /* The sheet's ground runs on past the viewport's edge, so its bob as it docks never opens a gap there. */
-    &::after {
-      content: "";
-      position: absolute;
-      inset-block: 0;
-      left: 100%;
-      width: var(--space-6);
-      background: inherit;
-      pointer-events: none;
-    }
-    &.left::after {
-      right: 100%;
-      left: auto;
     }
   }
   :root[data-layout="flyout"] .side-sheet {
@@ -360,25 +361,9 @@
     box-shadow:
       0 0 0 var(--edge) var(--border),
       var(--elev-float);
-    transform: var(--closed);
-    &[data-rest] {
-      visibility: hidden;
-    }
-    &:not([data-rest]) {
-      transition: transform var(--dur-sheet) var(--ease-out);
-    }
     &.left {
       --closed: translateX(calc(-100% - var(--space-4)));
       inset: var(--topbar-h) auto var(--space-2) var(--space-2);
-    }
-    &[open] {
-      transform: none;
-    }
-    /* From rest it slides in from its closed place. */
-    @starting-style {
-      &[open] {
-        transform: var(--closed);
-      }
     }
     /* A floating sheet's grip and head always drag it, never scroll the page behind. */
     & :is(.sheet-handle, .sheet-head) {
@@ -421,7 +406,7 @@
     visibility: hidden;
     pointer-events: none;
     transition:
-      opacity var(--dur-sheet) var(--ease-out),
+      opacity var(--dur-sheet) var(--ease-out-head),
       visibility var(--dur-sheet);
     &.open {
       opacity: calc(1 - var(--sheet-drag, 0));

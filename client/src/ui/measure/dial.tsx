@@ -441,6 +441,7 @@ export function Dial(props: {
     wake();
   });
   effect(() => {
+    if (!needle.lit(visible(), motion.peek())) return;
     const { center, radius, arcWidth, pinLength } = layout();
     // Two pixels past the stroke for its antialiasing.
     const reach = arcWidth / 2 + 2;
@@ -450,9 +451,8 @@ export function Dial(props: {
       path.setAttribute("stroke-width", String(arcWidth));
       sector.end = NaN;
     }
-    dial.style.setProperty("--center-x", `${center.x}px`);
-    dial.style.setProperty("--center-y", `${center.y}px`);
-    dial.style.setProperty("--pin-length", `${pinLength}px`);
+    head.style.inset = headAt(center);
+    head.style.setProperty("--pin-length", `${pinLength}px`);
     drawn = Number.NaN;
     wake(true);
   });
@@ -777,6 +777,8 @@ function sizeArt(art: SVGSVGElement, width: number, height: number): void {
 
 const SECTOR_DEG = 30;
 
+const headAt = ({ x, y }: DialLayout["center"]) => `${y}px auto auto ${x}px`;
+
 const pinAt = (angle: number, radius: number) =>
   `rotate(${ARC_START + angle}rad) translateX(${radius}px)`;
 
@@ -919,6 +921,7 @@ function ResultLayer(props: {
             `${reachMs(arc().fraction, props.from, resultSweepMs(props.from))}ms`,
           );
           effect(() => {
+            head.style.inset = headAt(layout().center);
             head.style.rotate = `${ARC_START + arc().fraction * ARC_SWEEP}rad`;
             head.style.transform = `translateX(${layout().radius}px)`;
             const i = index();

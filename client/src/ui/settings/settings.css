@@ -57,10 +57,6 @@
       padding-bottom: var(--space-2);
       border-bottom: var(--hairline) solid var(--border);
     }
-    & .kv > .hint {
-      color: var(--text-muted);
-      font: var(--role-label);
-    }
     & .units {
       gap: var(--space-2);
       & > span + .segmented {
@@ -69,32 +65,6 @@
     }
     & .stacked .segmented > button {
       white-space: normal;
-    }
-    & .field-unit {
-      display: flex;
-      flex-wrap: wrap;
-      align-content: center;
-      align-items: baseline;
-      width: 7rem;
-      & input {
-        flex: 1;
-        width: 0;
-        height: auto;
-        padding: 0;
-        border: 0;
-        background: none;
-        box-shadow: none;
-        text-align: end;
-        appearance: textfield;
-        &::-webkit-inner-spin-button {
-          appearance: none;
-        }
-      }
-      & .unit {
-        margin-inline: 2px 4px;
-        color: var(--text-soft);
-        font: var(--w-normal) var(--type-sm) / 1 var(--font-sans);
-      }
     }
     & .reset {
       justify-self: start;
@@ -115,7 +85,6 @@
       min-height: 20px;
       font: var(--role-title);
     }
-    & :is(.list-label, .server-feedback) small,
     & .server-status {
       color: var(--text-soft);
       font: var(--role-caption);
@@ -321,18 +290,12 @@
           background: none;
           color: transparent;
         }
-        &:disabled {
-          cursor: not-allowed;
-        }
       }
       &:has(input:focus-visible) .stepper-shown {
         visibility: hidden;
       }
       &:has(input[aria-invalid="true"]) .stepper-shown {
         color: var(--warn);
-      }
-      &:has(input:disabled) .stepper-shown {
-        opacity: 0.5;
       }
     }
     & .stepper-shown {
