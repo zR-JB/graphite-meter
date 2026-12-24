@@ -198,8 +198,8 @@ async fn count(
     let transfer = async {
         let mut frames = Frames::default();
         let mut closing = frames.feed(read).err();
+        sink.record(std::mem::take(&mut frames.received));
         loop {
-            sink.record(std::mem::take(&mut frames.received));
             if let Some(ending) = lane.due() {
                 return Some(close(ending));
             }
@@ -213,7 +213,9 @@ async fn count(
                 let _ = lane.finish();
                 return Some((code, ""));
             }
-            closing = arrivals.next(&mut frames).await.ok()?;
+            let arrived = arrivals.next(&mut frames).await;
+            sink.record(std::mem::take(&mut frames.received));
+            closing = arrived.ok()?;
         }
     };
     tokio::select! {
@@ -269,4 +271,51 @@ async fn say_close<S: AsyncRead + AsyncWrite + Unpin>(
         tokio::io::copy(&mut stream, &mut tokio::io::sink()).await
     };
     let _ = tokio::time::timeout(CLOSE_BOUND, closing).await;
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::{
+        engine::{Meter, Uploads},
+        exchange::Exchange,
+        lane::Work,
+        limits::Quota,
+        peer::ClientKeys,
+    };
+    use std::{io::Write, net, time::Duration};
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn a_reset_behind_a_whole_frame_keeps_the_frames_bytes() {
+        let listener = net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        peer.write_all(&[&[0x82, 0xfe, 0x10, 0, 1, 2, 3, 4][..], &[7; 4096]].concat())
+            .unwrap();
+        socket2::SockRef::from(&peer)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+        drop(peer);
+
+        let hold = Quota::new(1, 1).acquire(&ClientKeys::Exempt, 1).unwrap();
+        let lane = Exchange::start().admit(
+            ClientKeys::Exempt,
+            hold,
+            Duration::from_secs(60),
+            &Work::default(),
+            &CancellationToken::new(),
+            None,
+        );
+        let uploads = Uploads::new([7; 32], Meter::default());
+        let owner = ClientKeys::address("192.0.2.1".parse().unwrap());
+        let id = uploads.mint();
+        let sink = uploads
+            .begin(&id, Some(&owner), lane.clone(), None)
+            .unwrap();
+        let socket = tokio::net::TcpStream::from_std(socket).unwrap();
+        receive_plain(socket, &[], &lane, sink).await;
+        assert_eq!(uploads.checkpoint(&id, Some(&owner)).unwrap().bytes(), 4096);
+    }
 }
