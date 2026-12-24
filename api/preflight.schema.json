@@ -27,6 +27,7 @@
       "additionalProperties": false,
       "required": ["uploadCheckpoint", "maxStageMs", "throughput", "latency"],
       "properties": {
+        "uploadSocket": { "type": "boolean", "description": "Offers binary uploads on /ws/upload over HTTP/1.1" },
         "uploadCheckpoint": { "type": "boolean", "description": "The server answers POST /upload/checkpoint (upload.md)." },
         "maxStageMs": {
           "type": "integer", "minimum": 1000, "maximum": 86400000,

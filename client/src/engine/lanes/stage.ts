@@ -356,9 +356,18 @@ class Stage implements StageResources {
                 timed: this.#timed,
                 until: this.#untilMs,
               };
+            const socket =
+              server.discovery.uploadSocket &&
+              server.throughput.fetch.protocol === "http1" &&
+              server.discovery.latency
+                .get(target.origin)
+                ?.targets.some((t) => t.transport === "websocket")
+                ? auth.socket(`${target.origin.replace(/^http/, "ws")}${ROUTES.wsUpload}?${query}`)
+                : null;
             return {
               type: "upload",
               url,
+              socket,
               request,
               streams: count,
               maxPostBytes: maxBodyBytes.up,
@@ -393,6 +402,7 @@ class Stage implements StageResources {
       edge: (index, at, total) => {
         if (this.#measuring && !this.#throughputEnded) events.edge(index, at, total);
       },
+      uploadMethod: events.uploadMethod,
       posted: (lane, bytes, elapsedMs) => {
         if (!this.#throughputEnded) events.uploadHint(lane, bytes, elapsedMs);
       },

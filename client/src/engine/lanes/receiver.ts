@@ -5,7 +5,7 @@ import type { FeedRecord } from "../../protocol/messages";
 import { checkpoint as counters } from "../../protocol/progress";
 import { ROUTES } from "../../protocol/routes";
 import { SignInRequired, type Checkpoint, type Ending, type ServerAuth } from "../types";
-import { lost, refused, REVOKED, socketClosed } from "./endings";
+import { lost, refused, socketClosed } from "./endings";
 import { feedFailure, finalize, parse, readRecords } from "./records";
 import { abortable, delay, pageClock } from "../run/clock";
 
@@ -21,12 +21,6 @@ const SILENCE_MS = 4_000;
 
 type End = { ending: Ending; broken: boolean };
 export type FeedRoute = "session" | "http" | "websocket";
-const SIGNED_OUT: Ending = {
-  reason: "sign-in-required",
-  retry: false,
-  detail: "progress feed revoked",
-};
-
 export interface ReceiverHost {
   now(): number;
   /** An observation that passed the guard; `grew` when the receiver's bytes did. */
@@ -284,17 +278,7 @@ export class Receiver {
       };
       socket.onclose = ({ code, reason }) => {
         const ending = socketClosed(code, reason, "progress socket");
-        done(
-          ending
-            ? { ending, broken: false }
-            : {
-                ending:
-                  code === REVOKED.socket && reason === REVOKED.reason
-                    ? SIGNED_OUT
-                    : lost("progress socket closed"),
-                broken: true,
-              },
-        );
+        done({ ending: ending ?? lost("progress socket closed"), broken: !ending });
       };
     });
   }

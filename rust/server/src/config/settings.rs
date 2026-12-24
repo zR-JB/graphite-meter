@@ -242,6 +242,8 @@ settings! {
         "Comma-separated WebSocket latency origins";
     name: String = "graphite-meter".into(), "GM_SERVER_NAME", "name", "name", "Server name advertised in /preflight";
     location: String = String::new(), "GM_SERVER_LOCATION", "location", "location", "Server location label";
+    upload_socket: bool = false, "GM_UPLOAD_SOCKET", "upload-socket", "",
+        "Offer experimental HTTP/1.1 WebSocket uploads";
     result_history_default: bool = false, "GM_RESULT_HISTORY_DEFAULT", "result-history-default", "",
         "Save completed browser results on this device by default";
     verbose: bool = false, "GM_VERBOSE", "verbose", "",

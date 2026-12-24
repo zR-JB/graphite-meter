@@ -59,6 +59,10 @@ probe outcomes, timeout deadlines, or in-flight ownership.
 This application measurement is not TWAMP interoperable and does not isolate
 network RTT. See [measurement definitions](../docs/MEASUREMENTS.md) for populations.
 
+## Upload socket
+
+See [binary upload lanes](upload.md#upload-socket) for the optional `/ws/upload` endpoint.
+
 ## Progress socket
 
 `/ws/progress?id=` carries an upload's progress feed as WebSocket text messages: each record of

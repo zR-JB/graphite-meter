@@ -162,3 +162,46 @@ async fn a_pair_outside_its_validity_is_refused_and_a_complete_renewal_is_served
     assert!(!handshake(&acceptor, &first).await);
     assert_eq!(certificates.reload(now), Ok(false), "an unchanged pair");
 }
+
+#[tokio::test]
+async fn a_tls_upload_counts_only_the_received_part_of_an_interrupted_frame() {
+    let (scratch, identity) = (Scratch::new().unwrap(), Identity::generate().unwrap());
+    let (cert, key) = files(&scratch, &identity);
+    let server = start(&[
+        ("GM_TLS_CERT", cert.to_str().unwrap()),
+        ("GM_TLS_KEY", key.to_str().unwrap()),
+        ("GM_H1_TLS_ADDR", "127.0.0.1:0"),
+        ("GM_UPLOAD_SOCKET", "true"),
+    ])
+    .await;
+    let id = server.upload_id().await;
+    let address = server.tls.unwrap();
+    let connector = TlsConnector::from(Arc::new(identity.client(&[b"http/1.1"])));
+    let stream = connector
+        .connect(
+            ServerName::try_from("localhost").unwrap(),
+            TcpStream::connect(address).await.unwrap(),
+        )
+        .await
+        .unwrap();
+    let url = format!("wss://{address}/ws/upload?id={id}");
+    let (ws, _) = tokio_tungstenite::client_async(url, stream).await.unwrap();
+    let mut stream = ws.into_inner();
+    for byte in [0x82, 0xfe, 4, 0, 1, 2, 3, 4, 9, 8, 7] {
+        stream.write_all(&[byte]).await.unwrap();
+        stream.flush().await.unwrap();
+    }
+    stream.shutdown().await.unwrap();
+    let mut rest = Vec::new();
+    let _ = stream.read_to_end(&mut rest).await;
+    let result = server
+        .connect()
+        .await
+        .request(&format!("POST /upload/checkpoint?id={id}"), "")
+        .await;
+    assert_eq!(result.status, 200, "{result:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.body).unwrap()["bytes"],
+        3
+    );
+}

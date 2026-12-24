@@ -67,6 +67,11 @@ test("the session and socket endings the browser acts on match the lane ending p
   expect(SHUTDOWN).toEqual(endings.shutdown!);
   const stopped = { reason: "server-stopped", retry: false };
   expect(sessionClosed(SHUTDOWN.session)).toMatchObject(stopped);
+  expect(socketClosed(REVOKED.socket, REVOKED.reason, "upload")).toMatchObject({
+    reason: "sign-in-required",
+    retry: false,
+  });
+  expect(socketClosed(REVOKED.socket, "", "upload")).toBeNull();
   expect(socketClosed(SHUTDOWN.socket, SHUTDOWN.reason, "bus")).toMatchObject(stopped);
   expect(socketClosed(SHUTDOWN.socket, "", "bus")).toBeNull();
   expect(sessionClosed(endings.finished!.session)).toBeNull();

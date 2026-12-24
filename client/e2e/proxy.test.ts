@@ -3,9 +3,11 @@ import { connect } from "node:net";
 import { open, ready, run, spawnPeer } from "./fleet";
 import { expect, test } from "./webview";
 
-test("a buffered progress feed keeps the upload running through an HTTP proxy", async (page) => {
+test("a proxy can buffer progress and refuse one socket while POST and socket lanes keep uploading", async (page) => {
   let upstream: URL;
   let uploads = 0;
+  let upgrades = 0;
+  let socketBytes = 0;
   let feeds = 0;
   let withheld = 0;
   let checkpoints = 0;
@@ -38,6 +40,11 @@ test("a buffered progress feed keeps the upload running through an HTTP proxy", 
     incoming.pipe(forwarded);
   });
   proxy.on("upgrade", (incoming, socket, head) => {
+    const upload = incoming.url!.startsWith("/ws/upload?");
+    if (upload && ++upgrades === 1) {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
     const feed = incoming.url!.startsWith("/ws/progress?");
     if (feed) feeds++;
     const target = connect(Number(upstream.port), upstream.hostname, () => {
@@ -49,6 +56,10 @@ test("a buffered progress feed keeps the upload running through an HTTP proxy", 
         `${incoming.method} ${incoming.url} HTTP/${incoming.httpVersion}\r\n${headers}\r\n`,
       );
       target.write(head);
+      if (upload)
+        socket.on("data", (chunk: Buffer) => {
+          socketBytes += chunk.length;
+        });
       socket.pipe(target);
       if (feed) {
         let buffered = Buffer.alloc(0);
@@ -89,6 +100,7 @@ test("a buffered progress feed keeps the upload running through an HTTP proxy", 
   const origin = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
   try {
     await using peer = await spawnPeer("Proxied", {
+      GM_UPLOAD_SOCKET: "true",
       GM_H1_PUBLIC_ORIGIN: origin,
       GM_ADVERTISED_NATIVE_ENDPOINTS: "http1-clear",
     });
@@ -97,6 +109,7 @@ test("a buffered progress feed keeps the upload running through an HTTP proxy", 
       servers: [{ id: "self", url: origin }],
       config: {
         duration: { uploadMs: 4000 },
+        transferStreams: { mode: "forced", count: 2 },
         transports: { throughputTarget: "protocol:http1" },
       },
     });
@@ -106,7 +119,10 @@ test("a buffered progress feed keeps the upload running through an HTTP proxy", 
     expect(saved.result.multiServer.failures).toEqual([]);
     expect(saved.result.multiServer.servers[0]!.throughput.origin).toBe(origin);
     expect(saved.result.multiServer.servers[0]!.upload!.reportedBytesPerSec).toBeGreaterThan(0);
+    expect(saved.result.multiServer.servers[0]!.throughput.uploadMethod).toBe("mixed");
     expect(uploads).toBeGreaterThan(0);
+    expect(upgrades).toBeGreaterThan(1);
+    expect(socketBytes).toBeGreaterThan(1 << 20);
     expect(checkpoints).toBeGreaterThan(5);
     expect(feeds).toBe(1);
     expect(withheld).toBeGreaterThan(0);

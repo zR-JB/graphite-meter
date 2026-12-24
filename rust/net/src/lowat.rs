@@ -306,7 +306,7 @@ pub struct BulkReceiver {
     bytes: u64,
     out_of_order_packets: u32,
     lossy_until: Instant,
-    full_read: bool,
+    more: bool,
 }
 
 impl BulkReceiver {
@@ -332,7 +332,7 @@ impl BulkReceiver {
             bytes: 0,
             out_of_order_packets: 0,
             lossy_until: Instant::now(),
-            full_read: false,
+            more: false,
         })
     }
 
@@ -346,6 +346,11 @@ impl BulkReceiver {
 
     /// Waits for the next batch and discards it; `None` is the peer's end. A quiet tick yields zero.
     pub async fn receive(&mut self, remaining: u64) -> io::Result<Option<u64>> {
+        self.ready(remaining).await?;
+        self.take(remaining)
+    }
+
+    pub async fn ready(&mut self, remaining: u64) -> io::Result<()> {
         let reading = self.reading.as_ref().ok_or(io::ErrorKind::NotConnected)?;
         let lowat = match reading {
             Reading::Batched(_, low) => remaining.min(*low) as libc::c_int,
@@ -355,12 +360,8 @@ impl BulkReceiver {
             setsockopt(reading, ReadLowWater, &lowat)?;
             self.lowat = lowat;
         }
-        let read = match reading {
-            // Every read reopens the window, so a queue that waits between reads never empties.
-            Reading::Batched(socket, _) if self.full_read => {
-                tokio::task::yield_now().await;
-                discard(socket, remaining)
-            }
+        match reading {
+            Reading::Batched(..) if self.more => tokio::task::yield_now().await,
             Reading::Batched(socket, low) => {
                 let ticks = *low > 1;
                 if ticks {
@@ -377,21 +378,56 @@ impl BulkReceiver {
                     }
                     () = &mut self.tick, if ticks => {}
                 }
-                discard(socket, remaining)
             }
-            Reading::Napping(socket) => {
+            Reading::Napping(_) => {
                 self.tick.as_mut().reset(Self::next_tick(Self::NAP));
                 self.tick.as_mut().await;
-                discard(socket, remaining)
             }
+        }
+        Ok(())
+    }
+
+    pub fn take(&mut self, limit: u64) -> io::Result<Option<u64>> {
+        let limit = limit.min(DISCARD_MAX as u64);
+        let read = discard(self.socket()?, limit);
+        self.took(read, limit)
+    }
+
+    pub fn read(&mut self, head: &mut [u8]) -> io::Result<Option<u64>> {
+        let limit = head.len() as u64;
+        let read = recv(self.socket()?, head, RecvFlags::empty());
+        self.took(read.map(|(_, read)| read).map_err(Into::into), limit)
+    }
+
+    pub fn writer(&mut self) -> io::Result<&mut TcpStream> {
+        let reading = self.reading.take().ok_or(io::ErrorKind::NotConnected)?;
+        let low = match &reading {
+            Reading::Batched(_, low) => *low,
+            Reading::Napping(_) => Self::LOW,
         };
+        let Reading::Batched(socket, _) = self
+            .reading
+            .insert(Reading::Batched(reading.into_tokio()?, low))
+        else {
+            unreachable!()
+        };
+        Ok(socket)
+    }
+
+    fn socket(&self) -> io::Result<&Reading> {
+        self.reading
+            .as_ref()
+            .ok_or_else(|| io::ErrorKind::NotConnected.into())
+    }
+
+    fn took(&mut self, read: io::Result<usize>, limit: u64) -> io::Result<Option<u64>> {
         let read = match read {
             Ok(0) => return Ok(None),
             Ok(n) => n as u64,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
             Err(error) => return Err(error),
         };
-        self.full_read = read >= DISCARD_MAX as u64;
+        self.more = read == limit;
         self.bytes += read;
         if self.bytes >= Self::FAST || self.since.elapsed() >= Self::WINDOW {
             self.adapt()?;
