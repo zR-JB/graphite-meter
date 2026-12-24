@@ -132,8 +132,9 @@ pub async fn interactive(
             effects.extend(app.event(&event, now));
         }
         paint |= app.hovered() != hovered;
-        if paint && scheduled && !ticked && frame.deadline().into_std() <= now {
+        if scheduled && !ticked && frame.deadline().into_std() <= now {
             effects.extend(app.tick(now));
+            paint = true;
         }
         for effect in effects {
             match effect {
