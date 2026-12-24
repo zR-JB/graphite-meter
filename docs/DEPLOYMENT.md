@@ -400,17 +400,24 @@ server {
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
         client_max_body_size 0;
+
+        location = /upload {
+            proxy_pass http://graphite_meter;
+            tcp_nodelay off;
+        }
     }
 }
 ```
 
 Without buffering, nginx still moves data through one buffer at a time. The 128 KB sizes replace defaults of 4 to
-16 KB and cut nginx's CPU time per transferred byte to less than half.
+16 KB and cut nginx's CPU time per transferred byte to less than half. For uploads, `tcp_nodelay off` lets nginx pass
+on several packets at once instead of each one as it arrives. Keep it out of the other paths, where it would delay
+latency probes.
 
 **Nginx Proxy Manager:** enable WebSockets, disable caching and paste the complete `location /` block under
-Advanced. `upstream` and `map` are not allowed there, so change two lines: `proxy_pass http://graphite-meter:7246;`
-with your server's address, and `proxy_set_header Connection $http_connection;`. Do not use a Custom Location for
-`/` instead: it leaves out `X-Forwarded-Host`, which sign-in needs.
+Advanced. `upstream` and `map` are not allowed there, so change three lines: both `proxy_pass` lines to
+`proxy_pass http://graphite-meter:7246;` with your server's address, and `proxy_set_header Connection $http_connection;`.
+Do not use a Custom Location for `/` instead: it leaves out `X-Forwarded-Host`, which sign-in needs.
 
 ### Caddy
 

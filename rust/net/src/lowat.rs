@@ -612,9 +612,14 @@ impl<'a> BlockSender<'a> {
     const SMALL_FLIGHT: u64 = 384 << 10;
 
     pub fn new(socket: TcpStream, block: &'a SendBlock) -> Self {
-        let paced = tcp_path_info(&socket).is_ok_and(|info| {
-            info.min_rtt_us >= MIN_PACING_RTT_US && info.max_pacing_rate == u64::MAX
-        });
+        // BBR paces itself, and would take a limit for the path's own rate.
+        let bbr = socket2::SockRef::from(&socket)
+            .tcp_congestion()
+            .is_ok_and(|name| name.starts_with(b"bbr"));
+        let paced = !bbr
+            && tcp_path_info(&socket).is_ok_and(|info| {
+                info.min_rtt_us >= MIN_PACING_RTT_US && info.max_pacing_rate == u64::MAX
+            });
         Self {
             previous_lowat: socket2::SockRef::from(&socket).tcp_notsent_lowat().ok(),
             socket,
