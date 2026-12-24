@@ -133,10 +133,8 @@
     }
   }
 
-  /* The stage is the anchor the phase toast keeps to, clear of docked sheets. */
   .stage {
     position: relative;
-    anchor-name: --stage;
     grid-area: stage;
     display: flex;
     flex-direction: column;
@@ -148,6 +146,18 @@
     overflow: clip auto;
     overscroll-behavior: contain;
     transition: translate var(--dur-sheet) var(--ease-out-head);
+    /* Even unused anchors make a moving stage lay out on every frame. */
+    &:has(~ .phase-toast:is(.visible, .leaving)) {
+      anchor-name: --stage;
+    }
+    :root:not([data-layout="flyout"]) &:not(:has(:popover-open)) {
+      & :is([popovertarget], .run-keys) {
+        anchor-name: none !important;
+      }
+      & [popover] {
+        transition: none;
+      }
+    }
     & > .gauge-panel {
       flex: 1 1 0;
       width: 100%;
