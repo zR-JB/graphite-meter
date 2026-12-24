@@ -23,15 +23,17 @@ use crossterm::{
         enable_raw_mode,
     },
 };
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use graphite_meter_net::Pool;
 use graphite_meter_proto::origin::Origin;
 use ratatui_core::{backend::Backend, buffer::Buffer};
 use ratatui_crossterm::CrosstermBackend;
 use std::{
+    future::poll_fn,
     io::{self, BufWriter, IsTerminal, Write},
     pin::pin,
     sync::Arc,
+    task::Poll,
     time::Instant,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -74,27 +76,54 @@ pub async fn interactive(
     let mut scheduled = true;
     let (mut changed, mut resized) = (true, true);
     loop {
-        let (effects, paint) = tokio::select! {
+        let (mut effects, mut paint, mut from_input, mut ticked) =
+            (Vec::new(), false, false, false);
+        let hovered = app.hovered();
+        tokio::select! {
+            biased;
+            Some(status) = signals.recv() => {
+                effects = app.signal(status);
+                paint = true;
+            }
+            event = input.next() => {
+                from_input = true;
+                take_input(&mut app, event, Instant::now(), &mut effects, &mut paint, &mut resized);
+            }
+            _ = &mut frame, if scheduled => {
+                effects = app.tick(Instant::now());
+                (paint, ticked) = (true, true);
+            }
             Some(event) = received.recv() => {
                 changed = true;
-                (app.event(&event, Instant::now()), false)
+                effects = app.event(&event, Instant::now());
             }
-            input = input.next() => {
-                let immediate = match &input {
-                    Some(Input::Mouse(mouse)) => !matches!(mouse.kind, MouseEventKind::Moved | MouseEventKind::Drag(_) | MouseEventKind::Up(_)),
-                    Some(Input::Key(key)) => key.kind != KeyEventKind::Release,
-                    _ => true,
-                };
-                resized |= matches!(&input, Some(Input::Resize(..)));
-                let hovered = app.hovered();
-                let effects = input.map_or_else(|| vec![Effect::Quit], |input| app.input(input, Instant::now()));
-                (effects, immediate || app.hovered() != hovered)
+        }
+        let now = Instant::now();
+        while let Ok(status) = signals.try_recv() {
+            effects.extend(app.signal(status));
+            paint = true;
+        }
+        if from_input {
+            for _ in 0..256 {
+                if effects.contains(&Effect::Quit) {
+                    break;
+                }
+                match poll_fn(|cx| Poll::Ready(input.as_mut().poll_next(cx))).await {
+                    Poll::Ready(event) => {
+                        take_input(&mut app, event, now, &mut effects, &mut paint, &mut resized);
+                    }
+                    Poll::Pending => break,
+                }
             }
-            _ = &mut frame, if scheduled => (app.tick(Instant::now()), true),
-            Some(status) = signals.recv() => {
-                (app.signal(status), true)
-            }
-        };
+        }
+        while let Ok(event) = received.try_recv() {
+            changed = true;
+            effects.extend(app.event(&event, now));
+        }
+        paint |= app.hovered() != hovered;
+        if paint && scheduled && !ticked && frame.deadline().into_std() <= now {
+            effects.extend(app.tick(now));
+        }
         for effect in effects {
             match effect {
                 Effect::Command(command) => controller.command(*command),
@@ -140,6 +169,29 @@ pub async fn interactive(
     }
 }
 
+fn take_input(
+    app: &mut App,
+    event: Option<Input>,
+    now: Instant,
+    effects: &mut Vec<Effect>,
+    paint: &mut bool,
+    resized: &mut bool,
+) {
+    *paint |= match &event {
+        Some(Input::Mouse(mouse)) => !matches!(
+            mouse.kind,
+            MouseEventKind::Moved | MouseEventKind::Drag(_) | MouseEventKind::Up(_)
+        ),
+        Some(Input::Key(key)) => key.kind != KeyEventKind::Release,
+        _ => true,
+    };
+    *resized |= matches!(&event, Some(Input::Resize(..)));
+    match event {
+        Some(event) => effects.extend(app.input(event, now)),
+        None => effects.push(Effect::Quit),
+    }
+}
+
 #[derive(Default)]
 struct Screen {
     current: Buffer,
@@ -166,7 +218,8 @@ impl Screen {
         if !progress {
             drawn.progress = Progress::None;
         }
-        let redraw = resized || self.current != self.previous;
+        let mut diff = self.previous.diff_iter(&self.current).peekable();
+        let redraw = resized || diff.peek().is_some();
         let bytes = drawn.bytes(Some(&self.shown), redraw, app.profile);
         if redraw || !bytes.is_empty() {
             out.write_all(b"\x1b[?2026h")?;
@@ -174,7 +227,7 @@ impl Screen {
                 queue!(out, Clear(ClearType::All))?;
             }
             if redraw {
-                out.draw(self.previous.diff_iter(&self.current))?;
+                out.draw(diff)?;
                 std::mem::swap(&mut self.current, &mut self.previous);
             }
             out.write_all(&bytes)?;
