@@ -57,10 +57,6 @@
       padding-bottom: var(--space-2);
       border-bottom: var(--hairline) solid var(--border);
     }
-    & .kv > .hint {
-      color: var(--text-muted);
-      font: var(--role-label);
-    }
     & .units {
       gap: var(--space-2);
       & > span + .segmented {
@@ -89,7 +85,6 @@
       min-height: 20px;
       font: var(--role-title);
     }
-    & :is(.list-label, .server-feedback) small,
     & .server-status {
       color: var(--text-soft);
       font: var(--role-caption);
@@ -295,18 +290,12 @@
           background: none;
           color: transparent;
         }
-        &:disabled {
-          cursor: not-allowed;
-        }
       }
       &:has(input:focus-visible) .stepper-shown {
         visibility: hidden;
       }
       &:has(input[aria-invalid="true"]) .stepper-shown {
         color: var(--warn);
-      }
-      &:has(input:disabled) .stepper-shown {
-        opacity: 0.5;
       }
     }
     & .stepper-shown {

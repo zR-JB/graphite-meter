@@ -425,12 +425,9 @@
   .kv > :is(label, .link-row) {
     flex-wrap: nowrap;
   }
-  /* A locked row dims as one, like a disabled button; a select's own fade would compound it. */
+  /* A locked row dims as one, like a disabled button. */
   .kv:not(.choices) > label:has(:disabled) {
     opacity: 0.5;
-  }
-  .kv:not(.choices) > label select:disabled {
-    opacity: 1;
   }
   .kv dt,
   .kv dd .aside {
@@ -597,7 +594,7 @@
     gap: var(--space-2);
     min-height: 20px;
   }
-  .group-head > :is(.btn, .segmented) {
+  .group-head > .btn {
     margin-block: calc((20px - var(--control-h)) / 2);
   }
   .group > h3,
@@ -657,10 +654,6 @@
   .segmented:has(> [aria-pressed="true"])::before {
     opacity: 1;
   }
-  /* A locked control's thumb dims with its words. */
-  .segmented:has(> [aria-pressed="true"]):has(> :disabled)::before {
-    opacity: 0.5;
-  }
   /* Segments share spare width but never shrink below their word. */
   .segmented > button {
     min-width: 0;
@@ -684,15 +677,12 @@
     background: var(--selected-wash);
     box-shadow: var(--elev-recess);
   }
-  .segmented > button:disabled {
-    opacity: 0.5;
-  }
   .segmented > button:focus-visible {
     outline-offset: -2px;
   }
   /* The hover wash lies on an unchosen segment only; the chosen one already stands on its plate. */
   @media (hover: hover) {
-    .segmented > button:hover:not(:disabled, [aria-pressed="true"]) {
+    .segmented > button:hover:not([aria-pressed="true"]) {
       background-image: linear-gradient(var(--hover-wash) 0 0);
       color: var(--text);
     }
@@ -717,9 +707,6 @@
   .empty-state > :where(h1, h2) {
     color: var(--text);
     font: var(--role-panel-title);
-  }
-  .empty-state > :where(p) {
-    max-width: 420px;
   }
   .empty-state > :where(.btn) {
     margin-top: var(--space-2);
