@@ -12,9 +12,10 @@ const TOTALS = 512;
 /** Every lane of every server reads its total at each of these steps from the window's opening. */
 export const EDGE_MS = 250;
 
-/** A lane that has read all there is lets data gather: this long, or once proven slow to the next even share of EDGE_MS. */
+/** A lane that has read all there is lets data gather: this long, or below these bytes/ms to the next even share of EDGE_MS. */
 const GATHER_MS = 4;
-const SLOW_GATHER_MS = EDGE_MS / 10;
+const MEDIUM = { below: 50_000, ms: EDGE_MS / 25 };
+const SLOW = { below: 2_600, ms: EDGE_MS / 10 };
 /** Browsers hand out no less than this at a time while more is waiting. */
 const GATHER_BYTES = 64 * 1024;
 
@@ -37,7 +38,7 @@ export async function countBytes(
     return;
   }
   let buffer = new ArrayBuffer(READ_BYTES);
-  let slow = false;
+  let rate = Number.POSITIVE_INFINITY;
   let since = performance.now();
   let gathered = 0;
   try {
@@ -49,14 +50,14 @@ export async function countBytes(
       const bytes = value.byteLength;
       count(bytes);
       gathered += bytes;
-      const full = bytes >= GATHER_BYTES;
-      if (full || now - since >= SLOW_GATHER_MS) {
-        slow = !full && (gathered / (now - since)) * SLOW_GATHER_MS < GATHER_BYTES;
+      if (now - since >= SLOW.ms) {
+        rate = gathered / (now - since);
         since = now;
         gathered = 0;
       }
-      if (!full && now > asked) {
-        const wait = slow ? SLOW_GATHER_MS - (now % SLOW_GATHER_MS) : GATHER_MS;
+      if (bytes < GATHER_BYTES && now > asked) {
+        const step = rate < SLOW.below ? SLOW.ms : MEDIUM.ms;
+        const wait = rate < MEDIUM.below ? step - (now % step) : GATHER_MS;
         await new Promise((resolve) => setTimeout(resolve, wait));
       }
       // A read detaches the buffer it fills and hands its memory back in the view.
