@@ -87,7 +87,7 @@ export function Sheet(props: {
     });
     const rest = (): void => {
       if (!live) return;
-      const moving = [sheet, sheet.closest("#console")!].flatMap((el) => el.getAnimations());
+      const moving = sheet.getAnimations();
       if (moving.length)
         return void Promise.allSettled(moving.map((animation) => animation.finished)).then(rest);
       land(sheet);

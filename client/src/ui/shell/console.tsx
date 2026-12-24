@@ -4,7 +4,6 @@ import type { App } from "../../app/app";
 import { markDocument } from "./document";
 import { Show } from "../../lib/dom";
 import { nextFrame } from "../../lib/frame";
-import { reducedMotion } from "../../lib/motion";
 import { insert } from "../../lib/jsx-runtime";
 import { computed, effect, onCleanup, scope, type Read } from "../../lib/signal";
 import { START_OVER } from "../../view/words";
@@ -67,30 +66,17 @@ export function mountConsole(
     const ctl = createShell(app, layout);
     const { shell } = ctl;
 
-    // A dock resizes the workspace for real, so nothing in it is stretched and a reversal goes on from where it is.
-    let shown = "";
-    let sliding: Animation | undefined;
-    effect(() => {
+    // The final width applies once. Only a change of panels slides the centre, so a dragged edge tracks the pointer.
+    let panels = ctl.panels.peek();
+    const stageStyle = computed(() => {
+      const current = ctl.panels();
+      const resize = current === panels;
+      panels = current;
       const { left, right } = ctl.docks();
-      const columns = `${left.column}px minmax(0, 1fr) ${right.column}px`;
-      const next = `${left.column > 0} ${right.column > 0}`;
-      const now =
-        shown &&
-        next !== shown &&
-        !reducedMotion.peek() &&
-        !document.hidden &&
-        layout.mode.peek() !== "flyout"
-          ? getComputedStyle(frame).gridTemplateColumns
-          : "";
-      shown = next;
-      sliding?.cancel();
-      frame.style.gridTemplateColumns = columns;
-      if (!now) return;
-      const [from, , to] = now.split(" ");
-      sliding = frame.animate(
-        { gridTemplateColumns: [`${from} minmax(0, 1fr) ${to}`, columns] },
-        { duration: 320, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-      );
+      const shift = Math.round((left.column - right.column) / 2);
+      return `margin-inline: ${left.column - shift}px ${right.column + shift}px; translate: ${shift}px;${
+        resize ? "transition: none" : ""
+      }`;
     });
 
     const { away } = shell;
@@ -102,6 +88,7 @@ export function mountConsole(
         class={() =>
           `stage measurement-stage${away() ? " away" : ""}${previous() ? " previous" : ""}`
         }
+        style={stageStyle}
         aria-label="Measurement workspace"
         tabindex="-1"
         aria-hidden={() => (away() ? "true" : undefined)}
@@ -123,6 +110,7 @@ export function mountConsole(
         {() => (
           <section
             class="stage history-stage"
+            style={stageStyle}
             inert={ctl.flyout}
             ref={(node) => {
               ctl.elements.history = node;
@@ -137,7 +125,7 @@ export function mountConsole(
       </Show>,
       <Show when={() => ctl.workspace() === "not-found"}>
         {() => (
-          <section class="stage history-stage" inert={ctl.flyout}>
+          <section class="stage history-stage" style={stageStyle} inert={ctl.flyout}>
             <div class="empty-state">
               <h1>Page not found</h1>
               <a class="btn btn-accent" href="#/">
