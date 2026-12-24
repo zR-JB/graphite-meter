@@ -78,14 +78,16 @@ export function Fragment(props: { children?: Child }): Node {
   return fragment;
 }
 
+const UNSET = Symbol();
+
 // A rerun yielding the last written attribute leaves the element alone, as each write restyles; live state is written every time.
 function bind(element: Element, name: string, read: () => Primitive): void {
   if (PROPERTIES.has(name)) return void effect(() => assign(element, name, read()));
-  let written: { value: Primitive } | null = null;
+  let written: Primitive | typeof UNSET = UNSET;
   effect(() => {
     const value = read();
-    if (written && Object.is(written.value, value)) return;
-    written = { value };
+    if (Object.is(written, value)) return;
+    written = value;
     assign(element, name, value);
   });
 }
@@ -115,15 +117,26 @@ function region(parent: Node, fn: () => Child): void {
   effect(() => {
     const value = fn();
     const only = start.nextSibling;
-    if (
-      (typeof value === "string" || typeof value === "number") &&
-      only instanceof Text &&
-      only.nextSibling === end
-    ) {
-      only.data = String(value);
+    if (value == null || typeof value === "boolean") {
+      if (only !== end) clear(start, end);
       return;
     }
+    if (typeof value === "string" || typeof value === "number") {
+      const text = String(value);
+      if (only instanceof Text && only.nextSibling === end) {
+        if (only.data !== text) only.data = text;
+        return;
+      }
+      if (only !== end) clear(start, end);
+      end.before(document.createTextNode(text));
+      return;
+    }
+    if (value instanceof Node && value === only && only.nextSibling === end) return;
     clear(start, end);
+    if (value instanceof Node && !(value instanceof DocumentFragment)) {
+      end.before(value);
+      return;
+    }
     const fragment = document.createDocumentFragment();
     untrack(() => insert(fragment, value));
     end.before(fragment);
