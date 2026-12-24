@@ -4,6 +4,7 @@ import type { App } from "../../app/app";
 import { markDocument } from "./document";
 import { Show } from "../../lib/dom";
 import { nextFrame } from "../../lib/frame";
+import { reducedMotion } from "../../lib/motion";
 import { insert } from "../../lib/jsx-runtime";
 import { computed, effect, onCleanup, scope, type Read } from "../../lib/signal";
 import { START_OVER } from "../../view/words";
@@ -44,6 +45,10 @@ const settle = (frame: HTMLElement) => {
       animation.finish();
 };
 
+/** Beside a sheet, on its --dur-sheet and curve. */
+const SLIDE = { duration: 220, easing: "cubic-bezier(0.215, 0.743, 0.41, 0.945)" };
+const slides = new WeakMap<Element, Animation>();
+
 /** Mounts the console into `root` and renders the URL it loaded with; the disposer takes it down again. */
 export function mountConsole(
   root: HTMLElement,
@@ -66,17 +71,26 @@ export function mountConsole(
     const ctl = createShell(app, layout);
     const { shell } = ctl;
 
-    // The final width applies once. Only a change of panels slides the centre, so a dragged edge tracks the pointer.
-    let panels = ctl.panels.peek();
     const stageStyle = computed(() => {
-      const current = ctl.panels();
-      const resize = current === panels;
-      panels = current;
       const { left, right } = ctl.docks();
-      const shift = Math.round((left.column - right.column) / 2);
-      return `margin-inline: ${left.column - shift}px ${right.column + shift}px; translate: ${shift}px;${
-        resize ? "transition: none" : ""
-      }`;
+      return `margin-inline: ${left.column}px ${right.column}px`;
+    });
+    // A stage takes its final place at once and slides there from the old one; a dragged edge tracks the pointer.
+    let panels = ctl.panels.peek();
+    let centre = 0;
+    effect(() => {
+      const { left, right } = ctl.docks();
+      const [from, before] = [centre, panels];
+      centre = (left.column - right.column) / 2;
+      panels = ctl.panels();
+      if (panels === before || centre === from || reducedMotion.peek() || document.hidden) return;
+      for (const stage of frame.querySelectorAll<HTMLElement>(":scope > .stage")) {
+        const sliding = slides.get(stage);
+        const at =
+          sliding?.playState === "running" ? parseFloat(getComputedStyle(stage).translate) : 0;
+        sliding?.cancel();
+        slides.set(stage, stage.animate({ translate: [`${from - centre + at}px`, "0px"] }, SLIDE));
+      }
     });
 
     const toast = views.toast(shell) as HTMLElement;

@@ -145,7 +145,6 @@
     /* A panel gliding to its place may pass the edge; it never scrolls the stage sideways. */
     overflow: clip auto;
     overscroll-behavior: contain;
-    transition: translate var(--dur-sheet) var(--ease-out-head);
     /* Even unused anchors make a moving stage lay out on every frame. */
     :root:not([data-layout="flyout"]) &:not(:has(:popover-open)) {
       & :is(.run-keys, .view-trigger, [popovertarget^="duration-"]) {
