@@ -47,7 +47,6 @@ const settle = (frame: HTMLElement) => {
 
 /** Beside a sheet, on its --dur-sheet and curve. */
 const SLIDE = { duration: 220, easing: "cubic-bezier(0.215, 0.743, 0.41, 0.945)" };
-const slides = new WeakMap<Element, Animation>();
 
 /** Mounts the console into `root` and renders the URL it loaded with; the disposer takes it down again. */
 export function mountConsole(
@@ -78,19 +77,20 @@ export function mountConsole(
     // A stage takes its final place at once and slides there from the old one; a dragged edge tracks the pointer.
     let panels = ctl.panels.peek();
     let centre = 0;
+    let offset = 0;
+    let slides: Animation[] = [];
     effect(() => {
       const { left, right } = ctl.docks();
       const [from, before] = [centre, panels];
       centre = (left.column - right.column) / 2;
       panels = ctl.panels();
       if (panels === before || centre === from || reducedMotion.peek() || document.hidden) return;
-      for (const stage of frame.querySelectorAll<HTMLElement>(":scope > .stage")) {
-        const sliding = slides.get(stage);
-        const at =
-          sliding?.playState === "running" ? parseFloat(getComputedStyle(stage).translate) : 0;
-        sliding?.cancel();
-        slides.set(stage, stage.animate({ translate: [`${from - centre + at}px`, "0px"] }, SLIDE));
-      }
+      offset =
+        from - centre + offset * (1 - (slides[0]?.effect!.getComputedTiming().progress ?? 1));
+      for (const running of slides) running.cancel();
+      slides = [...frame.querySelectorAll(":scope > .stage")].map((stage) =>
+        stage.animate({ translate: [`${offset}px`, "0px"] }, SLIDE),
+      );
     });
 
     const toast = views.toast(shell) as HTMLElement;
