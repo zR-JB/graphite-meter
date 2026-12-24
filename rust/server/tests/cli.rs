@@ -77,16 +77,15 @@ impl Running {
         self.log.recv_timeout(Duration::from_secs(5)).unwrap()
     }
 
-    fn address(&self) -> &str {
+    fn listener(&self) -> (&str, &str) {
         self.startup
             .iter()
             .find_map(|line| line.split_once("/tcp"))
             .unwrap()
-            .0
     }
 
     fn connect(&self) -> TcpStream {
-        let stream = TcpStream::connect(self.address()).unwrap();
+        let stream = TcpStream::connect(self.listener().0).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -246,11 +245,12 @@ fn transfers(message: &str) -> usize {
 #[test]
 fn healthcheck_passes_while_the_clear_listener_answers() {
     let mut running = Running::start(&[]);
-    let address = running.address().to_owned();
+    let (address, services) = running.listener();
     assert_eq!(
-        running.startup[0].split_once(' ').unwrap().1.trim_start(),
+        services.trim_start(),
         "HTTP/1.1  UI, discovery, probe, transfers, WebSockets"
     );
+    let address = address.to_owned();
     let check = || server(&["healthcheck"], &[("GM_H1_ADDR", address.as_str())], b"");
     let healthy = check();
     assert!(healthy.status.success(), "{}", text(&healthy.stderr));

@@ -152,8 +152,14 @@ async fn connections_beyond_a_client_share_are_closed_unserved() {
 #[tokio::test]
 async fn a_bulk_upload_accepts_a_short_tail_and_keeps_its_connection() {
     let server = start(&[]).await;
+    check_upload_tail(&server, server.connect().await).await;
+}
+
+pub(super) async fn check_upload_tail<S: AsyncRead + AsyncWrite + Unpin>(
+    server: &Running,
+    mut upload: Client<S>,
+) {
     let id = server.upload_id().await;
-    let mut upload = server.connect().await;
     let mut control = server.connect().await;
     let prefix = "x".repeat(1 << 20);
     let size = prefix.len() + 1;
@@ -163,10 +169,12 @@ async fn a_bulk_upload_accepts_a_short_tail_and_keeps_its_connection() {
         ))
         .await;
     upload.send(&prefix).await;
+    upload.stream.get_mut().flush().await.unwrap();
     let checkpoint = format!("POST /upload/checkpoint?id={id}");
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let reply = control.request(&checkpoint, "").await;
+            assert_eq!(reply.status, 200);
             let counters: graphite_meter_proto::upload::Counters =
                 serde_json::from_slice(&reply.body).unwrap();
             if counters.bytes() >= prefix.len() as u64 {

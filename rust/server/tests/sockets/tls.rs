@@ -21,7 +21,7 @@ fn tls_env<'a>(cert: &'a str, key: &'a str) -> Vec<(&'static str, &'a str)> {
     vec![
         ("GM_TLS_CERT", cert),
         ("GM_TLS_KEY", key),
-        ("GM_H1_TLS_ADDR", "localhost:0"),
+        ("GM_H1_TLS_ADDR", "127.0.0.1:0"),
     ]
 }
 
@@ -58,6 +58,7 @@ async fn the_https_listener_serves_http_1_1_over_tls_1_3_only() {
         None,
         "HSTS belongs to authentication"
     );
+    connection::check_upload_tail(&server, client).await;
 
     let mut roots = rustls::RootCertStore::empty();
     roots
