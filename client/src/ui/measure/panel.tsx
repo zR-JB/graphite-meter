@@ -40,11 +40,15 @@ export function GaugePanel(props: { app: App; shell: Shell }): Node {
   const { ready } = live;
   effect(() => {
     const list = section.classList;
+    const roomy = wide() && width() >= 1040;
+    const reflow = wide() && list.contains("wide") && list.contains("roomy") !== roomy;
+    const play = reflow && ready.peek() && !away.peek() ? prepareFlip(section) : undefined;
     list.toggle("wide", wide());
     list.toggle("short", width() >= 492 && short());
     list.toggle("tablet", wide() && !desktop());
-    list.toggle("roomy", wide() && width() >= 1040);
+    list.toggle("roomy", roomy);
     list.toggle("compact", !wide());
+    play?.();
   });
 
   // A page scrolled on the start screen or a result would run with its dial cut off.

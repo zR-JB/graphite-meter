@@ -45,10 +45,8 @@ export function prepareFlip(root: ParentNode): (() => void) | undefined {
     const after = boxes(root);
     for (const [key, { el, box, size }] of after) {
       const old = before.get(key);
-      if (
-        old?.el !== el ||
-        (el.hasAttribute("data-flip-resize") && Math.abs(old.box.width - box.width) >= 1)
-      ) {
+      const resized = old && !size && Math.abs(old.box.width - box.width) >= 1;
+      if (old?.el !== el || (resized && el.hasAttribute("data-flip-resize"))) {
         moving.set(
           el,
           el.animate(
@@ -58,6 +56,7 @@ export function prepareFlip(root: ParentNode): (() => void) | undefined {
         );
         continue;
       }
+      if (resized) continue;
       const parent = el.parentElement?.closest<HTMLElement>("[data-flip]")?.dataset.flip;
       const base = parent && before.get(parent)?.box;
       const next = parent && after.get(parent)?.box;
