@@ -771,9 +771,6 @@
       transition: rotate var(--rescale) var(--ease-out);
     }
     .result-head .dial-pin {
-      transition:
-        height var(--dur-stage) var(--ease-out),
-        box-shadow var(--dur-stage) var(--ease-out);
       animation: pop var(--dur-stage) var(--ease-spring) var(--at) backwards;
     }
     /* A new run rewinds the result: the arcs drain back to zero together and the markers drop off. */
