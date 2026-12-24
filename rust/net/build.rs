@@ -10,11 +10,7 @@ fn main() {
         .file("src/memmove.c")
         .compile("graphite-memmove");
     println!("cargo:rustc-link-arg-tests=-Wl,--wrap=memmove");
-    if target("ENV") == "musl"
-        && target("FEATURE")
-            .split(',')
-            .any(|name| name == "crt-static")
-    {
+    if target("ENV") == "musl" {
         println!("cargo:link-arg=-Wl,--wrap=memmove");
     }
 }
