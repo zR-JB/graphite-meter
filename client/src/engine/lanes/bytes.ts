@@ -55,7 +55,7 @@ export async function countBytes(
         since = now;
         gathered = 0;
       }
-      if (bytes < GATHER_BYTES && now > asked) {
+      if (bytes < GATHER_BYTES && (now > asked || rate < MEDIUM.below)) {
         const step = rate < SLOW.below ? SLOW.ms : MEDIUM.ms;
         const wait = rate < MEDIUM.below ? step - (now % step) : GATHER_MS;
         await new Promise((resolve) => setTimeout(resolve, wait));
