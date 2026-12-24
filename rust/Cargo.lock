@@ -660,6 +660,7 @@ name = "graphite-meter-net"
 version = "0.0.0"
 dependencies = [
  "base64",
+ "cc",
  "getrandom 0.4.4",
  "graphite-meter-proto",
  "graphite-meter-testkit",

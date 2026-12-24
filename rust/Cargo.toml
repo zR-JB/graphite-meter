@@ -34,6 +34,7 @@ argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "ze
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm", "ring-io", "ring-sig-verify"] }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 bytes = "1.12.2"
+cc = "1.15.0"
 crossterm = { version = "0.29.0", features = ["event-stream"] }
 form_urlencoded = "1.2.3"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }

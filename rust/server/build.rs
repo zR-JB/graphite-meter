@@ -7,6 +7,9 @@ use std::{env, fs, path::Path};
 
 fn main() -> Result<(), String> {
     println!("cargo:rerun-if-env-changed=GM_ASSET_DIR");
+    if env::var_os("DEP_GRAPHITE_MEMMOVE_WRAP").is_some() {
+        println!("cargo:rustc-link-arg-bins=-Wl,--wrap=memmove");
+    }
     let configured = env::var_os("GM_ASSET_DIR");
     let reviewed = graphite_meter_legal::embed(configured.is_some())?;
     let output = graphite_meter_legal::out_dir()?;
