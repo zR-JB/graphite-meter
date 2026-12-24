@@ -117,7 +117,6 @@ pub enum BulkRead {
     Sampling {
         started: Instant,
         bytes: u64,
-        burst: u64,
         waits: u8,
     },
     Batch {
@@ -133,15 +132,14 @@ impl BulkRead {
     const SAMPLE_WAITS: u8 = 12;
     const SAMPLE_TIME: Duration = Duration::from_millis(50);
     /// Target kernel batching interval: well below `WAIT` so steady transfers stay batched without adding delay.
-    const TARGET_WAIT_US: u128 = 2_000;
+    const TARGET_WAIT_US: u128 = 8_000;
     /// A short burst of data must not stall the sender or progress checkpoints.
-    pub const WAIT: Duration = Duration::from_millis(5);
+    pub const WAIT: Duration = Duration::from_millis(20);
 
     pub fn sample() -> Self {
         Self::Sampling {
             started: Instant::now(),
             bytes: 0,
-            burst: 0,
             waits: 0,
         }
     }
@@ -166,9 +164,8 @@ impl BulkRead {
     }
 
     pub fn on_read(&mut self, moved: usize) {
-        if let Self::Sampling { bytes, burst, .. } = self {
+        if let Self::Sampling { bytes, .. } = self {
             *bytes += moved as u64;
-            *burst += moved as u64;
         }
     }
 
@@ -176,13 +173,9 @@ impl BulkRead {
         if let Self::Sampling {
             started,
             bytes,
-            burst,
             waits,
         } = self
         {
-            if std::mem::take(burst) == 0 {
-                return;
-            }
             *waits = waits.saturating_add(1);
             if *waits >= Self::SAMPLE_WAITS && *bytes >= Self::SAMPLE_BYTES {
                 let now = Instant::now();
