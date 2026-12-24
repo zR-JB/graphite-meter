@@ -730,7 +730,9 @@ impl<'a> BlockSender<'a> {
             self.drained_at = Some(now + excess.min(Self::OPENING));
             return self.limit(rate as libc::c_ulong);
         }
-        let standing = info.flight_bytes > (bdp * 11 / 10).max(Self::SMALL_FLIGHT);
+        // Slow start's flight always leads the measured rate; only delay tells a queue from it.
+        let standing = info.rtt_us > info.min_rtt_us * 17 / 16
+            && info.flight_bytes > (bdp * 11 / 10).max(Self::SMALL_FLIGHT);
         self.limit(if standing {
             (self.rate * 95 / 100).max(1) as libc::c_ulong
         } else {
@@ -899,5 +901,27 @@ mod tests {
         drop(reader);
         sender.ready(Interest::WRITABLE).await.unwrap();
         assert!(sender.refill(64 << 20).is_err());
+    }
+
+    #[tokio::test]
+    async fn only_a_flight_that_delays_the_path_is_slowed() {
+        let block = SendBlock::new(&[0; 4096]).unwrap();
+        let (writer, _reader) = loopback_pair().await;
+        let mut sender = BlockSender::new(writer, &block);
+        sender.paced = true;
+        let mut info = TcpPathInfo {
+            delivery_bytes_per_sec: 25_000_000,
+            max_pacing_rate: UNPACED,
+            rtt_us: 40_000,
+            min_rtt_us: 40_000,
+            flight_bytes: 2_000_000,
+            unsent_bytes: 0,
+            out_of_order_packets: 0,
+        };
+        sender.pace(&info).unwrap();
+        assert_eq!(sender.limit, PACING_RATE, "slow start doubles its flight");
+        info.rtt_us = 43_000;
+        sender.pace(&info).unwrap();
+        assert_eq!(sender.limit, 23_750_000);
     }
 }
