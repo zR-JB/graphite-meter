@@ -2,13 +2,19 @@ use std::env::var;
 
 fn main() {
     println!("cargo:rerun-if-changed=src/memmove.c");
-    if var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("musl")
-        && var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+    let target = |key: &str| var(format!("CARGO_CFG_TARGET_{key}")).unwrap_or_default();
+    if target("OS") != "linux" || target("ARCH") != "x86_64" {
+        return;
+    }
+    cc::Build::new()
+        .file("src/memmove.c")
+        .compile("graphite-memmove");
+    println!("cargo:rustc-link-arg-tests=-Wl,--wrap=memmove");
+    if target("ENV") == "musl"
+        && target("FEATURE")
+            .split(',')
+            .any(|name| name == "crt-static")
     {
-        cc::Build::new()
-            .file("src/memmove.c")
-            .flag("-fno-tree-loop-distribute-patterns")
-            .link_lib_modifier("+whole-archive")
-            .compile("graphite-memmove");
+        println!("cargo:link-arg=-Wl,--wrap=memmove");
     }
 }
