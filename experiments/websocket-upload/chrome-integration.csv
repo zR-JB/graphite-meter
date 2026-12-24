@@ -1,0 +1,9 @@
+limit_Mbit_s_0_unrestricted,method,rep,upgrade_requests,post_requests,receiver_Gbit_s,payload_GB,browser_ms_per_payload_GB,server_process_ms_per_payload_GB,server_HWM_MB,loaded_probes,p95_ms,interface_Gbit_s_seconds_4_to_6
+0,POST,1,0,535,20.332,15.222,683.887,8.582,10.301,24,0.6,20.251
+0,POST,2,0,522,19.824,14.875,689.747,8.255,9.982,24,0.7,20.038
+0,WebSocket,1,6,0,25.881,19.425,376.83,11.925,10.076,24,0.2,25.926
+0,WebSocket,2,6,0,25.89,19.418,359.98,11.833,10.146,24,0.3,25.944
+10000,POST,1,0,262,9.562,7.16,661.988,11.513,10.297,24,2.3,9.57
+10000,POST,2,0,262,9.563,7.17,665.304,13.113,10.31,24,2.3,9.579
+10000,WebSocket,1,6,0,9.563,7.173,500.457,18.346,10.138,24,2.3,9.576
+10000,WebSocket,2,6,0,9.564,7.173,507.446,17.582,9.978,24,2.7,9.581

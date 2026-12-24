@@ -1,0 +1,117 @@
+diff --git a/client/src/engine/net/streams.ts b/client/src/engine/net/streams.ts
+index 99789605..8360d86d 100644
+--- a/client/src/engine/net/streams.ts
++++ b/client/src/engine/net/streams.ts
+@@ -80,8 +80,9 @@ export const feedSocket = (discovery: PlanServer["discovery"]): boolean =>
+     .get(discovery.origin)
+     ?.targets.some(({ transport }) => transport === "websocket");
+
++/** HTTP/1.1 upload data rides WebSockets where the server takes them in Chromium, told by an API only it has: elsewhere no gain is measured. */
+ export const laneSocket = (offered: boolean, protocol: HttpProtocol): boolean =>
+-  offered && !isMultiplexed(protocol) && typeof WebSocket === "function";
++  offered && !isMultiplexed(protocol) && "WebSocketStream" in globalThis;
+
+ // Fill smaller requests first. A tie leaves spare slots to earlier servers and directions.
+ function cap(lanes: Lanes[], available: number, by: "pool" | "lease"): void {
+diff --git a/client/src/engine/workers/lane.ts b/client/src/engine/workers/lane.ts
+index b5f97c6f..21b4646b 100644
+--- a/client/src/engine/workers/lane.ts
++++ b/client/src/engine/workers/lane.ts
+@@ -22,10 +22,9 @@ const MIN_DOWNLOAD_BYTES = 1024 * 1024;
+ /** A socket holds about this much unsent data, topped up four times as often. */
+ const QUEUE_MS = 100;
+ const MIN_QUEUE_BYTES = 128 * 1024;
+-let MAX_QUEUE_BYTES = 4 * 1024 * 1024;
++const MAX_QUEUE_BYTES = 4 * 1024 * 1024;
+ const MIN_MESSAGE_BYTES = 64 * 1024;
+-let MAX_MESSAGE_BYTES = 768 * 1024;
+-let lanes=0, step=4,frameBytes=0;
++const MAX_MESSAGE_BYTES = 768 * 1024;
+ const POSTED_MS = 250;
+
+ const ignore = () => {};
+@@ -54,12 +53,6 @@ self.onmessage = (event: MessageEvent<LaneCommand>) => {
+   if (data.type === "flush") return postMessage(reports.flushed(data.at));
+   if (data.type === "until") return void (until = data.until);
+   if (data.type === "park" || data.type === "stop") return void stop(data.type);
+-  const tune = String(Reflect.get(data, "test") || "0").split(".").map(Number);
+-  lanes = tune[0] ?? 0;
+-  MAX_MESSAGE_BYTES = (tune[1] || 768)*1024;
+-  MAX_QUEUE_BYTES = (tune[2] || 4)*1024*1024;
+-  step = tune[3] || 4;
+-  frameBytes = tune[4] || 0;
+   const { signal } = lane;
+   running = (data.type === "download" ? download(data, signal) : upload(data, signal)).then(
+     post,
+@@ -160,7 +153,7 @@ async function uploadSocket(url: string, signal: AbortSignal): Promise<LaneRepor
+   try {
+     await Promise.race([opened.promise, wait(ESTABLISH_MS)]);
+     if (socket.readyState !== WebSocket.OPEN) return null;
+-    const block = randomBlock(frameBytes || MAX_MESSAGE_BYTES);
++    const block = randomBlock(MAX_MESSAGE_BYTES);
+     const startedAt = performance.now();
+     let queued = 0;
+     let posted = { bytes: 0, at: startedAt };
+@@ -171,7 +164,7 @@ async function uploadSocket(url: string, signal: AbortSignal): Promise<LaneRepor
+       const queue = Math.min(MAX_QUEUE_BYTES, Math.max(MIN_QUEUE_BYTES, perMs * QUEUE_MS));
+       const message = block.subarray(
+         0,
+-        frameBytes || Math.min(MAX_MESSAGE_BYTES, Math.max(MIN_MESSAGE_BYTES, Math.floor(queue / 2))),
++        Math.min(MAX_MESSAGE_BYTES, Math.max(MIN_MESSAGE_BYTES, Math.floor(queue / 4))),
+       );
+       while (socket.bufferedAmount < queue) {
+         socket.send(message);
+@@ -181,7 +174,7 @@ async function uploadSocket(url: string, signal: AbortSignal): Promise<LaneRepor
+         post({ type: "posted", bytes: sent - posted.bytes, elapsedMs: now - posted.at });
+         posted = { bytes: sent, at: now };
+       }
+-      await new Promise(r=>setTimeout(r,perMs ? queue / perMs / step : 1));
++      await wait(perMs ? queue / perMs / 4 : 1);
+     }
+     if (ending) return { type: "stopped" };
+     const close = await ended.promise;
+@@ -208,7 +201,7 @@ async function upload(
+   }: Extract<LaneCommand, { type: "upload" }>,
+   signal: AbortSignal,
+ ): Promise<LaneReport> {
+-  const carried = (lane??0)<lanes && socket && (await uploadSocket(socket, signal));
++  const carried = socket && (await uploadSocket(socket, signal));
+   if (carried) return carried;
+   signal.throwIfAborted();
+   if (body.size !== largest) {
+diff --git a/rust/server/src/transport/websocket.rs b/rust/server/src/transport/websocket.rs
+index 21dea354..9d8c6bf0 100644
+--- a/rust/server/src/transport/websocket.rs
++++ b/rust/server/src/transport/websocket.rs
+@@ -234,8 +234,6 @@ async fn exchange<S: AsyncRead + AsyncWrite + Rehome + Unpin>(
+ /// Follows a client's frames, counting the payload of data frames without unmasking or keeping it.
+ #[derive(Default)]
+ struct Frames {
+-    seen: u64,
+-    bytes: u64,
+     head: [u8; Self::HEAD_MAX],
+     held: usize,
+     /// Payload bytes of the current frame still to come.
+@@ -243,12 +241,6 @@ struct Frames {
+     data: bool,
+ }
+
+-impl Drop for Frames {
+-    fn drop(&mut self) {
+-        eprintln!("ws-receive frames={} header_declared_bytes={} remaining={}",self.seen,self.bytes,self.payload);
+-    }
+-}
+-
+ enum Step {
+     Payload(u64),
+     /// A Close frame, or what is not a client's frame, after this much payload.
+@@ -304,9 +296,6 @@ impl Frames {
+                     .iter()
+                     .fold(0, |length, &byte| length << 8 | u64::from(byte)),
+             };
+-            self.seen+=1;
+-            self.bytes+=self.payload;
+-
+         }
+         Step::Payload(counted)
+     }
