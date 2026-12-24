@@ -127,6 +127,10 @@
   /* A top-bar key: a glyph plate in full ink, whichever component owns it. */
   .btn.key {
     color: var(--text);
+    &,
+    &::before {
+      transition: none;
+    }
   }
   .btn-inset {
     background-color: var(--surface-inset);
