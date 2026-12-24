@@ -1,0 +1,997 @@
+diff --git a/client/src/engine/lanes/stage.ts b/client/src/engine/lanes/stage.ts
+index 1253396b..6d50a479 100644
+--- a/client/src/engine/lanes/stage.ts
++++ b/client/src/engine/lanes/stage.ts
+@@ -1,6 +1,13 @@
+ // One server's resources for one stage; a failure or ended sign-in reaches the run once.
+ import { ROUTES } from "../../protocol/routes";
+-import { BROWSER_POOL, feedSocket, isGecko, isMultiplexed, needsPings } from "../net/streams";
++import {
++  BROWSER_POOL,
++  feedSocket,
++  isGecko,
++  isMultiplexed,
++  laneSocket,
++  needsPings,
++} from "../net/streams";
+ import {
+   CADENCE_MS,
+   SignInRequired,
+@@ -356,9 +363,16 @@ class Stage implements StageResources {
+                 timed: this.#timed,
+                 until: this.#untilMs,
+               };
++            const socket = laneSocket(
++              server.discovery.uploadSocket,
++              server.throughput.fetch.protocol,
++            )
++              ? auth.socket(`${target.origin.replace(/^http/, "ws")}${ROUTES.wsUpload}?${query}`)
++              : null;
+             return {
+               type: "upload",
+               url,
++              socket,
+               request,
+               streams: count,
+               maxPostBytes: maxBodyBytes.up,
+diff --git a/client/src/engine/net/checks.ts b/client/src/engine/net/checks.ts
+index 7c24aa35..13058448 100644
+--- a/client/src/engine/net/checks.ts
++++ b/client/src/engine/net/checks.ts
+@@ -244,6 +244,7 @@ export async function discover(context: CheckContext, signal: AbortSignal): Prom
+       engineVersion: document.engineVersion,
+       server: document.server,
+       maxStageMs: capabilities.maxStageMs,
++      uploadSocket: capabilities.uploadSocket ?? false,
+       maxMeasurements: document.lease.maxMeasurements,
+       // Redirects are refused, so the answer came from the catalog's origin, which "." names.
+       origin: entry.url,
+diff --git a/client/src/engine/net/paths.test.ts b/client/src/engine/net/paths.test.ts
+index 6a7087ff..a2e9b5f8 100644
+--- a/client/src/engine/net/paths.test.ts
++++ b/client/src/engine/net/paths.test.ts
+@@ -33,6 +33,7 @@ function offer(
+     engineVersion: "",
+     server: { name: "" },
+     maxStageMs: 300_000,
++    uploadSocket: false,
+     maxMeasurements: 32,
+     origin,
+     protocol,
+diff --git a/client/src/engine/net/streams.ts b/client/src/engine/net/streams.ts
+index 066f4c11..99789605 100644
+--- a/client/src/engine/net/streams.ts
++++ b/client/src/engine/net/streams.ts
+@@ -80,6 +80,9 @@ export const feedSocket = (discovery: PlanServer["discovery"]): boolean =>
+     .get(discovery.origin)
+     ?.targets.some(({ transport }) => transport === "websocket");
+
++export const laneSocket = (offered: boolean, protocol: HttpProtocol): boolean =>
++  offered && !isMultiplexed(protocol) && typeof WebSocket === "function";
++
+ // Fill smaller requests first. A tie leaves spare slots to earlier servers and directions.
+ function cap(lanes: Lanes[], available: number, by: "pool" | "lease"): void {
+   const waiting = lanes.sort((a, b) => b.planned - a.planned);
+diff --git a/client/src/engine/types.ts b/client/src/engine/types.ts
+index 415f5f14..7d31339a 100644
+--- a/client/src/engine/types.ts
++++ b/client/src/engine/types.ts
+@@ -81,6 +81,7 @@ export interface Discovery {
+   engineVersion: string;
+   server: { name: string; location?: string };
+   maxStageMs: number;
++  uploadSocket: boolean;
+   maxMeasurements: number;
+   /** The origin that answered the preflight, and the protocol the browser used for it. */
+   origin: string;
+diff --git a/client/src/engine/workers/lane.ts b/client/src/engine/workers/lane.ts
+index c4fe7df9..b5f97c6f 100644
+--- a/client/src/engine/workers/lane.ts
++++ b/client/src/engine/workers/lane.ts
+@@ -1,8 +1,8 @@
+-// One HTTP fetch lane (api/upload.md): a counted download loop or an upload loop of sized POSTs.
++// One HTTP lane (api/upload.md): a counted download loop, or an upload over a WebSocket or else sized POSTs.
+ import { readBody, release } from "../../protocol/documents";
+ import type { LaneCommand, LaneReport } from "../../protocol/messages";
+ import { ByteReports, countBytes, partBytes, randomBlock } from "../lanes/bytes";
+-import { downloadRefused, lost, refused } from "../lanes/endings";
++import { downloadRefused, ESTABLISH_MS, lost, refused, socketClosed } from "../lanes/endings";
+
+ /** Each POST answer idles its lane for a turnaround the other lanes cannot fully cover. */
+ const TARGET_POST_MS = 2_000;
+@@ -19,6 +19,15 @@ const STOP_WAIT_MS = 500;
+ /** A body that ends early below this came from something else, such as a proxy's page; a longer one is fetched again. */
+ const MIN_DOWNLOAD_BYTES = 1024 * 1024;
+
++/** A socket holds about this much unsent data, topped up four times as often. */
++const QUEUE_MS = 100;
++const MIN_QUEUE_BYTES = 128 * 1024;
++let MAX_QUEUE_BYTES = 4 * 1024 * 1024;
++const MIN_MESSAGE_BYTES = 64 * 1024;
++let MAX_MESSAGE_BYTES = 768 * 1024;
++let lanes=0, step=4,frameBytes=0;
++const POSTED_MS = 250;
++
+ const ignore = () => {};
+ /** The lane in this worker; a stop ends it and silences it, so the worker can carry another. */
+ let lane = new AbortController();
+@@ -45,6 +54,12 @@ self.onmessage = (event: MessageEvent<LaneCommand>) => {
+   if (data.type === "flush") return postMessage(reports.flushed(data.at));
+   if (data.type === "until") return void (until = data.until);
+   if (data.type === "park" || data.type === "stop") return void stop(data.type);
++  const tune = String(Reflect.get(data, "test") || "0").split(".").map(Number);
++  lanes = tune[0] ?? 0;
++  MAX_MESSAGE_BYTES = (tune[1] || 768)*1024;
++  MAX_QUEUE_BYTES = (tune[2] || 4)*1024*1024;
++  step = tune[3] || 4;
++  frameBytes = tune[4] || 0;
+   const { signal } = lane;
+   running = (data.type === "download" ? download(data, signal) : upload(data, signal)).then(
+     post,
+@@ -124,9 +139,67 @@ function repeated(part: Blob, bytes: number): Blob {
+ const laneSpread = (lane: number | undefined, streams: number) =>
+   streams > 1 && lane !== undefined ? 0.94 + (0.16 * (lane % streams)) / (streams - 1) : 1;
+
++/**
++ * Uploads over a WebSocket, whose data skips the copy through the browser process a POST body takes; null when none opened.
++ * Chromium's WebSocketStream would pace itself, but crashes the page when its connection drops during a write (156).
++ */
++async function uploadSocket(url: string, signal: AbortSignal): Promise<LaneReport | null> {
++  const socket = new WebSocket(url);
++  const ended = Promise.withResolvers<CloseEvent | null>();
++  const opened = Promise.withResolvers<void>();
++  const cut = () => ended.resolve(null);
++  socket.onopen = () => opened.resolve();
++  socket.onclose = ended.resolve;
++  signal.addEventListener("abort", cut);
++  if (signal.aborted) cut();
++  const wait = (ms: number) => {
++    const { promise, resolve } = Promise.withResolvers<void>();
++    const timer = setTimeout(resolve, ms);
++    return Promise.race([promise, ended.promise]).finally(() => clearTimeout(timer));
++  };
++  try {
++    await Promise.race([opened.promise, wait(ESTABLISH_MS)]);
++    if (socket.readyState !== WebSocket.OPEN) return null;
++    const block = randomBlock(frameBytes || MAX_MESSAGE_BYTES);
++    const startedAt = performance.now();
++    let queued = 0;
++    let posted = { bytes: 0, at: startedAt };
++    while (!signal.aborted && socket.readyState === WebSocket.OPEN) {
++      const now = performance.now();
++      const sent = queued - socket.bufferedAmount;
++      const perMs = sent / Math.max(now - startedAt, QUEUE_MS);
++      const queue = Math.min(MAX_QUEUE_BYTES, Math.max(MIN_QUEUE_BYTES, perMs * QUEUE_MS));
++      const message = block.subarray(
++        0,
++        frameBytes || Math.min(MAX_MESSAGE_BYTES, Math.max(MIN_MESSAGE_BYTES, Math.floor(queue / 2))),
++      );
++      while (socket.bufferedAmount < queue) {
++        socket.send(message);
++        queued += message.length;
++      }
++      if (sent > posted.bytes && (!posted.bytes || now - posted.at >= POSTED_MS)) {
++        post({ type: "posted", bytes: sent - posted.bytes, elapsedMs: now - posted.at });
++        posted = { bytes: sent, at: now };
++      }
++      await new Promise(r=>setTimeout(r,perMs ? queue / perMs / step : 1));
++    }
++    if (ending) return { type: "stopped" };
++    const close = await ended.promise;
++    const { code, reason } = close ?? { code: 1006, reason: "" };
++    const bound = socketClosed(code, reason, "upload socket");
++    return bound
++      ? { type: "ended", ending: bound }
++      : { type: "broken", detail: `the upload socket closed (${code})` };
++  } finally {
++    signal.removeEventListener("abort", cut);
++    socket.close();
++  }
++}
++
+ async function upload(
+   {
+     url,
++    socket,
+     request,
+     streams,
+     maxPostBytes: largest,
+@@ -135,6 +208,9 @@ async function upload(
+   }: Extract<LaneCommand, { type: "upload" }>,
+   signal: AbortSignal,
+ ): Promise<LaneReport> {
++  const carried = (lane??0)<lanes && socket && (await uploadSocket(socket, signal));
++  if (carried) return carried;
++  signal.throwIfAborted();
+   if (body.size !== largest) {
+     const block = new Blob([randomBlock(largest)]);
+     const initial = repeated(block, largest);
+diff --git a/client/src/engine/workers/workers.test.ts b/client/src/engine/workers/workers.test.ts
+index 5ee7e490..2f05177d 100644
+--- a/client/src/engine/workers/workers.test.ts
++++ b/client/src/engine/workers/workers.test.ts
+@@ -130,6 +130,7 @@ const DOWNLOAD = {
+ const UPLOAD = {
+   type: "upload",
+   url: "https://peer.example/upload",
++  socket: null,
+   request: RECIPE,
+   streams: 1,
+   maxPostBytes: 128 << 20,
+@@ -309,6 +310,61 @@ test("upload POSTs grow past their turnaround, so one lane stays about 90 % busy
+   }
+ });
+
++test("an upload keeps its socket's queue near a tenth of a second until a stop, and sends POSTs where none opens", async () => {
++  const BYTES_PER_MS = 12_500;
++  const queues: number[] = [];
++  const posts: string[] = [];
++  let opens = true;
++  let closed = false;
++  class Uplink {
++    static OPEN = 1;
++    readyState = 0;
++    onopen: (() => void) | null = null;
++    onclose: ((event: { code: number; reason: string }) => void) | null = null;
++    #empty = 0;
++    constructor() {
++      queueMicrotask(() => {
++        this.readyState = opens ? 1 : 3;
++        if (opens) this.onopen?.();
++        else this.onclose?.({ code: 1006, reason: "" });
++      });
++    }
++    get bufferedAmount(): number {
++      return Math.max(0, this.#empty - performance.now()) * BYTES_PER_MS;
++    }
++    send({ length }: Uint8Array): void {
++      this.#empty = Math.max(this.#empty, performance.now()) + length / BYTES_PER_MS;
++      queues.push(this.bufferedAmount / BYTES_PER_MS);
++    }
++    close(): void {
++      closed = true;
++    }
++  }
++  const lane = await boot<LaneCommand>("./lane.ts", {
++    WebSocket: Uplink,
++    fetch: async (url: string) => {
++      posts.push(url);
++      return new Response("no", { status: 429 });
++    },
++  });
++  lane.send({ ...UPLOAD, socket: "wss://peer.example/ws/upload" });
++  await elapse(3_000);
++  expect(Math.max(...queues.slice(-20))).toBeWithin(90, 130);
++  const sent = lane.posted.reduce((sum, { bytes }) => sum + Number(bytes ?? 0), 0);
++  expect(sent / BYTES_PER_MS).toBeWithin(2_600, 3_001);
++  lane.send({ type: "stop" });
++  await elapse(0);
++  expect(closed).toBe(true);
++  expect(lane.posted.at(-1)).toEqual({ type: "stopped" });
++  expect(posts).toEqual([]);
++
++  opens = false;
++  lane.send({ ...UPLOAD, socket: "wss://peer.example/ws/upload" });
++  await elapse(20);
++  expect(posts).toEqual([UPLOAD.url]);
++  expect(lane.posted.at(-1)).toMatchObject({ type: "ended", ending: { reason: "client-limit" } });
++});
++
+ test("a session's stop finalizes its upload id, then acknowledges on the terminal record or after 1 s", async () => {
+   const deletes: [string, RequestInit][] = [];
+   const session = await boot<SessionCommand>("./session.ts", {
+diff --git a/client/src/protocol/documents.ts b/client/src/protocol/documents.ts
+index 02867213..8ede0f91 100644
+--- a/client/src/protocol/documents.ts
++++ b/client/src/protocol/documents.ts
+@@ -129,15 +129,18 @@ export const preflight = object(
+     server: object({ name: displayText(256) }, { location: displayText(256) }),
+     engineVersion: displayText(256),
+     generation: string(1, 256),
+-    capabilities: object({
+-      throughput: targets({
+-        transport: mechanism("fetch-stream", "webtransport", "webtransport-datagram"),
+-        protocol: mechanism("http1", "http2", "http3", "negotiated"),
+-      }),
+-      latency: targets({ transport: mechanism("websocket", "webtransport") }),
+-      uploadCheckpoint: oneOf(true),
+-      maxStageMs: integer(1_000, MAX_STAGE_LIMIT_MS),
+-    }),
++    capabilities: object(
++      {
++        throughput: targets({
++          transport: mechanism("fetch-stream", "webtransport", "webtransport-datagram"),
++          protocol: mechanism("http1", "http2", "http3", "negotiated"),
++        }),
++        latency: targets({ transport: mechanism("websocket", "webtransport") }),
++        uploadCheckpoint: oneOf(true),
++        maxStageMs: integer(1_000, MAX_STAGE_LIMIT_MS),
++      },
++      { uploadSocket: oneOf(true, false) },
++    ),
+     lease: object({ maxMeasurements: integer(1), maxSessions: integer() }),
+   },
+   { apiVersion: integer(1) },
+diff --git a/client/src/protocol/messages.ts b/client/src/protocol/messages.ts
+index c3c5619c..0b1f98fe 100644
+--- a/client/src/protocol/messages.ts
++++ b/client/src/protocol/messages.ts
+@@ -67,6 +67,8 @@ export type LaneCommand =
+   | {
+       type: "upload";
+       url: string;
++      /** The upload's WebSocket where server and browser have one; a lane whose socket does not open sends POSTs. */
++      socket: string | null;
+       request: RequestRecipe;
+       streams: number;
+       /** This lane's share of the stage's POST budget. */
+diff --git a/client/src/protocol/routes.ts b/client/src/protocol/routes.ts
+index 3c00f4e3..0bbbd09a 100644
+--- a/client/src/protocol/routes.ts
++++ b/client/src/protocol/routes.ts
+@@ -10,6 +10,7 @@ export const ROUTES = {
+   lease: "/lease",
+   ping: "/ws/ping",
+   wsProgress: "/ws/progress",
++  wsUpload: "/ws/upload",
+   wtDownload: "/wt/download",
+   wtUpload: "/wt/upload",
+   wtPing: "/wt/ping",
+diff --git a/client/src/ui/settings/paths.test.ts b/client/src/ui/settings/paths.test.ts
+index a8d6bcbf..70ec9e08 100644
+--- a/client/src/ui/settings/paths.test.ts
++++ b/client/src/ui/settings/paths.test.ts
+@@ -24,6 +24,7 @@ function offer(
+     engineVersion,
+     server,
+     maxStageMs: capabilities.maxStageMs,
++    uploadSocket: false,
+     maxMeasurements: lease.maxMeasurements,
+     origin,
+     protocol: null,
+diff --git a/rust/net/src/lowat.rs b/rust/net/src/lowat.rs
+index 58bc0a72..5f44e4c2 100644
+--- a/rust/net/src/lowat.rs
++++ b/rust/net/src/lowat.rs
+@@ -306,7 +306,8 @@ pub struct BulkReceiver {
+     bytes: u64,
+     out_of_order_packets: u32,
+     lossy_until: Instant,
+-    full_read: bool,
++    /// The last read left more behind.
++    more: bool,
+ }
+
+ impl BulkReceiver {
+@@ -332,7 +333,7 @@ impl BulkReceiver {
+             bytes: 0,
+             out_of_order_packets: 0,
+             lossy_until: Instant::now(),
+-            full_read: false,
++            more: false,
+         })
+     }
+
+@@ -346,6 +347,17 @@ impl BulkReceiver {
+
+     /// Waits for the next batch and discards it; `None` is the peer's end. A quiet tick yields zero.
+     pub async fn receive(&mut self, remaining: u64) -> io::Result<Option<u64>> {
++        self.ready(remaining).await?;
++        self.take(remaining)
++    }
++
++    /// Waits until a batch is due, which is at once while the last read left more behind.
++    pub async fn ready(&mut self, remaining: u64) -> io::Result<()> {
++        // Every read reopens the window, so a queue that waits between reads never empties.
++        if self.more {
++            tokio::task::yield_now().await;
++            return Ok(());
++        }
+         let reading = self.reading.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+         let lowat = match reading {
+             Reading::Batched(_, low) => remaining.min(*low) as libc::c_int,
+@@ -355,12 +367,7 @@ impl BulkReceiver {
+             setsockopt(reading, ReadLowWater, &lowat)?;
+             self.lowat = lowat;
+         }
+-        let read = match reading {
+-            // Every read reopens the window, so a queue that waits between reads never empties.
+-            Reading::Batched(socket, _) if self.full_read => {
+-                tokio::task::yield_now().await;
+-                discard(socket, remaining)
+-            }
++        match reading {
+             Reading::Batched(socket, low) => {
+                 let ticks = *low > 1;
+                 if ticks {
+@@ -377,21 +384,43 @@ impl BulkReceiver {
+                     }
+                     () = &mut self.tick, if ticks => {}
+                 }
+-                discard(socket, remaining)
+             }
+-            Reading::Napping(socket) => {
++            Reading::Napping(_) => {
+                 self.tick.as_mut().reset(Self::next_tick(Self::NAP));
+                 self.tick.as_mut().await;
+-                discard(socket, remaining)
+             }
+-        };
++        }
++        Ok(())
++    }
++
++    /// Discards at most `limit` bytes that have arrived; `None` is the peer's end and zero an empty queue.
++    pub fn take(&mut self, limit: u64) -> io::Result<Option<u64>> {
++        let limit = limit.min(DISCARD_MAX as u64);
++        let read = discard(self.socket()?, limit);
++        self.took(read, limit)
++    }
++
++    /// Reads into `head` as `take` discards.
++    pub fn read(&mut self, head: &mut [u8]) -> io::Result<Option<u64>> {
++        let limit = head.len() as u64;
++        let read = recv(self.socket()?, head, RecvFlags::empty());
++        self.took(read.map(|(_, read)| read).map_err(Into::into), limit)
++    }
++
++    fn socket(&self) -> io::Result<&Reading> {
++        self.reading
++            .as_ref()
++            .ok_or_else(|| io::ErrorKind::NotConnected.into())
++    }
++
++    fn took(&mut self, read: io::Result<usize>, limit: u64) -> io::Result<Option<u64>> {
+         let read = match read {
+             Ok(0) => return Ok(None),
+             Ok(n) => n as u64,
+             Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+             Err(error) => return Err(error),
+         };
+-        self.full_read = read >= DISCARD_MAX as u64;
++        self.more = read == limit;
+         self.bytes += read;
+         if self.bytes >= Self::FAST || self.since.elapsed() >= Self::WINDOW {
+             self.adapt()?;
+diff --git a/rust/proto/src/discovery.rs b/rust/proto/src/discovery.rs
+index cc120310..b197bb66 100644
+--- a/rust/proto/src/discovery.rs
++++ b/rust/proto/src/discovery.rs
+@@ -91,6 +91,9 @@ pub struct ServerInfo {
+ pub struct Capabilities {
+     /// Fresh owner-checked receiver checkpoints are available.
+     pub upload_checkpoint: bool,
++    /// `/ws/upload` takes upload bytes; a server before 0.15.1 does not say.
++    #[serde(default)]
++    pub upload_socket: bool,
+     pub max_stage_ms: u64,
+     #[serde(deserialize_with = "throughput_targets")]
+     pub throughput: Vec<ThroughputTarget>,
+diff --git a/rust/proto/src/route.rs b/rust/proto/src/route.rs
+index 0d3efd2d..2af8d4de 100644
+--- a/rust/proto/src/route.rs
++++ b/rust/proto/src/route.rs
+@@ -31,6 +31,7 @@ table! {
+         Lease => ("lease", "/lease", Kind::Http, &["POST", "DELETE"]),
+         Ping => ("ping", "/ws/ping", Kind::WebSocket, GET),
+         WsProgress => ("wsProgress", "/ws/progress", Kind::WebSocket, GET),
++        WsUpload => ("wsUpload", "/ws/upload", Kind::WebSocket, GET),
+         WtDownload => ("wtDownload", "/wt/download", Kind::WebTransport, CONNECT),
+         WtUpload => ("wtUpload", "/wt/upload", Kind::WebTransport, CONNECT),
+         WtPing => ("wtPing", "/wt/ping", Kind::WebTransport, CONNECT),
+diff --git a/rust/proto/tests/discovery.rs b/rust/proto/tests/discovery.rs
+index aeae8142..1f202f74 100644
+--- a/rust/proto/tests/discovery.rs
++++ b/rust/proto/tests/discovery.rs
+@@ -68,6 +68,7 @@ fn preflight() -> Preflight {
+         generation: "test-generation".into(),
+         capabilities: Capabilities {
+             upload_checkpoint: true,
++            upload_socket: true,
+             max_stage_ms: 300_000,
+             throughput: vec![
+                 throughput(
+diff --git a/rust/server/src/app/control.rs b/rust/server/src/app/control.rs
+index ccb97d16..b4747ac7 100644
+--- a/rust/server/src/app/control.rs
++++ b/rust/server/src/app/control.rs
+@@ -63,6 +63,7 @@ impl App {
+         let host = request_host(request);
+         let mut offered = Capabilities {
+             upload_checkpoint: true,
++            upload_socket: true,
+             max_stage_ms: u64::try_from(self.config.lifetimes.stage.as_millis())
+                 .unwrap_or(u64::MAX),
+             throughput: vec![],
+diff --git a/rust/server/src/app/mod.rs b/rust/server/src/app/mod.rs
+index f14d2044..3d55e236 100644
+--- a/rust/server/src/app/mod.rs
++++ b/rust/server/src/app/mod.rs
+@@ -488,7 +488,7 @@ impl App {
+                 response::refusal(Refusal::WrongProtocol)
+             }
+             Route::Upload => return self.receive(request, peer, connection, exchange).await,
+-            Route::Ping | Route::WsProgress => {
++            Route::Ping | Route::WsProgress | Route::WsUpload => {
+                 return self.websocket(&request, route, peer, connection, exchange);
+             }
+             Route::WtPing => {
+@@ -588,7 +588,7 @@ impl App {
+         ))
+     }
+
+-    /// The latency bus or an upload's progress feed, admitted before its handshake is checked.
++    /// The latency bus, an upload's progress feed or its data, admitted before its handshake is checked.
+     fn websocket<B>(
+         &self,
+         request: &Request<B>,
+@@ -610,6 +610,10 @@ impl App {
+         };
+         let socket = match (route, lane) {
+             (Route::Ping, Ok(lane)) => Socket::Bus(lane),
++            (Route::WsUpload, Ok(lane)) => {
++                let (lane, sink) = self.begin_upload(request, peer, lane)?;
++                Socket::Upload(lane, sink)
++            }
+             (_, Ok(lane)) => {
+                 let id = query::get(request.uri().query(), "id").unwrap_or_default();
+                 match self.uploads.subscribe(&id, peer.owner().as_ref()) {
+@@ -797,7 +801,11 @@ impl Endpoint {
+         match route {
+             Route::Probe | Route::Download | Route::Upload => true,
+             Route::Lease | Route::UploadCheckpoint | Route::UploadProgress => !self.bootstrap(),
+-            Route::Preflight | Route::Servers | Route::Ping | Route::WsProgress => self.ui(),
++            Route::Preflight
++            | Route::Servers
++            | Route::Ping
++            | Route::WsProgress
++            | Route::WsUpload => self.ui(),
+             Route::WtDownload | Route::WtUpload | Route::WtPing => matches!(self, Self::Quic),
+         }
+     }
+diff --git a/rust/server/src/app/page.rs b/rust/server/src/app/page.rs
+index 45fd3656..7e20dfac 100644
+--- a/rust/server/src/app/page.rs
++++ b/rust/server/src/app/page.rs
+@@ -88,13 +88,11 @@ impl App {
+             }
+             sources.extend(server.additional_origins.iter().flat_map(with_socket));
+         }
+-        for target in &preflight.capabilities.throughput {
+-            if let BaseUrl::Origin(origin) = &target.base_url {
+-                sources.push(origin.to_string());
+-            }
+-        }
+-        for target in &preflight.capabilities.latency {
+-            if let BaseUrl::Origin(origin) = &target.base_url {
++        let offered = &preflight.capabilities;
++        let throughput = offered.throughput.iter().map(|target| &target.base_url);
++        let latency = offered.latency.iter().map(|target| &target.base_url);
++        for base_url in throughput.chain(latency) {
++            if let BaseUrl::Origin(origin) = base_url {
+                 sources.extend(with_socket(origin));
+             }
+         }
+diff --git a/rust/server/src/auth/assets/pending.js b/rust/server/src/auth/assets/pending.js
+index 8f8965d4..52e4baa2 100644
+--- a/rust/server/src/auth/assets/pending.js
++++ b/rust/server/src/auth/assets/pending.js
+@@ -1 +1 @@
+-(()=>{var A=(e)=>typeof e==="object"&&e!==null&&!Array.isArray(e);var y="graphite-meter:v1",D={light:{label:"Light",icon:"sun",next:"dark"},dark:{label:"Dark",icon:"moon",next:"auto"},auto:{label:"Auto",icon:"contrast",next:"light"}},U="(prefers-color-scheme: light)";function I(e){return e==="dark"||e==="light"?e:"auto"}function N(e,o){return e==="auto"?o?"light":"dark":e}function C(e){document.documentElement.dataset.theme=e;for(let o of document.querySelectorAll("meta[data-scheme]"))o.media=o.dataset.scheme===e?"all":"not all"}function R(e){try{let o=(e===void 0?localStorage:e)?.getItem(y),n=o&&JSON.parse(o);return A(n)?n:null}catch{return null}}function L(){let e=document.querySelector("[data-theme-key]"),o=matchMedia(U),n,l=()=>{C(N(n,o.matches)),e.textContent="Theme: "+D[n].label},d=()=>{n=I(R()?.theme),l()};e.onclick=()=>{n=D[n].next,l();try{localStorage.setItem(y,JSON.stringify({...R(),theme:n}))}catch{}},o.addEventListener("change",l),window.addEventListener("storage",(u)=>{if(u.key===y||u.key===null)d()}),d(),e.hidden=!1}var p={login:"/login",password:"/auth/password",session:"/auth/session",browser:"/auth/browser",cliApprove:"/auth/cli/approve",browserApprove:"/auth/browser/approve",browserToken:"/auth/browser/token",logout:"/auth/logout"};var F=new Set([p.password,p.cliApprove,p.browserApprove]),q=2e4,O="Could not reach the server. Try again.",_="The server did not answer in time. Reload to see whether it went through, or try again.";function v({document:e,location:o,fetch:n,DOMParser:l,FormData:d,addEventListener:u,setTimeout:M,clearTimeout:H}){let w=(r)=>{for(let t of r.querySelectorAll("[data-host]"))t.textContent=o.host;for(let t of r.querySelectorAll("[data-reveal]"))t.hidden=!1},f=(r)=>e.getElementById(r.getAttribute("data-reveal")),T=(r,t)=>{f(r).type=t?"text":"password",r.setAttribute("aria-pressed",String(t)),r.setAttribute("aria-label",t?"Hide password":"Show password")},h=(r,t)=>{let s=r.querySelector("[type=submit]");if(t)r.setAttribute("aria-busy","true"),s?.setAttribute("aria-disabled","true");else r.removeAttribute("aria-busy"),s?.removeAttribute("aria-disabled")},E=(r,t=O)=>{h(r,!1);let s=r.previousElementSibling;if(s?.hasAttribute("data-unreachable")){s.textContent=t;return}let a=e.createElement("p");a.setAttribute("class","notice"),a.setAttribute("data-tone","warn"),a.setAttribute("data-unreachable",""),a.setAttribute("role","alert"),a.textContent=t,r.before(a)};u("pageshow",(r)=>{if(r.persisted)for(let t of e.querySelectorAll("form"))h(t,!1)}),e.addEventListener("pointerdown",(r)=>{let t=r.target.closest("[data-reveal]");if(t&&e.activeElement===f(t))r.preventDefault()}),e.addEventListener("click",(r)=>{let t=r.target.closest("[data-reveal]");if(t)T(t,f(t).type==="password")}),e.addEventListener("submit",(r)=>{let t=r.target;if(t.hasAttribute("aria-busy")){r.preventDefault();return}for(let i of t.querySelectorAll("[data-reveal]"))T(i,!1);h(t,!0);let s=new URL(t.action,o.href);if(s.origin!==o.origin||!F.has(s.pathname))return;r.preventDefault();let a=new URLSearchParams;for(let[i,c]of new d(t))if(typeof c==="string")a.append(i,c);let g=new AbortController,P=M(()=>g.abort(),q);n(s,{method:"POST",body:a,credentials:"same-origin",redirect:"follow",signal:g.signal}).then(async(i)=>{let c=new URL(i.url,o.href);if(i.redirected&&c.origin===o.origin&&c.pathname!==o.pathname){o.assign(c.href);return}let x=new l().parseFromString(await i.text(),"text/html"),k=x.querySelector("main.card");if(!k){if(i.ok&&c.origin===o.origin)o.assign(c.href);else if(i.status<500)o.reload();else E(t);return}let m=e.importNode(k,!0);e.querySelector("main.card").replaceWith(m),w(m),e.title=x.title;let S=e.getElementById("password"),b=m.querySelector("h1");if(S)S.focus();else if(b)b.tabIndex=-1,b.focus()}).catch(()=>E(t,g.signal.aborted?_:O)).finally(()=>H(P))}),w(e)}L();v(window);})();
+\ No newline at end of file
++(()=>{var A=(e)=>typeof e==="object"&&e!==null&&!Array.isArray(e);var y="graphite-meter:v1",D={light:{label:"Light",icon:"sun",next:"dark"},dark:{label:"Dark",icon:"moon",next:"auto"},auto:{label:"Auto",icon:"contrast",next:"light"}},P="(prefers-color-scheme: light)";function I(e){return e==="dark"||e==="light"?e:"auto"}function N(e,o){return e==="auto"?o?"light":"dark":e}function C(e){document.documentElement.dataset.theme=e;for(let o of document.querySelectorAll("meta[data-scheme]"))o.media=o.dataset.scheme===e?"all":"not all"}function R(e){try{let o=(e===void 0?localStorage:e)?.getItem(y),n=o&&JSON.parse(o);return A(n)?n:null}catch{return null}}function L(){let e=document.querySelector("[data-theme-key]"),o=matchMedia(P),n,l=()=>{C(N(n,o.matches)),e.textContent="Theme: "+D[n].label},d=()=>{n=I(R()?.theme),l()};e.onclick=()=>{n=D[n].next,l();try{localStorage.setItem(y,JSON.stringify({...R(),theme:n}))}catch{}},o.addEventListener("change",l),window.addEventListener("storage",(p)=>{if(p.key===y||p.key===null)d()}),d(),e.hidden=!1}var u={login:"/login",password:"/auth/password",session:"/auth/session",browser:"/auth/browser",cliApprove:"/auth/cli/approve",browserApprove:"/auth/browser/approve",browserToken:"/auth/browser/token",logout:"/auth/logout"};var F=new Set([u.password,u.cliApprove,u.browserApprove]),q=2e4,O="Could not reach the server. Try again.",_="The server did not answer in time. Reload to see whether it went through, or try again.";function v({document:e,location:o,fetch:n,DOMParser:l,FormData:d,addEventListener:p,setTimeout:M,clearTimeout:H}){let w=(r)=>{for(let t of r.querySelectorAll("[data-host]"))t.textContent=o.host;for(let t of r.querySelectorAll("[data-reveal]"))t.hidden=!1},f=(r)=>e.getElementById(r.getAttribute("data-reveal")),T=(r,t)=>{f(r).type=t?"text":"password",r.setAttribute("aria-pressed",String(t)),r.setAttribute("aria-label",t?"Hide password":"Show password")},h=(r,t)=>{let s=r.querySelector("[type=submit]");if(t)r.setAttribute("aria-busy","true"),s?.setAttribute("aria-disabled","true");else r.removeAttribute("aria-busy"),s?.removeAttribute("aria-disabled")},E=(r,t=O)=>{h(r,!1);let s=r.previousElementSibling;if(s?.hasAttribute("data-unreachable")){s.textContent=t;return}let a=e.createElement("p");a.setAttribute("class","notice"),a.setAttribute("data-tone","warn"),a.setAttribute("data-unreachable",""),a.setAttribute("role","alert"),a.textContent=t,r.before(a)};p("pageshow",(r)=>{if(r.persisted)for(let t of e.querySelectorAll("form"))h(t,!1)}),e.addEventListener("pointerdown",(r)=>{let t=r.target.closest("[data-reveal]");if(t&&e.activeElement===f(t))r.preventDefault()}),e.addEventListener("click",(r)=>{let t=r.target.closest("[data-reveal]");if(t)T(t,f(t).type==="password")}),e.addEventListener("submit",(r)=>{let t=r.target;if(t.hasAttribute("aria-busy")){r.preventDefault();return}for(let i of t.querySelectorAll("[data-reveal]"))T(i,!1);h(t,!0);let s=new URL(t.action,o.href);if(s.origin!==o.origin||!F.has(s.pathname))return;r.preventDefault();let a=new URLSearchParams;for(let[i,c]of new d(t))if(typeof c==="string")a.append(i,c);let g=new AbortController,U=M(()=>g.abort(),q);n(s,{method:"POST",body:a,credentials:"same-origin",redirect:"follow",signal:g.signal}).then(async(i)=>{let c=new URL(i.url,o.href);if(i.redirected&&c.origin===o.origin&&c.pathname!==o.pathname){o.assign(c.href);return}let x=new l().parseFromString(await i.text(),"text/html"),k=x.querySelector("main.card");if(!k){if(i.ok&&c.origin===o.origin)o.assign(c.href);else if(i.status<500)o.reload();else E(t);return}let m=e.importNode(k,!0);e.querySelector("main.card").replaceWith(m),w(m),e.title=x.title;let S=e.getElementById("password"),b=m.querySelector("h1");if(S)S.focus();else if(b)b.tabIndex=-1,b.focus()}).catch(()=>E(t,g.signal.aborted?_:O)).finally(()=>H(U))}),w(e)}L();v(window);})();
+\ No newline at end of file
+diff --git a/rust/server/src/transport/http1.rs b/rust/server/src/transport/http1.rs
+index 62975244..25de428f 100644
+--- a/rust/server/src/transport/http1.rs
++++ b/rust/server/src/transport/http1.rs
+@@ -148,7 +148,9 @@ impl Http1 {
+             }
+         }
+         let upgraded = lock(&bus).take();
+-        if let Some((upgrade, socket)) = upgraded {
++        if let Some((upgrade, socket @ Socket::Upload(..))) = upgraded {
++            run_bus::<S>(upgrade, socket).await;
++        } else if let Some((upgrade, socket)) = upgraded {
+             // This task, holding the connection's admission, waits off the socket's path; the drain's abort ends both.
+             let mut bus = JoinSet::new();
+             bus.spawn_on(run_bus::<S>(upgrade, socket), &self.buses);
+@@ -226,7 +228,10 @@ impl Http1 {
+         let mut socket = io.inner;
+
+         let upgraded = lock(&bus).take();
+-        if ok && let Some((_, ws_socket)) = upgraded {
++        if ok && let Some((_, Socket::Upload(lane, sink))) = upgraded {
++            websocket::receive_plain(socket, &leftover, &lane, sink).await;
++            return None;
++        } else if ok && let Some((_, ws_socket)) = upgraded {
+             let mut tasks = JoinSet::new();
+             tasks.spawn_on(
+                 run_bus_direct(socket, Bytes::from(leftover), ws_socket),
+@@ -256,6 +261,9 @@ async fn run_bus_direct<S: AsyncRead + AsyncWrite + Rehome + Unpin>(
+     let _ = stream.rehome();
+     match socket {
+         Socket::Feed(..) => websocket::serve(Feed::new(stream), read_buf, socket).await,
++        Socket::Upload(lane, sink) => {
++            websocket::receive(stream, &read_buf, &lane, sink).await;
++        }
+         _ => websocket::serve(stream, read_buf, socket).await,
+     }
+ }
+diff --git a/rust/server/src/transport/websocket.rs b/rust/server/src/transport/websocket.rs
+index 1cb557f7..21dea354 100644
+--- a/rust/server/src/transport/websocket.rs
++++ b/rust/server/src/transport/websocket.rs
+@@ -1,16 +1,16 @@
+-//! Runs a WebSocket over a lane until it ends: the latency bus answering PINGs, or an upload's progress feed.
++//! Runs a WebSocket over a lane until it ends: the latency bus answering PINGs, an upload's progress feed or its data.
+
+ use super::{Rehome, body::Body};
+ use crate::{
+-    engine::{ProgressFeed, reflect},
++    engine::{ProgressFeed, UploadSink, reflect},
+     lane::Lane,
+ };
+ use bytes::Bytes;
+ use futures_util::{SinkExt, StreamExt};
+ use graphite_meter_proto::{lane::LaneEnding, refusal::Refusal, upload::Record};
+ use http::{HeaderValue, Method, Request, Response, StatusCode, header};
+-use std::time::Duration;
+-use tokio::io::{AsyncRead, AsyncWrite};
++use std::{io, pin::pin, time::Duration};
++use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+ use tokio_tungstenite::{
+     WebSocketStream,
+     tungstenite::{
+@@ -98,6 +98,7 @@ fn refusal(status: StatusCode, headers: &[(header::HeaderName, &'static str)]) -
+ pub enum Socket {
+     Bus(Lane),
+     Feed(Lane, ProgressFeed),
++    Upload(Lane, UploadSink),
+     /// A feed refused before it attached: its `error` record is the only message.
+     Refused(Refusal),
+ }
+@@ -105,7 +106,7 @@ pub enum Socket {
+ impl Socket {
+     pub fn lane(&self) -> Option<&Lane> {
+         match self {
+-            Self::Bus(lane) | Self::Feed(lane, _) => Some(lane),
++            Self::Bus(lane) | Self::Feed(lane, _) | Self::Upload(lane, _) => Some(lane),
+             Self::Refused(_) => None,
+         }
+     }
+@@ -128,6 +129,7 @@ pub(crate) async fn serve<S: AsyncRead + AsyncWrite + Rehome + Unpin>(
+     let closing = match socket {
+         Socket::Bus(lane) => bounded(&lane, exchange(&mut stream, &lane)).await,
+         Socket::Feed(lane, feed) => bounded(&lane, follow(&mut stream, &lane, feed)).await,
++        Socket::Upload(..) => unreachable!("`receive` reads uploads"),
+         Socket::Refused(refusal) => {
+             let record = Record::from(refusal).line().into();
+             let sent = tokio::time::timeout(CLOSE_BOUND, send(&mut stream, record)).await;
+@@ -228,3 +230,213 @@ async fn exchange<S: AsyncRead + AsyncWrite + Rehome + Unpin>(
+     }
+     Ok(())
+ }
++
++/// Follows a client's frames, counting the payload of data frames without unmasking or keeping it.
++#[derive(Default)]
++struct Frames {
++    seen: u64,
++    bytes: u64,
++    head: [u8; Self::HEAD_MAX],
++    held: usize,
++    /// Payload bytes of the current frame still to come.
++    payload: u64,
++    data: bool,
++}
++
++impl Drop for Frames {
++    fn drop(&mut self) {
++        eprintln!("ws-receive frames={} header_declared_bytes={} remaining={}",self.seen,self.bytes,self.payload);
++    }
++}
++
++enum Step {
++    Payload(u64),
++    /// A Close frame, or what is not a client's frame, after this much payload.
++    End(u64, CloseCode),
++}
++
++impl Frames {
++    /// Two bytes, a 64-bit length and the mask.
++    const HEAD_MAX: usize = 14;
++
++    fn skip(&mut self, bytes: u64) -> u64 {
++        self.payload -= bytes;
++        if self.data { bytes } else { 0 }
++    }
++
++    fn feed(&mut self, mut bytes: &[u8]) -> Step {
++        let mut counted = 0;
++        while !bytes.is_empty() {
++            if self.payload > 0 {
++                let part = self.payload.min(bytes.len() as u64);
++                counted += self.skip(part);
++                bytes = &bytes[part as usize..];
++                continue;
++            }
++            self.head[self.held] = bytes[0];
++            self.held += 1;
++            bytes = &bytes[1..];
++            if self.held < 2 {
++                continue;
++            }
++            let [first, second, ..] = self.head;
++            let (reserved, masked) = (first & 0x70 != 0, second & 0x80 != 0);
++            let opcode = first & 0x0f;
++            if reserved || !masked || !matches!(opcode, 0 | 2 | 8..=10) {
++                return Step::End(counted, CloseCode::Protocol);
++            }
++            let extended = match second & 0x7f {
++                126 => 2,
++                127 => 8,
++                _ => 0,
++            };
++            if self.held < 6 + extended {
++                continue;
++            }
++            self.held = 0;
++            if opcode == 8 {
++                return Step::End(counted, CloseCode::Normal);
++            }
++            self.data = opcode < 8;
++            self.payload = match extended {
++                0 => u64::from(second & 0x7f),
++                _ => self.head[2..2 + extended]
++                    .iter()
++                    .fold(0, |length, &byte| length << 8 | u64::from(byte)),
++            };
++            self.seen+=1;
++            self.bytes+=self.payload;
++
++        }
++        Step::Payload(counted)
++    }
++}
++
++/// Where an upload's frames arrive.
++trait Arrivals {
++    /// Feeds `frames` what arrives next, an error once the peer is gone.
++    async fn next(&mut self, frames: &mut Frames) -> io::Result<Step>;
++}
++
++struct Buffered<S>(S, Vec<u8>);
++
++impl<S: AsyncRead + Unpin> Arrivals for Buffered<S> {
++    async fn next(&mut self, frames: &mut Frames) -> io::Result<Step> {
++        match self.0.read(&mut self.1).await? {
++            0 => Err(io::ErrorKind::UnexpectedEof.into()),
++            read => Ok(frames.feed(&self.1[..read])),
++        }
++    }
++}
++
++/// Discards payload in the kernel.
++#[cfg(target_os = "linux")]
++impl Arrivals for super::lowat::BulkReceiver {
++    async fn next(&mut self, frames: &mut Frames) -> io::Result<Step> {
++        /// The lane's endings wait this long at most while the queue never empties, whatever its frames carry.
++        const BATCH: u64 = 2 << 20;
++        const READS: usize = 64;
++        self.ready(u64::MAX).await?;
++        let mut counted = 0;
++        for _ in 0..READS {
++            if counted >= BATCH {
++                break;
++            }
++            let mut head = [0; Frames::HEAD_MAX];
++            let taken = match frames.payload {
++                0 => self.read(&mut head)?,
++                payload => self.take(payload)?,
++            };
++            counted += match taken {
++                None => return Err(io::ErrorKind::UnexpectedEof.into()),
++                Some(0) => break,
++                Some(taken) if frames.payload > 0 => frames.skip(taken),
++                Some(taken) => match frames.feed(&head[..taken as usize]) {
++                    Step::Payload(bytes) => bytes,
++                    Step::End(bytes, code) => return Ok(Step::End(counted + bytes, code)),
++                },
++            };
++        }
++        Ok(Step::Payload(counted))
++    }
++}
++
++/// Counts an upload's data until its lane or the peer ends; what closes the socket, or `None` when the peer is gone.
++async fn count(
++    arrivals: &mut impl Arrivals,
++    read: &[u8],
++    lane: &Lane,
++    mut sink: UploadSink,
++) -> Option<(CloseCode, &'static str)> {
++    let mut frames = Frames::default();
++    let mut step = frames.feed(read);
++    // Finalizing cuts the lane, or a slow peer's last messages would run on into its next stage.
++    let (mut ended, mut finished) = (pin!(lane.ended()), pin!(sink.finished()));
++    loop {
++        match step {
++            Step::Payload(bytes) => sink.record(bytes as usize),
++            Step::End(bytes, code) => {
++                sink.record(bytes as usize);
++                let _ = lane.finish();
++                return Some((code, ""));
++            }
++        }
++        if let Some(ending) = lane.due() {
++            return Some(close(ending));
++        }
++        step = tokio::select! {
++            biased;
++            ending = &mut ended => return Some(close(ending)),
++            () = &mut finished => {
++                let _ = lane.finish();
++                return None;
++            }
++            step = arrivals.next(&mut frames) => step.ok()?,
++        };
++    }
++}
++
++pub(crate) async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
++    stream: S,
++    read: &[u8],
++    lane: &Lane,
++    sink: UploadSink,
++) {
++    let mut arrivals = Buffered(stream, vec![0; 128 << 10]);
++    if let Some(closing) = count(&mut arrivals, read, lane, sink).await {
++        say_close(arrivals.0, closing).await;
++    }
++}
++
++#[cfg(target_os = "linux")]
++pub(crate) async fn receive_plain(
++    socket: tokio::net::TcpStream,
++    read: &[u8],
++    lane: &Lane,
++    sink: UploadSink,
++) {
++    let Ok(mut receiver) = super::lowat::BulkReceiver::new(socket) else {
++        return;
++    };
++    if let Some(closing) = count(&mut receiver, read, lane, sink).await
++        && let Ok(socket) = receiver.into_tokio()
++    {
++        say_close(socket, closing).await;
++    }
++}
++
++async fn say_close<S: AsyncRead + AsyncWrite + Unpin>(
++    mut stream: S,
++    (code, reason): (CloseCode, &str),
++) {
++    let mut frame = vec![0x88, 2 + reason.len() as u8];
++    frame.extend_from_slice(&u16::from(code).to_be_bytes());
++    frame.extend_from_slice(reason.as_bytes());
++    let closing = async {
++        stream.write_all(&frame).await?;
++        stream.shutdown().await?;
++        // Reading what is still under way keeps it from resetting the connection before the peer has read why.
++        tokio::io::copy(&mut stream, &mut tokio::io::sink()).await
++    };
++    let _ = tokio::time::timeout(CLOSE_BOUND, closing).await;
++}
+diff --git a/rust/server/tests/app/gate.rs b/rust/server/tests/app/gate.rs
+index 78c355e7..ac42c28f 100644
+--- a/rust/server/tests/app/gate.rs
++++ b/rust/server/tests/app/gate.rs
+@@ -88,7 +88,7 @@ async fn an_http11_request_names_exactly_one_valid_host() {
+ #[tokio::test]
+ async fn only_mounted_http_routes_answer_cors_preflights() {
+     let app = app(&ALL_LISTENERS);
+-    let ui = "/preflight /probe /download /upload /upload/progress /lease /ws/ping /ws/progress /servers \
++    let ui = "/preflight /probe /download /upload /upload/progress /lease /ws/ping /ws/progress /ws/upload /servers \
+               /upload/checkpoint";
+     let h2 = "/probe /download /upload /upload/progress /lease /upload/checkpoint";
+     let companion = "/probe /download /upload";
+diff --git a/rust/server/tests/app/page.rs b/rust/server/tests/app/page.rs
+index cf2e559a..8a56b910 100644
+--- a/rust/server/tests/app/page.rs
++++ b/rust/server/tests/app/page.rs
+@@ -287,7 +287,7 @@ async fn the_page_connects_to_catalog_servers_and_offered_targets() {
+     let app = served(&env);
+     let plain = "connect-src 'self' http://other.example:* https://other.example:* ws://other.example:* \
+                  wss://other.example:* https://cdn.other.example:8443 wss://cdn.other.example:8443 \
+-                 http://speed.example:7246 https://speed.example:7249 ws://speed.example:7246 \
++                 http://speed.example:7246 ws://speed.example:7246 https://speed.example:7249 \
+                  wss://speed.example:7249";
+     // An HTTPS page cannot use a clear-text source on any host but loopback.
+     let secure = "connect-src 'self' https://other.example:* wss://other.example:* https://cdn.other.example:8443 \
+diff --git a/rust/server/tests/sockets/websocket.rs b/rust/server/tests/sockets/websocket.rs
+index 2f3194b9..d1dbcc01 100644
+--- a/rust/server/tests/sockets/websocket.rs
++++ b/rust/server/tests/sockets/websocket.rs
+@@ -110,3 +110,82 @@ async fn a_progress_socket_carries_the_feed_from_ready_to_complete_and_a_refusal
+     let mut refused = feed(&server, "forged").await;
+     assert!(matches!(record(&mut refused).await, Record::Error { code, .. } if code == "invalid"));
+ }
++
++/// A client's frame: its first byte, then `payload` under an all-zero mask.
++fn frame(first: u8, payload: &[u8]) -> Vec<u8> {
++    let mut frame = vec![first];
++    match payload.len() {
++        length @ 0..126 => frame.push(0x80 | length as u8),
++        length @ 126..0x1_0000 => {
++            frame.push(0x80 | 126);
++            frame.extend_from_slice(&(length as u16).to_be_bytes());
++        }
++        length => {
++            frame.push(0x80 | 127);
++            frame.extend_from_slice(&(length as u64).to_be_bytes());
++        }
++    }
++    frame.extend_from_slice(&[0; 4]);
++    frame.extend_from_slice(payload);
++    frame
++}
++
++#[tokio::test]
++async fn an_upload_socket_counts_payload_alone_and_closes_with_its_upload() {
++    let server = start(&[]).await;
++    let id = server.upload_id().await;
++    let mut client = server.connect().await;
++    let open = async || {
++        let stream = TcpStream::connect(server.address).await.unwrap();
++        let url = format!("ws://{}/ws/upload?id={id}", server.address);
++        client_async(url, stream).await.unwrap().0.into_inner()
++    };
++    let (mut stream, mut lingering) = (open().await, open().await);
++    lingering.write_all(&frame(0x82, &[7])).await.unwrap();
++    // One message in fragments of every length form with a ping between, its frames split across writes.
++    let wire = [
++        frame(0x02, &[1; 5]),
++        frame(0x89, b"ping"),
++        frame(0x00, &[2; 300]),
++        frame(0x00, &[]),
++        frame(0x80, &[3; 300_000]),
++        frame(0x88, &1000u16.to_be_bytes()),
++    ]
++    .concat();
++    for part in wire.chunks(70_001) {
++        stream.write_all(part).await.unwrap();
++        tokio::task::yield_now().await;
++    }
++    let mut closing = Vec::new();
++    stream.read_to_end(&mut closing).await.unwrap();
++    assert_eq!(closing, [0x88, 2, 3, 232]);
++
++    let mut unmasked = open().await;
++    unmasked.write_all(&[0x82, 1, 7]).await.unwrap();
++    let mut closing = Vec::new();
++    unmasked.read_to_end(&mut closing).await.unwrap();
++    assert_eq!(closing, [0x88, 2, 3, 234]);
++
++    // Frames that carry nothing never fill a batch, yet must not keep the lane from its ending.
++    let mut flooding = open().await;
++    let flood = tokio::spawn(async move {
++        let empty = frame(0x82, &[]).repeat(10_000);
++        while flooding.write_all(&empty).await.is_ok() {}
++    });
++    tokio::time::sleep(Duration::from_millis(50)).await;
++    client
++        .request(&format!("DELETE /upload/progress?id={id}"), "")
++        .await;
++    let mut rest = Vec::new();
++    lingering.read_to_end(&mut rest).await.unwrap();
++    assert!(rest.is_empty(), "finalizing cuts a socket still open");
++    tokio::time::timeout(Duration::from_secs(1), flood)
++        .await
++        .unwrap()
++        .unwrap();
++    let counters = client
++        .request(&format!("POST /upload/checkpoint?id={id}"), "")
++        .await;
++    let body = String::from_utf8(counters.body).unwrap();
++    assert!(body.starts_with(r#"{"bytes":300306,"#), "{body}");
++}

@@ -1,0 +1,13 @@
+diff --git a/rust/net/src/lowat.rs b/rust/net/src/lowat.rs
+index 5f44e4c2..b6a32903 100644
+--- a/rust/net/src/lowat.rs
++++ b/rust/net/src/lowat.rs
+@@ -312,7 +312,7 @@ pub struct BulkReceiver {
+
+ impl BulkReceiver {
+     const TICK: Duration = Duration::from_millis(16);
+-    const NAP: Duration = Duration::from_millis(1);
++    const NAP: Duration = Duration::from_millis(2);
+     /// A lane that moves `FAST` in this time naps, unless a nap could fill its window.
+     const WINDOW: Duration = Duration::from_millis(50);
+     const FAST: u64 = 4 << 20;

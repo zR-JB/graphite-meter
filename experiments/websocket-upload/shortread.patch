@@ -1,0 +1,22 @@
+diff --git a/rust/server/src/transport/websocket.rs b/rust/server/src/transport/websocket.rs
+index 21dea354..38d1b29c 100644
+--- a/rust/server/src/transport/websocket.rs
++++ b/rust/server/src/transport/websocket.rs
+@@ -343,6 +343,7 @@ impl Arrivals for super::lowat::BulkReceiver {
+                 break;
+             }
+             let mut head = [0; Frames::HEAD_MAX];
++            let requested = if frames.payload == 0 { head.len() as u64 } else { frames.payload.min(BATCH) };
+             let taken = match frames.payload {
+                 0 => self.read(&mut head)?,
+                 payload => self.take(payload)?,
+@@ -356,6 +357,9 @@ impl Arrivals for super::lowat::BulkReceiver {
+                     Step::End(bytes, code) => return Ok(Step::End(counted + bytes, code)),
+                 },
+             };
++            if taken.is_some_and(|n| n < requested) {
++                break;
++            }
+         }
+         Ok(Step::Payload(counted))
+     }

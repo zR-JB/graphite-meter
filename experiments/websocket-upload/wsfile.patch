@@ -1,0 +1,13 @@
+diff --git a/client/src/engine/workers/lane.ts b/client/src/engine/workers/lane.ts
+index 61b64e51..db2c10e2 100644
+--- a/client/src/engine/workers/lane.ts
++++ b/client/src/engine/workers/lane.ts
+@@ -161,7 +161,7 @@ async function uploadSocket(url: string, signal: AbortSignal): Promise<LaneRepor
+     await Promise.race([opened.promise, wait(ESTABLISH_MS)]);
+     if (socket.readyState !== WebSocket.OPEN) return null;
+     const block = randomBlock(frameBytes || MAX_MESSAGE_BYTES);
+-    const blob = frameBytes ? new Blob([block]) : null;
++    const blob = frameBytes ? await new Response(new Blob([block])).blob() : null;
+     const startedAt = performance.now();
+     let queued = 0;
+     let posted = { bytes: 0, at: startedAt };
