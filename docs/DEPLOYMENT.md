@@ -70,9 +70,9 @@ The binary is static and needs nothing installed. On a Raspberry Pi or another A
 `arm64`.
 
 ```sh
-curl -fLO https://github.com/zR-JB/graphite-meter/releases/download/v0.16.0/graphite-meter-server_0.16.0_linux_amd64.tar.gz
-tar -xzf graphite-meter-server_0.16.0_linux_amd64.tar.gz
-./graphite-meter-server_0.16.0_linux_amd64/graphite-meter-server
+curl -fLO https://github.com/zR-JB/graphite-meter/releases/download/v0.16.1/graphite-meter-server_0.16.1_linux_amd64.tar.gz
+tar -xzf graphite-meter-server_0.16.1_linux_amd64.tar.gz
+./graphite-meter-server_0.16.1_linux_amd64/graphite-meter-server
 ```
 
 It runs until you press Ctrl+C. [Open the firewall](#ports-and-firewall) if other devices cannot reach it.
@@ -83,7 +83,7 @@ Every release carries a signed attestation. With [GitHub CLI](https://cli.github
 (`gh auth login`), this proves that the file came from this project:
 
 ```sh
-gh release verify-asset v0.16.0 graphite-meter-server_0.16.0_linux_amd64.tar.gz -R zR-JB/graphite-meter
+gh release verify-asset v0.16.1 graphite-meter-server_0.16.1_linux_amd64.tar.gz -R zR-JB/graphite-meter
 ```
 
 `checksums.txt` on the release page only detects a damaged download.
@@ -93,7 +93,7 @@ gh release verify-asset v0.16.0 graphite-meter-server_0.16.0_linux_amd64.tar.gz 
 1. Install the binary, a user without privileges and an empty settings file.
 
    ```sh
-   sudo install -m 755 graphite-meter-server_0.16.0_linux_amd64/graphite-meter-server /usr/local/bin/
+   sudo install -m 755 graphite-meter-server_0.16.1_linux_amd64/graphite-meter-server /usr/local/bin/
    sudo useradd --system graphite-meter
    sudo install -d /etc/graphite-meter
    sudo touch /etc/graphite-meter/env
