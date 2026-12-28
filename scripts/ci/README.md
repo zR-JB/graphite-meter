@@ -75,12 +75,12 @@ refused unless it raises the minor version (the major from 1.0) over the latest 
    current main with identical `.github`, `.githooks`, `scripts` and mise trees, its newest CI Gate and CodeQL check. A stable tag that already has
    a published Release must carry exactly its assets. Publish mode also requires `ghcr-release` to have reviewers and
    main-only deployments.
-3. Approved publication. One `ghcr-release` job holds the only write credentials. It rechecks the handoff digests
+3. Approved publication. One `ghcr-release` job holds the only release credentials. It rechecks the handoff digests
    and all trust above and pushes the verified digest to its exact version tag. For a stable release it publishes the
    GitHub Release and points `X.Y` and `latest` at the highest published releases, which also repairs aliases a
    cancelled run left behind.
 
-The default `GITHUB_TOKEN` has no write scope in any workflow. Handoffs are retained 35 days to cover the approval
+The release workflows give `GITHUB_TOKEN` no write scope. Handoffs are retained 35 days to cover the approval
 window; the recheck fails closed. A prerelease image names the repository in `SOURCE.txt` and the built commit in its
 `revision` label; that commit's lockfiles pin the third-party source it was built from.
 
@@ -97,6 +97,11 @@ descriptor's size and digest; Skopeo runs only to publish. The untrusted build w
 source was built but does not authenticate it. Build arguments carry no secrets because max provenance records them.
 
 ### Owner setup
+
+The separate **Upstream updates** workflow needs **Allow GitHub Actions to create and approve pull requests**
+for automatic proposals. Leave the default token read-only. Only the scheduled proposal job on main requests
+contents and pull request write permissions. It applies the run's patches to a temporary Git index, checks
+the file list and creates branches and PRs. It never checks out or runs the proposed changes.
 
 1. Actions, General: workflow permissions *Read repository contents and packages*; artifact retention at least
    35 days; if actions are allow-listed, add `actions/create-github-app-token`.
