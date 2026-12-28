@@ -115,7 +115,6 @@ def prepare_patch(name: str, version: str, image: str | None, output: Path, root
                 delta.extend(difflib.unified_diff(before, path.read_text().splitlines(True), f"a/{file}", f"b/{file}"))
         if not delta:
             raise ValueError(f"no changes prepared for {name}")
-        output.mkdir(exist_ok=True)
         (output / f"{name}.patch").write_text("".join(delta))
 
 
@@ -200,7 +199,7 @@ def check_updates(patches: Path | None = None) -> list[tuple[str, str]]:
         changes.append(("Browsers", f"Lookup failed ({type(error).__name__})"))
 
     report = table([("Pin", "Review"), *changes]) if changes else "No ready tool updates."
-    if patches and patches.is_dir():
+    if patches and any(patches.glob("*.patch")):
         report += "\n\nReview each patch in the tool-updates artifact separately. Rust notices require manual review."
     report = "\n\n".join([report, *notes])
     print(report)
@@ -215,6 +214,9 @@ def check_updates(patches: Path | None = None) -> list[tuple[str, str]]:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--patches", type=Path)
-    if check_updates(parser.parse_args().patches):
+    parser.add_argument("--patches", action="store_true", help="Write proposals to a new tool-updates directory")
+    output = ROOT / "tool-updates" if parser.parse_args().patches else None
+    if output:
+        output.mkdir()
+    if check_updates(output):
         raise SystemExit("Review upstream changes or failed lookups in the job summary.")

@@ -5,6 +5,7 @@ client/test-results
 # Rust workspace and release archives
 rust/target
 dist/
+/tool-updates/
 
 # General
 node_modules

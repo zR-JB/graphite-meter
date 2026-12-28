@@ -193,12 +193,12 @@ The daily read-only **Upstream updates** workflow checks the Bun runtime, Python
 the browser lockfile, browsers, fonts, builder images and fork bases. It waits for the matching image before
 proposing a runtime upgrade. A missing current image or a failed lookup is an error.
 
-Download the **tool-updates** artifact or run `python3 scripts/ci/updates.py --patches DIR` with mise and
-authenticated GitHub CLI access. The check exits nonzero for available updates or failed lookups. Each patch
-applies independently to the checked revision. Inspect it, run `git apply DIR/bun.patch` (for example), then
-run `mise run check`. Rust patches include the manifest hash and builder. Review the compiler and platform
-notices separately before opening a PR. After reviewing new fork commits, update `reviewedThrough` in
-`legal/rust-forks.json`.
+Download the **tool-updates** artifact or run `python3 scripts/ci/updates.py --patches` with mise and
+authenticated GitHub CLI access to create a fresh `tool-updates/` directory. The check exits nonzero for
+available updates or failed lookups. Each patch applies independently to the checked revision. Inspect it,
+run e.g. `git apply tool-updates/bun.patch`, then run `mise run check`. Rust patches include the manifest
+hash and builder. Review the compiler and platform notices separately before opening a PR. After reviewing
+new fork commits, update `reviewedThrough` in `legal/rust-forks.json`.
 
 | Pin                              | Owner                                                   | Consumers                                 |
 | -------------------------------- | ------------------------------------------------------- | ----------------------------------------- |

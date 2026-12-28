@@ -50,10 +50,11 @@ class ToolchainBoundaryTests(unittest.TestCase):
         manifest = b'[pkg.rust]\nversion = "9.0.0 (revision)"\n'
         digest = hashlib.sha256(manifest).hexdigest()
         patches = root / "patches"
+        patches.mkdir()
         with patch("updates.download", side_effect=[manifest, b"wrong"]):
             with self.assertRaisesRegex(ValueError, "digest mismatch"):
                 prepare_patch("rust", "9.0.0", image, patches, root)
-        self.assertFalse(patches.exists())
+        self.assertFalse(list(patches.iterdir()))
         with patch("updates.download", side_effect=[manifest, f"{digest}  channel-rust-9.0.0.toml".encode()]):
             prepare_patch("rust", "9.0.0", image, patches, root)
         self.assertEqual(load_pins(root), before)
