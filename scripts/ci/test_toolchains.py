@@ -5,6 +5,7 @@ import json
 import pathlib
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 from toolchains import (ROOT, check, check_rust_manifest, download, latest_browsers, literal_updates, load_pins,
                         write_browsers)
+from updates import prepare_patch, runtime_image
 
 
 class ToolchainBoundaryTests(unittest.TestCase):
@@ -20,12 +22,69 @@ class ToolchainBoundaryTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = pathlib.Path(directory.name)
-        for name in ("mise.toml", "mise.lock", "container/Dockerfile", "rust/rust-toolchain.toml"):
+        for name in ("mise.toml", "mise.lock", "container/Dockerfile", "rust/rust-toolchain.toml", "rust/Cargo.toml",
+                     "legal/rust-notice-sources.json"):
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
         shutil.copytree(ROOT / ".github", root / ".github")
         return root
+
+    def test_a_missing_new_builder_defers_the_upgrade_but_other_registry_errors_fail(self) -> None:
+        image = load_pins()["images"]["rust"]
+        for code in (404, 403):
+            missing = urllib.error.HTTPError("https://hub.docker.com", code, "", email.message.Message(), None)
+            self.addCleanup(missing.close)
+            with patch("updates.docker_digest", side_effect=missing):
+                if code == 404:
+                    self.assertIsNone(runtime_image(image, "9.0.0"))
+                else:
+                    with self.assertRaises(urllib.error.HTTPError):
+                        runtime_image(image, "9.0.0")
+                with self.assertRaises(urllib.error.HTTPError):
+                    runtime_image(image, load_pins()["rust"]["channel"])
+
+    def test_rust_patch_couples_the_builder_and_checked_manifest_without_approving_notices(self) -> None:
+        root = self.copy_pins()
+        before = load_pins(root)
+        image = "docker.io/library/rust:9.0.0-trixie@sha256:" + "e" * 64
+        manifest = b'[pkg.rust]\nversion = "9.0.0 (revision)"\n'
+        digest = hashlib.sha256(manifest).hexdigest()
+        patches = root / "patches"
+        patches.mkdir()
+        with patch("updates.download", side_effect=[manifest, b"wrong"]):
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                prepare_patch("rust", "9.0.0", image, patches, root)
+        self.assertFalse(list(patches.iterdir()))
+        responses = [manifest, f"{digest}  channel-rust-9.0.0.toml".encode(), b"old manifest"]
+        with patch("updates.download", side_effect=responses), patch("updates.rust_notices", side_effect=[{}, {"new": b"text"}]):
+            self.assertIn("notices changed", prepare_patch("rust", "9.0.0", image, patches, root) or "")
+        self.assertEqual([p.name for p in patches.iterdir()], ["rust-review.patch"])
+        file = root / "legal/rust-notice-sources.json"
+        sources = json.loads(file.read_text())
+        sources.pop("rustVersion")
+        for entry in sources.values():
+            entry["sha256"] = hashlib.sha256(b"text").hexdigest()
+        file.write_text(json.dumps({"rustVersion": before["rust"]["channel"], **sources}) + "\n")
+        llvm = {"submodule_git_url": "https://github.com/rust-lang/llvm-project.git", "sha": "a" * 40}
+        with patch("updates.api", return_value=llvm), patch("updates.rust_notices", return_value={"license": b"same"}):
+            with patch("updates.download", side_effect=responses + [b"musl", b"musl", b"changed"]):
+                self.assertIn("notice changed", prepare_patch("rust", "9.0.0", image, patches, root) or "")
+                self.assertFalse((patches / "rust.patch").exists())
+            with patch("updates.download", side_effect=responses + [b"musl", b"musl"] + [b"text"] * len(sources)):
+                self.assertIsNone(prepare_patch("rust", "9.0.0", image, patches, root))
+        self.assertEqual(load_pins(root), before)
+        subprocess.run(["git", "apply", "--no-index", "patches/rust.patch"], cwd=root, check=True)
+        check(root)
+        self.assertEqual(load_pins(root)["rust"], {"channel": "9.0.0", "manifest": digest})
+        self.assertEqual(load_pins(root)["images"]["rust"], image)
+        self.assertIn('rust-version = "9.0.0"', (root / "rust/Cargo.toml").read_text())
+        result = json.loads(file.read_text())
+        self.assertEqual(result.pop("rustVersion"), "9.0.0")
+        self.assertEqual({name: row["sha256"] for name, row in result.items()},
+                         {name: row["sha256"] for name, row in sources.items()})
+        self.assertIn(llvm["sha"], result["legal/manual/llvm/compiler-rt/LICENSE.TXT"]["url"])
+        self.assertEqual(result["legal/manual/musl/COPYRIGHT"], sources["legal/manual/musl/COPYRIGHT"])
 
     def test_runtime_change_requires_lock_image_and_dockerfile_updates(self) -> None:
         root = self.copy_pins()

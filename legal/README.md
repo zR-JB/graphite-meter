@@ -22,8 +22,10 @@ below.
   same license expression and legal-file SHA-256 (against the review of its semver line when a crate has several),
   while a git review binds the exact fork revision. A review that covers no compiled crate fails.
   `python3 -m scripts.legal.check_rust_reviews --format` rewrites the file in its layout.
-- `rust-provenance.json` and `manual/rust/`: legal texts, with their SHA-256 and review notes, for crates that do not
-  package their own.
+- `rust-provenance.json` and `manual/rust/` hold reviewed texts for crates that omit them.
+  For a new rustfs-mimalloc version the check uses the packaged source revision to verify the wrapper
+  manifest and upstream license, the native submodule's license and the bundled copy. New notices, changed
+  hashes or unavailable sources block reuse. Other manual entries remain version-specific.
 - `reviewed-components.json` and `provenance.json`: npm packages the browser bundle includes (none: it has no
   runtime dependencies), the fonts it ships and the image's CA roots.
 - `rust-platform-debian-trixie.json`: one reviewed record per shipped target for what the toolchain and builder link

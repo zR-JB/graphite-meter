@@ -185,12 +185,26 @@ terminal render simulated runs. Stable releases require
 
 ## Toolchain pins
 
-Dependabot checks actions, the Traefik Compose image, Cargo (including transitive crates), direct Bun
-dependencies and Rust on weekdays. All except Rust toolchain updates have a two-day version cooldown.
-The daily read-only **Upstream updates** workflow checks the browser lockfile, fonts, tools, builder
-images and fork bases. It annotates stale pins and links to new upstream commits in the job summary.
-After reviewing those commits, update `reviewedThrough` in `legal/rust-forks.json`.
-Rust updates also need a matching manifest hash and builder image.
+Dependabot opens weekday PRs for GitHub Actions, the Traefik Compose image, Cargo (including transitive
+crates) and direct Bun packages. Version updates have a two-day cooldown. Crates with manually supplied
+notices are grouped separately so an allocator review cannot hold up unrelated updates.
+
+The daily **Upstream updates** workflow checks the Bun runtime, Python, Rust, mise and its tools,
+the browser lockfile, browsers, fonts, builder images and fork bases. It waits for matching runtime images.
+Only the scheduled run on main opens PRs for ready tool pins. Each tool gets its own branch. The job
+never updates an existing branch, approves or merges. A maintainer may need to select **Approve workflows
+to run** on a generated PR. Run the workflow manually to inspect patches without opening PRs.
+
+Rust upgrades pair the compiler, minimum version, channel manifest and builder. The job carries the notice
+sources forward only if both toolchains ship identical standard-library notices, the musl build script matches
+and all pinned native notices still match byte for byte. Release packaging checks the linked inputs and
+platform fingerprints as usual. Changes to notices or the mise bootstrap require a maintainer.
+
+Download the **tool-updates** artifact or run `python3 scripts/ci/updates.py --patches` with mise and
+authenticated GitHub CLI access to create a fresh `tool-updates/` directory. Failed lookups and manual
+updates still fail the check. Each patch applies independently to the checked revision. Inspect it, run
+e.g. `git apply tool-updates/rust-review.patch`, review the changed notices and run `mise run check`.
+After reviewing new fork commits, update `reviewedThrough` in `legal/rust-forks.json`.
 
 | Pin                              | Owner                                                   | Consumers                                 |
 | -------------------------------- | ------------------------------------------------------- | ----------------------------------------- |

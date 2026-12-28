@@ -87,6 +87,10 @@ MUTATIONS: tuple[tuple[str, str | None, str, str], ...] = (
     (REQUEST, None, "\n  again:\n    name: Assemble request\n    needs: request\n    runs-on: ubuntu-26.04\n"
      "    steps:\n      - run: true\n", "once each"),
     (REQUEST, "  contents: read", "  contents: write", "write permission"),
+    (W + "updates.yml", "  contents: read", "  contents: write", "write permission"),
+    (W + "updates.yml", "github.event_name == 'schedule'", "true", "isolate the scheduled"),
+    (W + "updates.yml", "github.ref == 'refs/heads/main'", "true", "isolate the scheduled"),
+    (W + "updates.yml", "run: python3 scripts/ci/update_prs.py", "run: mise install", "isolate the scheduled"),
     (REQUEST, "  contents: read\n", "  contents: read\n  actions: read\n", "only read contents"),
     (REQUEST, "    steps:\n", "    steps:" + PINNED_STEP.format("actions/cache"), "repository code"),
     (W + "release.yml", "environment: ghcr-release", "environment: other", "ghcr-release"),

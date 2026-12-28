@@ -14,6 +14,15 @@ WRITE = re.compile(r"(?<![\w-])(?!permission-)([a-z-]+):\s*write\b")
 STEP = re.compile(r"(?m)^(?=\s*- )")
 JOB = re.compile(r"(?m)^  (?=[a-z0-9-]+:$)")
 RELEASE_SECRETS = {"GHCR_TOKEN", "RELEASE_APP_PRIVATE_KEY"}
+PROPOSAL = """  propose:
+    if: >-
+      !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+      && github.repository == 'zR-JB/graphite-meter' && needs.updates.outputs.patches != ''
+    needs: updates
+    permissions:
+      contents: write
+      pull-requests: write
+"""
 TRIGGERS = {
     "updates.yml": {"schedule", "workflow_dispatch"},
     "advisories.yml": {"pull_request", "schedule", "workflow_dispatch"},
@@ -190,6 +199,15 @@ def check_workflows(root: Path) -> None:
             fail(f"{name} must be triggered only by {sorted(expected)}")
         if not re.search(r"(?m)^permissions:", text):
             fail(f"{name} must declare top-level permissions")
+        if name == "updates.yml":
+            jobs = JOB.split(text.split("\njobs:\n", 1)[1])
+            publisher = next((job for job in jobs if job.startswith(PROPOSAL.lstrip())), "")
+            if (not publisher or [ref.split("@")[0] for ref in USES.findall(publisher)]
+                    != ["actions/checkout", "actions/download-artifact"]
+                    or "with: {persist-credentials: false}" not in publisher
+                    or [script.strip() for script in run_scripts(publisher)] != ["python3 scripts/ci/update_prs.py"]):
+                fail("updates.yml must isolate the scheduled proposal job")
+            text = text.replace(PROPOSAL, "", 1)
         if writes := WRITE.findall(text):
             fail(f"{name} must not grant write permission: {sorted(set(writes))}")
         if name in ALLOWED_USES:

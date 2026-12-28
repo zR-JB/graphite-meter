@@ -1,11 +1,22 @@
+import argparse
+import difflib
+import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import tomllib
+import urllib.error
 from collections.abc import Callable
+from pathlib import Path
 
 from github_api import ControlPlaneError, api, append_summary, expect_object, int_field, str_field, table
-from toolchains import PIN_PATTERNS, ROOT, TOOL_KEYS, download, image_version, latest_browsers, load_pins
+from toolchains import (PIN_PATTERNS, ROOT, TOOL_KEYS, check, check_rust_manifest, download, image_version,
+                        latest_browsers, literal_updates, load_pins, rust_channel, rust_notice_files)
+
+RUNTIMES = {"bun", "python", "rust"}
 
 
 def release(repo: str) -> str:
@@ -49,7 +60,116 @@ def npm_version(package: str) -> str:
     return version
 
 
-def check_updates() -> list[tuple[str, str]]:
+def runtime_image(image: str, version: str) -> str | None:
+    ref = image.split("@")[0].replace(f":{image_version(image)}", f":{version}")
+    try:
+        return f"{ref}@{docker_digest(ref.removeprefix('docker.io/'))}"
+    except urllib.error.HTTPError as error:
+        if error.code != 404 or version == image_version(image):
+            raise
+        error.close()
+        return None
+
+
+def rust_notices(root: Path, manifest: bytes) -> dict[Path, bytes]:
+    version = rust_channel(root)
+    with tempfile.TemporaryDirectory() as home:
+        env = os.environ | {"RUSTUP_HOME": home}
+        subprocess.run(["rustup", "toolchain", "install", version, "--profile", "minimal", "--no-self-update"],
+                       env=env, check=True, timeout=180)
+        compiler = subprocess.check_output(["rustup", "which", "--toolchain", version, "rustc"],
+                                           env=env, text=True, timeout=10)
+        sysroot = Path(compiler.strip()).parent.parent
+        check_rust_manifest(sysroot / "lib/rustlib/multirust-channel-manifest.toml", manifest, root)
+        return {file.relative_to(sysroot): file.read_bytes() for file in rust_notice_files(sysroot)}
+
+
+def carry_rust_sources(root: Path, work: Path, manifest: bytes) -> str | None:
+    current, version = rust_channel(root), rust_channel(work)
+    original = download(f"https://static.rust-lang.org/dist/channel-rust-{current}.toml")
+    if rust_notices(root, original) != rust_notices(work, manifest):
+        return "Rust standard library notices changed"
+    musl = "https://raw.githubusercontent.com/rust-lang/rust/{}/src/ci/docker/scripts/musl-toolchain.sh"
+    if download(musl.format(current)) != download(musl.format(version)):
+        return "Rust musl build inputs changed"
+    llvm = expect_object(api(f"repos/rust-lang/rust/contents/src/llvm-project?ref={version}"), "LLVM")
+    revision = str_field(llvm, "sha", "LLVM")
+    if (llvm.get("submodule_git_url") != "https://github.com/rust-lang/llvm-project.git"
+            or not re.fullmatch(r"[a-f0-9]{40}", revision)):
+        raise ValueError("unexpected Rust LLVM submodule")
+    file = Path("legal/rust-notice-sources.json")
+    data = (root / file).read_text()
+    sources = json.loads(data)
+    if sources.pop("rustVersion") != current:
+        raise ValueError("Rust notice baseline is stale")
+    for path, source in sources.items():
+        url = source["url"]
+        if path.startswith("legal/manual/llvm/"):
+            relative = path.removeprefix("legal/manual/llvm/")
+            url = f"https://raw.githubusercontent.com/rust-lang/llvm-project/{revision}/{relative}"
+            data = data.replace(source["url"], url)
+        if hashlib.sha256(download(url)).hexdigest() != source["sha256"]:
+            return f"Rust notice changed at {path}"
+    (work / file).parent.mkdir()
+    (work / file).write_text(data.replace(f'"{current}"', f'"{version}"'))
+    return None
+
+
+def prepare_patch(name: str, version: str, image: str | None, output: Path, root: Path = ROOT) -> str | None:
+    pins = load_pins(root)
+    review = None
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        for file in ("mise.toml", "mise.lock", "rust/rust-toolchain.toml", "rust/Cargo.toml", "container/Dockerfile"):
+            (work / file).parent.mkdir(exist_ok=True)
+            shutil.copyfile(root / file, work / file)
+        shutil.copytree(root / ".github", work / ".github")
+        config = work / "mise.toml"
+        text = config.read_text()
+        if image:
+            text = text.replace(pins["images"][name], image)
+        if name == "rust" and version != pins["rust"]["channel"]:
+            url = f"https://static.rust-lang.org/dist/channel-rust-{version}.toml"
+            manifest = download(url)
+            digest = hashlib.sha256(manifest).hexdigest()
+            if (tomllib.loads(manifest.decode())["pkg"]["rust"]["version"].partition(" ")[0] != version
+                    or not download(url + ".sha256").startswith(f"{digest} ".encode())):
+                raise ValueError("Rust manifest version or digest mismatch")
+            text = text.replace(pins["rust"]["manifest"], digest)
+            config.write_text(text)
+            for file, key in (("rust-toolchain.toml", "channel"), ("Cargo.toml", "rust-version")):
+                path = work / "rust" / file
+                updated, count = re.subn(rf'(?m)^{key} = "[^"]+"$', f'{key} = "{version}"', path.read_text())
+                if count != 1:
+                    raise ValueError(f"{file} must set {key} once")
+                path.write_text(updated)
+            review = carry_rust_sources(root, work, manifest)
+        if name in ("mise", "buildx"):
+            value = "v" + version if name == "buildx" else version
+            text = text.replace(f'{name}_version = "{pins["tools"][name]}"', f'{name}_version = "{value}"')
+        config.write_text(text)
+        if name in TOOL_KEYS and version != pins["tools"][name]:
+            subprocess.run(["mise", "lock", f"{TOOL_KEYS[name]}@{version}"], cwd=work, check=True, timeout=180,
+                           env=os.environ | {"MISE_TRUSTED_CONFIG_PATHS": directory, "MISE_AUTO_INSTALL": "0"})
+        for path, content in literal_updates(work).items():
+            path.write_text(content)
+        check(work)
+        delta = []
+        for path in sorted(work.rglob("*")):
+            file = path.relative_to(work)
+            if path.is_file() and (root / file).is_file():
+                before = (root / file).read_text().splitlines(True)
+                delta.extend(difflib.unified_diff(before, path.read_text().splitlines(True), f"a/{file}", f"b/{file}"))
+        if not delta:
+            raise ValueError(f"no changes prepared for {name}")
+        if name == "mise":
+            review = "Bootstrap changes edit workflow files and need a maintainer"
+        filename = f"{name}-review" if review else name
+        (output / f"{filename}.patch").write_text("".join(delta))
+        return review
+
+
+def check_updates(patches: Path | None = None) -> list[tuple[str, str]]:
     pins = load_pins()
     changes: list[tuple[str, str]] = []
     notes = []
@@ -63,10 +183,34 @@ def check_updates() -> list[tuple[str, str]]:
         if current != candidate:
             changes.append((name, f"{current} → {candidate}"))
 
+    def tool(name: str, lookup: Callable[[], str]) -> None:
+        current = pins["rust"]["channel"] if name == "rust" else pins["tools"][name].removeprefix("v")
+        try:
+            version = lookup()
+            image = None
+            if name in RUNTIMES:
+                image = runtime_image(pins["images"][name], version)
+                if image is None:
+                    notes.append(f"{name} {version} is available. Waiting for the matching builder image.")
+                    version = current
+                    image = runtime_image(pins["images"][name], current)
+            if current == version and image == pins["images"].get(name):
+                return
+            change = f"Updated image digest for {version} → {image}" if current == version else f"{current} → {version}"
+            if patches:
+                reason = prepare_patch(name, version, image, patches)
+                if not reason:
+                    notes.append(f"{name} {change}. Ready for a pull request.")
+                    return
+                change = f"{change}. {reason}."
+            changes.append((name, change))
+        except (ControlPlaneError, OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
+            changes.append((name, f"Lookup or patch failed ({type(error).__name__})"))
+
     repos = {name: "/".join(key.split(":")[1].split("/")[:2]) for name, key in TOOL_KEYS.items() if ":" in key}
-    repos.update(mise="jdx/mise", buildx="docker/buildx", bun="oven-sh/bun")
+    repos.update(mise="jdx/mise", buildx="docker/buildx", bun="oven-sh/bun", rust="rust-lang/rust")
     for name, repo in repos.items():
-        compare(name, pins["tools"][name].removeprefix("v"), lambda: release(repo))
+        tool(name, lambda: release(repo))
     for asset in json.loads((ROOT / "legal/provenance.json").read_text()):
         if asset["ecosystem"] == "font":
             package, version = asset["version"].split()
@@ -74,12 +218,14 @@ def check_updates() -> list[tuple[str, str]]:
     compare("CodeQL", tomllib.loads((ROOT / "mise.toml").read_text())["vars"]["codeql"],
             lambda: release("github/codeql-action"))
     compare("llvm-mingw", pins["llvm"]["mingw"], lambda: release("mstorsjo/llvm-mingw"))
-    compare("Python", pins["tools"]["python"], lambda: newest(
+    tool("python", lambda: newest(
         [item["name"] for item in json.loads(download("https://www.python.org/api/v2/downloads/release/"))],
         r"Python (\d+\.\d+\.\d+)"))
     compare("Skopeo", pins["images"]["skopeo"], skopeo_image)
     compare("BuildKit", image_version(pins["images"]["buildkit"]).removeprefix("v"), lambda: release("moby/buildkit"))
-    for ref in pins["images"].values():
+    for name, ref in pins["images"].items():
+        if name in RUNTIMES:
+            continue
         registry, _, path = ref.partition("/")
         if registry == "docker.io":
             image, digest = path.split("@")
@@ -105,18 +251,25 @@ def check_updates() -> list[tuple[str, str]]:
     except (OSError, ValueError) as error:
         changes.append(("Browsers", f"Lookup failed ({type(error).__name__})"))
 
-    report = table([("Pin", "Review"), *changes]) if changes else "Stable pins are current."
+    report = table([("Pin", "Review"), *changes]) if changes else "No ready tool updates."
+    if patches and any(patches.glob("*.patch")):
+        report += "\n\nPatches ending in -review.patch require manual review in the tool-updates artifact."
     report = "\n\n".join([report, *notes])
     print(report)
     if "GITHUB_STEP_SUMMARY" in os.environ:
         append_summary(report)
         for note in notes:
-            print(f"::warning title=Upstream commits::{note}")
+            print(f"::warning title=Upstream review::{note}")
         for name, change in changes:
             print(f"::error title=Upstream updates::{name} {change}")
     return changes
 
 
 if __name__ == "__main__":
-    if check_updates():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--patches", action="store_true", help="Write proposals to a new tool-updates directory")
+    output = ROOT / "tool-updates" if parser.parse_args().patches else None
+    if output:
+        output.mkdir()
+    if check_updates(output):
         raise SystemExit("Review upstream changes or failed lookups in the job summary.")

@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 from ..ci.github_api import confined_path
-from ..ci.toolchains import download, rust_channel
+from ..ci.toolchains import download, rust_channel, rust_notice_files
 from .model import Json, LegalError, array, obj, read_json, sha256, string, strings, text
 
 SYSROOT = "$RUST_SYSROOT/"
@@ -104,9 +104,8 @@ def fetch_notices(repo: Path, entry: dict[str, Json]) -> None:
 
 def notice_names(entry: dict[str, Json] | None, sysroot: Path) -> dict[str, str]:
     """Every notice text in notice order: the Rust standard library's, named by rule, then the record's."""
-    documents = sysroot / "share/doc/rust"
     names = {SYSROOT + path.relative_to(sysroot).as_posix(): "rust-standard-library/" + path.name
-             for path in [documents / "COPYRIGHT-library.html", *sorted((documents / "licenses").iterdir())]}
+             for path in rust_notice_files(sysroot)}
     listed = own_notices(entry)
     if names.keys() & listed.keys() or not all(listed.values()):
         raise LegalError("record notices must name texts beyond the Rust standard library, each with a name")

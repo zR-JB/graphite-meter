@@ -14,6 +14,12 @@ def file_kind(name: str) -> str:
     return "notice" if Path(name).name.upper().startswith(notices) else "license"
 
 
+def legal_name(name: str) -> bool:
+    upper = name.upper()
+    return any(upper == prefix or upper.startswith(tuple(prefix + c for c in ".-_"))
+               for prefix in CANDIDATE_PREFIXES)
+
+
 def read_legal_files(root: Path) -> list[LegalFile]:
     def fail(error: OSError) -> None:
         raise error
@@ -21,9 +27,7 @@ def read_legal_files(root: Path) -> list[LegalFile]:
     candidates = [Path(directory) / name for directory, _, names in os.walk(root, onerror=fail) for name in names]
     files: list[LegalFile] = []
     for path in candidates:
-        upper = path.name.upper()
-        if not any(upper == prefix or upper.startswith(tuple(prefix + c for c in ".-_"))
-                   for prefix in CANDIDATE_PREFIXES):
+        if not legal_name(path.name):
             continue
         data = path.read_bytes()
         files.append(LegalFile(path.relative_to(root).as_posix(), sha256(data), data.decode(), file_kind(path.name)))

@@ -14,11 +14,11 @@ from unittest.mock import patch
 from scripts.ci.github_api import ControlPlaneError
 from scripts.legal import rust_platform as platform
 from scripts.legal.check_rust_reviews import manual_problems
-from scripts.legal.model import Component, LegalError, Review, marshal, sha256
+from scripts.legal.model import Component, LegalError, Provenance, Review, marshal, sha256
 from scripts.legal.model import Project
 from scripts.legal.rust import (DEVELOPMENT, REVIEWED, ROOT, Build, Prepared, build_verify, report,
                                 source_offer, stage_browser)
-from scripts.legal.rust_inventory import compiled, components, selected
+from scripts.legal.rust_inventory import allocator_tree, compiled, components, selected
 from scripts.legal.rust_platform import SYSROOT
 
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
@@ -80,6 +80,47 @@ class InventoryTests(Scratch):
         with self.assertRaisesRegex(LegalError, "unreviewed Cargo git source"):
             components({"packages": [self.package("noq", "1.3.0", other)], "workspace_members": []},
                        {"noq@1.3.0": {}}, [], [])
+
+    def test_missing_packaged_notice_does_not_inherit_manual_provenance(self) -> None:
+        package = self.package("allocator", "0.8.2", REGISTRY)
+        (self.root / "allocator-0.8.2/LICENSE-MIT").unlink()
+        old = Provenance("cargo", "allocator", "0.8.1", REGISTRY)
+        _, _, failures = components({"packages": [package], "workspace_members": []}, {"allocator@0.8.2": {}},
+                                    [self.review("allocator", "0.8.1")], [old])
+        self.assertIn("review legal/rust-provenance.json for allocator 0.8.2", failures["allocator", "0.8.2", REGISTRY])
+
+    def test_allocator_update_rechecks_upstream_and_bundled_licenses_without_changing_review(self) -> None:
+        name, version = "rustfs-mimalloc-sys", "9.0.0"
+        package = self.package(name, version, REGISTRY, "Apache-2.0")
+        base = f"{name}-{version}"
+        (self.root / base / "LICENSE-MIT").unlink()
+        self.write(f"{base}/Cargo.toml.orig", "manifest")
+        self.write(f"{base}/.cargo_vcs_info.json", json.dumps({"git": {"sha1": "a" * 40}}))
+        manual = ROOT / "legal/manual/rust/rustfs-mimalloc"
+        native = (manual / "LICENSE-MIMALLOC").read_bytes()
+        bundled = self.write(f"{base}/c_src/mimalloc/LICENSE", native)
+        provenance = [Provenance.parse(row) for row in json.loads((ROOT / "legal/rust-provenance.json").read_text())]
+        reviews = [Review.parse(row) for row in json.loads((ROOT / "legal/rust-reviewed-components.json").read_text())]
+        wrapper = [{"path": "LICENSE", "sha": "c" * 40}, {"path": f"{name}/c_src/mimalloc", "sha": "b" * 40}]
+        root_license = (manual / "LICENSE-APACHE").read_bytes()
+
+        def verify() -> dict:
+            allocator_tree.cache_clear()
+            responses = [json.dumps({"truncated": False, "tree": wrapper}).encode(), b"manifest", root_license,
+                         json.dumps({"truncated": False, "tree": wrapper[:1]}).encode(), native]
+            with patch("scripts.legal.rust_inventory.download", side_effect=responses):
+                return components({"packages": [package], "workspace_members": []}, {package["id"]: {}},
+                                  reviews, provenance)[2]
+
+        self.addCleanup(allocator_tree.cache_clear)
+        self.assertEqual(verify(), {})
+        bundled.write_bytes(b"changed")
+        self.assertIn("bundled mimalloc license", verify()[name, version, REGISTRY])
+        bundled.write_bytes(native)
+        root_license = b"changed"
+        self.assertIn("legal files changed", verify()[name, version, REGISTRY])
+        wrapper.append({"path": "NOTICE", "sha": "d" * 40})
+        self.assertIn("upstream legal files changed", verify()[name, version, REGISTRY])
 
     def test_changed_license_bytes_need_a_new_review(self) -> None:
         packages = [self.package("ring", "0.17.15", REGISTRY)]
