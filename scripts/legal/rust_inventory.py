@@ -1,14 +1,17 @@
 """The crates a Rust binary build compiles and their reviewed notices, from Cargo's locked metadata."""
 
 import json
+import re
 import subprocess
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from ..ci.toolchains import download
 from ..ci.workspace import ROOT
-from .model import Component, LegalError, Provenance, Review, array, obj, read_json, strings, text
-from .review import add_provenance, component_legal_files, validate_review
+from .model import Component, LegalError, Provenance, Review, array, obj, read_json, sha256, strings, text
+from .review import add_provenance, component_legal_files, legal_name, validate_review
 
 Metadata = dict[str, Any]
 Units = dict[str, list[Any]]  # the compiled targets and native libraries of one package
@@ -101,7 +104,7 @@ def components(metadata: Metadata, builds: dict[str, Units], reviews: list[Revie
         component = Component(item["name"], item["version"], "cargo", source, item.get("license") or "",
                               modified=modified, source_path=directory)
         try:
-            review(component, directory, item.get("license_file"), reviews, provenance)
+            review(component, directory, item.get("license_file"), reviews, provenance, revision)
         except LegalError as error:
             failures[component.name, component.version, source] = str(error)
         except OSError as error:
@@ -128,8 +131,45 @@ def covering(name: str, version: str, source: str, reviews: list[Review]) -> lis
     return same
 
 
+@lru_cache(maxsize=4)
+def allocator_tree(repo: str, revision: str) -> dict[str, str]:
+    if not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise LegalError("missing allocator source revision")
+    tree = json.loads(download(f"https://api.github.com/repos/{repo}/git/trees/{revision}?recursive=1"))
+    if tree.get("truncated") is not False:
+        raise LegalError("incomplete allocator source tree")
+    return {entry["path"]: entry["sha"] for entry in tree["tree"]}
+
+
+def verify_allocator(entry: Provenance, directory: Path, revision: str) -> None:
+    repo = "houseme/rustfs-mimalloc"
+    tree = allocator_tree(repo, revision)
+    root = f"https://raw.githubusercontent.com/{repo}/{revision}"
+    if download(f"{root}/{entry.name}/Cargo.toml") != (directory / "Cargo.toml.orig").read_bytes():
+        raise LegalError("allocator source manifest differs from the published crate")
+    upstream = {name for name in tree if ("/" not in name or name.startswith(entry.name + "/"))
+                and legal_name(Path(name).name)}
+    if upstream != {"LICENSE"}:
+        raise LegalError("allocator upstream legal files changed")
+    files = {"LICENSE-APACHE": sha256(download(f"{root}/LICENSE"))}
+    bundled = {path.relative_to(directory).as_posix() for path in directory.rglob("*") if legal_name(path.name)}
+    if entry.name == "rustfs-mimalloc-sys":
+        native = tree.get("rustfs-mimalloc-sys/c_src/mimalloc", "")
+        names = allocator_tree("microsoft/mimalloc", native)
+        if {path for path in names if legal_name(Path(path).name)} != {"LICENSE"}:
+            raise LegalError("mimalloc upstream legal files changed")
+        license_path = "c_src/mimalloc/LICENSE"
+        data = (directory / license_path).read_bytes()
+        if data != download(f"https://raw.githubusercontent.com/microsoft/mimalloc/{native}/LICENSE"):
+            raise LegalError("bundled mimalloc license differs from the pinned source")
+        files["LICENSE-MIMALLOC"] = sha256(data)
+        bundled.discard(license_path)
+    if bundled or files != {Path(item.name).name: item.sha256 for item in entry.localLegalFiles}:
+        raise LegalError("allocator legal files changed")
+
+
 def review(component: Component, directory: Path, license_file: str | None, reviews: list[Review],
-           provenance: list[Provenance]) -> None:
+           provenance: list[Provenance], revision: str) -> None:
     """Fill `component`'s legal files from `directory` or manual provenance and check them against its review."""
     matching = covering(component.name, component.version, component.source, reviews)
     if len(matching) > 1:
@@ -137,6 +177,9 @@ def review(component: Component, directory: Path, license_file: str | None, revi
     sources = [entry for entry in provenance if (entry.ecosystem, entry.name, entry.upstream)
                == ("cargo", component.name, component.source)]
     manual = [entry for entry in sources if entry.version == component.version]
+    if not manual and len(sources) == 1 and component.name in {"rustfs-mimalloc", "rustfs-mimalloc-sys"}:
+        verify_allocator(sources[0], directory, revision)
+        manual = sources
     if len(manual) > 1:
         raise LegalError("duplicate manual provenance")
     if manual:
