@@ -143,8 +143,10 @@ impl Summary {
     }
 
     pub fn timeout_ratio(&self) -> Option<f64> {
-        let resolved = self.replies + self.timeouts;
-        (resolved > 0).then(|| self.timeouts as f64 / resolved as f64)
+        match self.replies + self.timeouts {
+            0 => None,
+            resolved => Some(self.timeouts as f64 / resolved as f64),
+        }
     }
 }
 
