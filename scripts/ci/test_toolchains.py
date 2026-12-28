@@ -22,7 +22,8 @@ class ToolchainBoundaryTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = pathlib.Path(directory.name)
-        for name in ("mise.toml", "mise.lock", "container/Dockerfile", "rust/rust-toolchain.toml", "rust/Cargo.toml"):
+        for name in ("mise.toml", "mise.lock", "container/Dockerfile", "rust/rust-toolchain.toml", "rust/Cargo.toml",
+                     "legal/rust-notice-sources.json"):
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
@@ -55,15 +56,35 @@ class ToolchainBoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "digest mismatch"):
                 prepare_patch("rust", "9.0.0", image, patches, root)
         self.assertFalse(list(patches.iterdir()))
-        with patch("updates.download", side_effect=[manifest, f"{digest}  channel-rust-9.0.0.toml".encode()]):
-            prepare_patch("rust", "9.0.0", image, patches, root)
+        responses = [manifest, f"{digest}  channel-rust-9.0.0.toml".encode(), b"old manifest"]
+        with patch("updates.download", side_effect=responses), patch("updates.rust_notices", side_effect=[{}, {"new": b"text"}]):
+            self.assertIn("notices changed", prepare_patch("rust", "9.0.0", image, patches, root) or "")
+        self.assertEqual([p.name for p in patches.iterdir()], ["rust-review.patch"])
+        file = root / "legal/rust-notice-sources.json"
+        sources = json.loads(file.read_text())
+        sources.pop("rustVersion")
+        for entry in sources.values():
+            entry["sha256"] = hashlib.sha256(b"text").hexdigest()
+        file.write_text(json.dumps({"rustVersion": before["rust"]["channel"], **sources}) + "\n")
+        llvm = {"submodule_git_url": "https://github.com/rust-lang/llvm-project.git", "sha": "a" * 40}
+        with patch("updates.api", return_value=llvm), patch("updates.rust_notices", return_value={"license": b"same"}):
+            with patch("updates.download", side_effect=responses + [b"musl", b"musl", b"changed"]):
+                self.assertIn("notice changed", prepare_patch("rust", "9.0.0", image, patches, root) or "")
+                self.assertFalse((patches / "rust.patch").exists())
+            with patch("updates.download", side_effect=responses + [b"musl", b"musl"] + [b"text"] * len(sources)):
+                self.assertIsNone(prepare_patch("rust", "9.0.0", image, patches, root))
         self.assertEqual(load_pins(root), before)
         subprocess.run(["git", "apply", "--no-index", "patches/rust.patch"], cwd=root, check=True)
         check(root)
         self.assertEqual(load_pins(root)["rust"], {"channel": "9.0.0", "manifest": digest})
         self.assertEqual(load_pins(root)["images"]["rust"], image)
         self.assertIn('rust-version = "9.0.0"', (root / "rust/Cargo.toml").read_text())
-        self.assertNotIn("+++ b/legal/", (patches / "rust.patch").read_text())
+        result = json.loads(file.read_text())
+        self.assertEqual(result.pop("rustVersion"), "9.0.0")
+        self.assertEqual({name: row["sha256"] for name, row in result.items()},
+                         {name: row["sha256"] for name, row in sources.items()})
+        self.assertIn(llvm["sha"], result["legal/manual/llvm/compiler-rt/LICENSE.TXT"]["url"])
+        self.assertEqual(result["legal/manual/musl/COPYRIGHT"], sources["legal/manual/musl/COPYRIGHT"])
 
     def test_runtime_change_requires_lock_image_and_dockerfile_updates(self) -> None:
         root = self.copy_pins()

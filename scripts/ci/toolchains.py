@@ -123,6 +123,11 @@ def check_rust_manifest(installed: Path, manifest: bytes, root: Path = ROOT) -> 
         raise ValueError(f"rustup installed Rust {rust_channel(root)} from another than the pinned manifest")
 
 
+def rust_notice_files(sysroot: Path) -> list[Path]:
+    documents = sysroot / "share/doc/rust"
+    return [documents / "COPYRIGHT-library.html", *sorted((documents / "licenses").iterdir())]
+
+
 def verify_rust_toolchain(root: Path = ROOT) -> None:
     channel = rust_channel(root)
     url = f"https://static.rust-lang.org/dist/channel-rust-{channel}.toml"

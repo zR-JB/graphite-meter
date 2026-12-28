@@ -13,8 +13,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from github_api import ControlPlaneError, api, append_summary, expect_object, int_field, str_field, table
-from toolchains import (PIN_PATTERNS, ROOT, TOOL_KEYS, check, download, image_version, latest_browsers,
-                        literal_updates, load_pins)
+from toolchains import (PIN_PATTERNS, ROOT, TOOL_KEYS, check, check_rust_manifest, download, image_version,
+                        latest_browsers, literal_updates, load_pins, rust_channel, rust_notice_files)
 
 RUNTIMES = {"bun", "python", "rust"}
 
@@ -71,8 +71,53 @@ def runtime_image(image: str, version: str) -> str | None:
         return None
 
 
-def prepare_patch(name: str, version: str, image: str | None, output: Path, root: Path = ROOT) -> None:
+def rust_notices(root: Path, manifest: bytes) -> dict[Path, bytes]:
+    version = rust_channel(root)
+    with tempfile.TemporaryDirectory() as home:
+        env = os.environ | {"RUSTUP_HOME": home}
+        subprocess.run(["rustup", "toolchain", "install", version, "--profile", "minimal", "--no-self-update"],
+                       env=env, check=True, timeout=180)
+        compiler = subprocess.check_output(["rustup", "which", "--toolchain", version, "rustc"],
+                                           env=env, text=True, timeout=10)
+        sysroot = Path(compiler.strip()).parent.parent
+        check_rust_manifest(sysroot / "lib/rustlib/multirust-channel-manifest.toml", manifest, root)
+        return {file.relative_to(sysroot): file.read_bytes() for file in rust_notice_files(sysroot)}
+
+
+def carry_rust_sources(root: Path, work: Path, manifest: bytes) -> str | None:
+    current, version = rust_channel(root), rust_channel(work)
+    original = download(f"https://static.rust-lang.org/dist/channel-rust-{current}.toml")
+    if rust_notices(root, original) != rust_notices(work, manifest):
+        return "Rust standard library notices changed"
+    musl = "https://raw.githubusercontent.com/rust-lang/rust/{}/src/ci/docker/scripts/musl-toolchain.sh"
+    if download(musl.format(current)) != download(musl.format(version)):
+        return "Rust musl build inputs changed"
+    llvm = expect_object(api(f"repos/rust-lang/rust/contents/src/llvm-project?ref={version}"), "LLVM")
+    revision = str_field(llvm, "sha", "LLVM")
+    if (llvm.get("submodule_git_url") != "https://github.com/rust-lang/llvm-project.git"
+            or not re.fullmatch(r"[a-f0-9]{40}", revision)):
+        raise ValueError("unexpected Rust LLVM submodule")
+    file = Path("legal/rust-notice-sources.json")
+    data = (root / file).read_text()
+    sources = json.loads(data)
+    if sources.pop("rustVersion") != current:
+        raise ValueError("Rust notice baseline is stale")
+    for path, source in sources.items():
+        url = source["url"]
+        if path.startswith("legal/manual/llvm/"):
+            relative = path.removeprefix("legal/manual/llvm/")
+            url = f"https://raw.githubusercontent.com/rust-lang/llvm-project/{revision}/{relative}"
+            data = data.replace(source["url"], url)
+        if hashlib.sha256(download(url)).hexdigest() != source["sha256"]:
+            return f"Rust notice changed at {path}"
+    (work / file).parent.mkdir()
+    (work / file).write_text(data.replace(f'"{current}"', f'"{version}"'))
+    return None
+
+
+def prepare_patch(name: str, version: str, image: str | None, output: Path, root: Path = ROOT) -> str | None:
     pins = load_pins(root)
+    review = None
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         for file in ("mise.toml", "mise.lock", "rust/rust-toolchain.toml", "rust/Cargo.toml", "container/Dockerfile"):
@@ -91,12 +136,14 @@ def prepare_patch(name: str, version: str, image: str | None, output: Path, root
                     or not download(url + ".sha256").startswith(f"{digest} ".encode())):
                 raise ValueError("Rust manifest version or digest mismatch")
             text = text.replace(pins["rust"]["manifest"], digest)
+            config.write_text(text)
             for file, key in (("rust-toolchain.toml", "channel"), ("Cargo.toml", "rust-version")):
                 path = work / "rust" / file
                 updated, count = re.subn(rf'(?m)^{key} = "[^"]+"$', f'{key} = "{version}"', path.read_text())
                 if count != 1:
                     raise ValueError(f"{file} must set {key} once")
                 path.write_text(updated)
+            review = carry_rust_sources(root, work, manifest)
         if name in ("mise", "buildx"):
             value = "v" + version if name == "buildx" else version
             text = text.replace(f'{name}_version = "{pins["tools"][name]}"', f'{name}_version = "{value}"')
@@ -115,7 +162,11 @@ def prepare_patch(name: str, version: str, image: str | None, output: Path, root
                 delta.extend(difflib.unified_diff(before, path.read_text().splitlines(True), f"a/{file}", f"b/{file}"))
         if not delta:
             raise ValueError(f"no changes prepared for {name}")
-        (output / f"{name}.patch").write_text("".join(delta))
+        if name == "mise":
+            review = "Bootstrap changes edit workflow files and need a maintainer"
+        filename = f"{name}-review" if review else name
+        (output / f"{filename}.patch").write_text("".join(delta))
+        return review
 
 
 def check_updates(patches: Path | None = None) -> list[tuple[str, str]]:
@@ -145,12 +196,14 @@ def check_updates(patches: Path | None = None) -> list[tuple[str, str]]:
                     image = runtime_image(pins["images"][name], current)
             if current == version and image == pins["images"].get(name):
                 return
-            if current == version:
-                changes.append((name, f"Updated image digest for {version} → {image}"))
-            else:
-                changes.append((name, f"{current} → {version}"))
+            change = f"Updated image digest for {version} → {image}" if current == version else f"{current} → {version}"
             if patches:
-                prepare_patch(name, version, image, patches)
+                reason = prepare_patch(name, version, image, patches)
+                if not reason:
+                    notes.append(f"{name} {change}. Ready for a pull request.")
+                    return
+                change = f"{change}. {reason}."
+            changes.append((name, change))
         except (ControlPlaneError, OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
             changes.append((name, f"Lookup or patch failed ({type(error).__name__})"))
 
@@ -200,7 +253,7 @@ def check_updates(patches: Path | None = None) -> list[tuple[str, str]]:
 
     report = table([("Pin", "Review"), *changes]) if changes else "No ready tool updates."
     if patches and any(patches.glob("*.patch")):
-        report += "\n\nReview each patch in the tool-updates artifact separately. Rust notices require manual review."
+        report += "\n\nPatches ending in -review.patch require manual review in the tool-updates artifact."
     report = "\n\n".join([report, *notes])
     print(report)
     if "GITHUB_STEP_SUMMARY" in os.environ:
