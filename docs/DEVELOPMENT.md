@@ -185,12 +185,20 @@ terminal render simulated runs. Stable releases require
 
 ## Toolchain pins
 
-Dependabot checks actions, the Traefik Compose image, Cargo (including transitive crates), direct Bun
-dependencies and Rust on weekdays. All except Rust toolchain updates have a two-day version cooldown.
-The daily read-only **Upstream updates** workflow checks the browser lockfile, fonts, tools, builder
-images and fork bases. It annotates stale pins and links to new upstream commits in the job summary.
-After reviewing those commits, update `reviewedThrough` in `legal/rust-forks.json`.
-Rust updates also need a matching manifest hash and builder image.
+Dependabot opens weekday PRs for GitHub Actions, the Traefik Compose image, Cargo (including transitive
+crates) and direct Bun packages. Version updates have a two-day cooldown. Crates with manually supplied
+notices are grouped separately so an allocator review cannot hold up unrelated updates.
+
+The daily read-only **Upstream updates** workflow checks the Bun runtime, Python, Rust, mise and its tools,
+the browser lockfile, browsers, fonts, builder images and fork bases. It waits for the matching image before
+proposing a runtime upgrade. A missing current image or a failed lookup is an error.
+
+Download the **tool-updates** artifact or run `python3 scripts/ci/updates.py --patches DIR` with mise and
+authenticated GitHub CLI access. The check exits nonzero for available updates or failed lookups. Each patch
+applies independently to the checked revision. Inspect it, run `git apply DIR/bun.patch` (for example), then
+run `mise run check`. Rust patches include the manifest hash and builder. Review the compiler and platform
+notices separately before opening a PR. After reviewing new fork commits, update `reviewedThrough` in
+`legal/rust-forks.json`.
 
 | Pin                              | Owner                                                   | Consumers                                 |
 | -------------------------------- | ------------------------------------------------------- | ----------------------------------------- |

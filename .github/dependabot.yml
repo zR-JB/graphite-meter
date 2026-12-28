@@ -26,6 +26,10 @@ updates:
     allow:
       - dependency-type: all
     groups:
+      allocator:
+        patterns: ["rustfs-mimalloc*"]
+      manual-notices:
+        patterns: ["enum-assoc", "winapi-x86_64-pc-windows-gnu"]
       rust-deps:
         patterns: ["*"]
   - package-ecosystem: bun
@@ -37,7 +41,3 @@ updates:
     groups:
       client-deps:
         patterns: ["*"]
-  - package-ecosystem: rust-toolchain
-    directory: /rust
-    schedule:
-      interval: daily

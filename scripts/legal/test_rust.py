@@ -14,7 +14,7 @@ from unittest.mock import patch
 from scripts.ci.github_api import ControlPlaneError
 from scripts.legal import rust_platform as platform
 from scripts.legal.check_rust_reviews import manual_problems
-from scripts.legal.model import Component, LegalError, Review, marshal, sha256
+from scripts.legal.model import Component, LegalError, Provenance, Review, marshal, sha256
 from scripts.legal.model import Project
 from scripts.legal.rust import (DEVELOPMENT, REVIEWED, ROOT, Build, Prepared, build_verify, report,
                                 source_offer, stage_browser)
@@ -80,6 +80,14 @@ class InventoryTests(Scratch):
         with self.assertRaisesRegex(LegalError, "unreviewed Cargo git source"):
             components({"packages": [self.package("noq", "1.3.0", other)], "workspace_members": []},
                        {"noq@1.3.0": {}}, [], [])
+
+    def test_missing_packaged_notice_does_not_inherit_manual_provenance(self) -> None:
+        package = self.package("allocator", "0.8.2", REGISTRY)
+        (self.root / "allocator-0.8.2/LICENSE-MIT").unlink()
+        old = Provenance("cargo", "allocator", "0.8.1", REGISTRY)
+        _, _, failures = components({"packages": [package], "workspace_members": []}, {"allocator@0.8.2": {}},
+                                    [self.review("allocator", "0.8.1")], [old])
+        self.assertIn("review legal/rust-provenance.json for allocator 0.8.2", failures["allocator", "0.8.2", REGISTRY])
 
     def test_changed_license_bytes_need_a_new_review(self) -> None:
         packages = [self.package("ring", "0.17.15", REGISTRY)]

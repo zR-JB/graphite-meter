@@ -1,11 +1,22 @@
+import argparse
+import difflib
+import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import tomllib
+import urllib.error
 from collections.abc import Callable
+from pathlib import Path
 
 from github_api import ControlPlaneError, api, append_summary, expect_object, int_field, str_field, table
-from toolchains import PIN_PATTERNS, ROOT, TOOL_KEYS, download, image_version, latest_browsers, load_pins
+from toolchains import (PIN_PATTERNS, ROOT, TOOL_KEYS, check, download, image_version, latest_browsers,
+                        literal_updates, load_pins)
+
+RUNTIMES = {"bun", "python", "rust"}
 
 
 def release(repo: str) -> str:
@@ -49,7 +60,66 @@ def npm_version(package: str) -> str:
     return version
 
 
-def check_updates() -> list[tuple[str, str]]:
+def runtime_image(image: str, version: str) -> str | None:
+    ref = image.split("@")[0].replace(f":{image_version(image)}", f":{version}")
+    try:
+        return f"{ref}@{docker_digest(ref.removeprefix('docker.io/'))}"
+    except urllib.error.HTTPError as error:
+        if error.code != 404 or version == image_version(image):
+            raise
+        error.close()
+        return None
+
+
+def prepare_patch(name: str, version: str, image: str | None, output: Path, root: Path = ROOT) -> None:
+    pins = load_pins(root)
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        for file in ("mise.toml", "mise.lock", "rust/rust-toolchain.toml", "rust/Cargo.toml", "container/Dockerfile"):
+            (work / file).parent.mkdir(exist_ok=True)
+            shutil.copyfile(root / file, work / file)
+        shutil.copytree(root / ".github", work / ".github")
+        config = work / "mise.toml"
+        text = config.read_text()
+        if image:
+            text = text.replace(pins["images"][name], image)
+        if name == "rust" and version != pins["rust"]["channel"]:
+            url = f"https://static.rust-lang.org/dist/channel-rust-{version}.toml"
+            manifest = download(url)
+            digest = hashlib.sha256(manifest).hexdigest()
+            if (tomllib.loads(manifest.decode())["pkg"]["rust"]["version"].partition(" ")[0] != version
+                    or not download(url + ".sha256").startswith(f"{digest} ".encode())):
+                raise ValueError("Rust manifest version or digest mismatch")
+            text = text.replace(pins["rust"]["manifest"], digest)
+            for file, key in (("rust-toolchain.toml", "channel"), ("Cargo.toml", "rust-version")):
+                path = work / "rust" / file
+                updated, count = re.subn(rf'(?m)^{key} = "[^"]+"$', f'{key} = "{version}"', path.read_text())
+                if count != 1:
+                    raise ValueError(f"{file} must set {key} once")
+                path.write_text(updated)
+        if name in ("mise", "buildx"):
+            value = "v" + version if name == "buildx" else version
+            text = text.replace(f'{name}_version = "{pins["tools"][name]}"', f'{name}_version = "{value}"')
+        config.write_text(text)
+        if name in TOOL_KEYS and version != pins["tools"][name]:
+            subprocess.run(["mise", "lock", f"{TOOL_KEYS[name]}@{version}"], cwd=work, check=True, timeout=180,
+                           env=os.environ | {"MISE_TRUSTED_CONFIG_PATHS": directory, "MISE_AUTO_INSTALL": "0"})
+        for path, content in literal_updates(work).items():
+            path.write_text(content)
+        check(work)
+        delta = []
+        for path in sorted(work.rglob("*")):
+            file = path.relative_to(work)
+            if path.is_file() and (root / file).is_file():
+                before = (root / file).read_text().splitlines(True)
+                delta.extend(difflib.unified_diff(before, path.read_text().splitlines(True), f"a/{file}", f"b/{file}"))
+        if not delta:
+            raise ValueError(f"no changes prepared for {name}")
+        output.mkdir(exist_ok=True)
+        (output / f"{name}.patch").write_text("".join(delta))
+
+
+def check_updates(patches: Path | None = None) -> list[tuple[str, str]]:
     pins = load_pins()
     changes: list[tuple[str, str]] = []
     notes = []
@@ -63,10 +133,32 @@ def check_updates() -> list[tuple[str, str]]:
         if current != candidate:
             changes.append((name, f"{current} → {candidate}"))
 
+    def tool(name: str, lookup: Callable[[], str]) -> None:
+        current = pins["rust"]["channel"] if name == "rust" else pins["tools"][name].removeprefix("v")
+        try:
+            version = lookup()
+            image = None
+            if name in RUNTIMES:
+                image = runtime_image(pins["images"][name], version)
+                if image is None:
+                    notes.append(f"{name} {version} is available. Waiting for the matching builder image.")
+                    version = current
+                    image = runtime_image(pins["images"][name], current)
+            if current == version and image == pins["images"].get(name):
+                return
+            if current == version:
+                changes.append((name, f"Updated image digest for {version} → {image}"))
+            else:
+                changes.append((name, f"{current} → {version}"))
+            if patches:
+                prepare_patch(name, version, image, patches)
+        except (ControlPlaneError, OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
+            changes.append((name, f"Lookup or patch failed ({type(error).__name__})"))
+
     repos = {name: "/".join(key.split(":")[1].split("/")[:2]) for name, key in TOOL_KEYS.items() if ":" in key}
-    repos.update(mise="jdx/mise", buildx="docker/buildx", bun="oven-sh/bun")
+    repos.update(mise="jdx/mise", buildx="docker/buildx", bun="oven-sh/bun", rust="rust-lang/rust")
     for name, repo in repos.items():
-        compare(name, pins["tools"][name].removeprefix("v"), lambda: release(repo))
+        tool(name, lambda: release(repo))
     for asset in json.loads((ROOT / "legal/provenance.json").read_text()):
         if asset["ecosystem"] == "font":
             package, version = asset["version"].split()
@@ -74,12 +166,14 @@ def check_updates() -> list[tuple[str, str]]:
     compare("CodeQL", tomllib.loads((ROOT / "mise.toml").read_text())["vars"]["codeql"],
             lambda: release("github/codeql-action"))
     compare("llvm-mingw", pins["llvm"]["mingw"], lambda: release("mstorsjo/llvm-mingw"))
-    compare("Python", pins["tools"]["python"], lambda: newest(
+    tool("python", lambda: newest(
         [item["name"] for item in json.loads(download("https://www.python.org/api/v2/downloads/release/"))],
         r"Python (\d+\.\d+\.\d+)"))
     compare("Skopeo", pins["images"]["skopeo"], skopeo_image)
     compare("BuildKit", image_version(pins["images"]["buildkit"]).removeprefix("v"), lambda: release("moby/buildkit"))
-    for ref in pins["images"].values():
+    for name, ref in pins["images"].items():
+        if name in RUNTIMES:
+            continue
         registry, _, path = ref.partition("/")
         if registry == "docker.io":
             image, digest = path.split("@")
@@ -105,18 +199,22 @@ def check_updates() -> list[tuple[str, str]]:
     except (OSError, ValueError) as error:
         changes.append(("Browsers", f"Lookup failed ({type(error).__name__})"))
 
-    report = table([("Pin", "Review"), *changes]) if changes else "Stable pins are current."
+    report = table([("Pin", "Review"), *changes]) if changes else "No ready tool updates."
+    if patches and patches.is_dir():
+        report += "\n\nReview each patch in the tool-updates artifact separately. Rust notices require manual review."
     report = "\n\n".join([report, *notes])
     print(report)
     if "GITHUB_STEP_SUMMARY" in os.environ:
         append_summary(report)
         for note in notes:
-            print(f"::warning title=Upstream commits::{note}")
+            print(f"::warning title=Upstream review::{note}")
         for name, change in changes:
             print(f"::error title=Upstream updates::{name} {change}")
     return changes
 
 
 if __name__ == "__main__":
-    if check_updates():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--patches", type=Path)
+    if check_updates(parser.parse_args().patches):
         raise SystemExit("Review upstream changes or failed lookups in the job summary.")

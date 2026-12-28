@@ -134,8 +134,9 @@ def review(component: Component, directory: Path, license_file: str | None, revi
     matching = covering(component.name, component.version, component.source, reviews)
     if len(matching) > 1:
         raise LegalError("ambiguous review")
-    manual = [entry for entry in provenance if (entry.ecosystem, entry.name, entry.version, entry.upstream)
-              == ("cargo", component.name, component.version, component.source)]
+    sources = [entry for entry in provenance if (entry.ecosystem, entry.name, entry.upstream)
+               == ("cargo", component.name, component.source)]
+    manual = [entry for entry in sources if entry.version == component.version]
     if len(manual) > 1:
         raise LegalError("duplicate manual provenance")
     if manual:
@@ -145,7 +146,13 @@ def review(component: Component, directory: Path, license_file: str | None, revi
             raise LegalError("manual provenance disagrees with the package")
         files = entry.legalTexts + entry.notices
     else:
-        files = component_legal_files(directory, "cargo", component.name, matching)
+        try:
+            files = component_legal_files(directory, "cargo", component.name, matching)
+        except (LegalError, OSError) as error:
+            if sources:
+                raise LegalError(f"review legal/rust-provenance.json for {component.name} {component.version}: "
+                                 f"{error}") from error
+            raise
     # A manifest may name a license file outside the conventional names.
     if license_file:
         named = (directory / license_file).resolve()
