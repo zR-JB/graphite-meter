@@ -8,13 +8,13 @@ bun = "1.5.0"
 python = "3.15.3"
 "aqua:gitleaks/gitleaks" = "8.30.1"
 "aqua:astral-sh/ty" = "1.5.0"
-"github:jdx/arbitre" = "3.1.0"
+"github:jdx/arbitre" = "3.2.0"
 "aqua:zizmorcore/zizmor" = "1.33.1"
 "aqua:EmbarkStudios/cargo-deny" = "0.22.3"
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.154"
 
 [vars]
-mise_version = "2026.12.15"
+mise_version = "2026.12.20"
 buildx_version = "v0.39.1"
 
 browser_chrome = "159.0.8154.112"
@@ -31,7 +31,7 @@ image_bun = "docker.io/oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a10
 image_buildkit = "docker.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
 image_binfmt = "docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"
 # The image's builder (container/Dockerfile).
-image_python = "docker.io/library/python:3.15.3-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f"
+image_python = "docker.io/library/python:3.15.3-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a"
 image_rust = "docker.io/library/rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f"
 
 # SHA-256 of static.rust-lang.org/dist/channel-rust-<channel>.toml for rust/rust-toolchain.toml's channel.

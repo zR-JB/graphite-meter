@@ -11,7 +11,7 @@ ARG PROFILE=release
 ARG TUI_PLATFORM
 ARG PGO=train
 
-FROM --platform=$BUILDPLATFORM docker.io/library/python:3.15.3-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS python
+FROM --platform=$BUILDPLATFORM docker.io/library/python:3.15.3-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS python
 
 # The reviewed builder: legal/rust-platform-debian-trixie.json records what it links into each target.
 FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS rust-amd64
