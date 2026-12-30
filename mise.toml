@@ -14,7 +14,7 @@ python = "3.15.3"
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.154"
 
 [vars]
-mise_version = "2026.12.20"
+mise_version = "2026.12.21"
 buildx_version = "v0.39.1"
 
 browser_chrome = "159.0.8154.112"
