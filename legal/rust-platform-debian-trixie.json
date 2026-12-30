@@ -39,7 +39,7 @@
       "/usr/share/doc/gcc-mingw-w64-base/copyright": "gcc-runtime/copyright",
       "/usr/share/common-licenses/GPL-3": "gcc-runtime/GPL-3"
     },
-    "noticesSha256": "c7e3b3cc492a4fcd67d51c15495790c71690f9e4f0a20fa649a91eb66129d1ab"
+    "noticesSha256": "be2dc90473dd2e6552b2db0f38484ddb335ea72d3701284a828c0e94736001e6"
   },
   {
     "target": "aarch64-pc-windows-gnullvm",
@@ -85,7 +85,7 @@
       "/opt/llvm-mingw/aarch64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt": "mingw-w64/COPYING.MinGW-w64-runtime.txt",
       "/opt/llvm-mingw/LICENSE.TXT": "llvm-runtime/LICENSE.TXT"
     },
-    "noticesSha256": "a1329771ee2fcf76a73e18917f6257def787c430b7d97518cbfd67ddac9c1899"
+    "noticesSha256": "acd39a5fa4b9531212a42be23ac0a6b15d17e8501ae7986a870e02b708ccf7d3"
   },
   {
     "target": "x86_64-unknown-linux-musl",
@@ -107,7 +107,7 @@
       "legal/manual/llvm/libunwind/LICENSE.TXT": "llvm-libunwind/LICENSE.TXT",
       "legal/manual/llvm/compiler-rt/LICENSE.TXT": "llvm-compiler-rt/LICENSE.TXT"
     },
-    "noticesSha256": "0fe532be9a1ef504851c22979912235367f6d2bc9b3969a4544c9cd2bde949be"
+    "noticesSha256": "a349bbc644b1651f396a81f29ae6b343f5dc866f261a7d313e877eb03baac732"
   },
   {
     "target": "aarch64-unknown-linux-musl",
@@ -129,6 +129,6 @@
       "legal/manual/llvm/libunwind/LICENSE.TXT": "llvm-libunwind/LICENSE.TXT",
       "legal/manual/llvm/compiler-rt/LICENSE.TXT": "llvm-compiler-rt/LICENSE.TXT"
     },
-    "noticesSha256": "0fe532be9a1ef504851c22979912235367f6d2bc9b3969a4544c9cd2bde949be"
+    "noticesSha256": "a349bbc644b1651f396a81f29ae6b343f5dc866f261a7d313e877eb03baac732"
   }
 ]
