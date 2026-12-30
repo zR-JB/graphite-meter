@@ -185,9 +185,11 @@ terminal render simulated runs. Stable releases require
 
 ## Toolchain pins
 
-Dependabot opens weekday PRs for GitHub Actions, the Traefik Compose image, Cargo (including transitive
-crates) and direct Bun packages. Version updates have a two-day cooldown. Crates with manually supplied
-notices are grouped separately so an allocator review cannot hold up unrelated updates.
+Dependabot checks Cargo (including transitive crates) on Mondays. It can open one routine Cargo
+group and two separate groups for the allocator and manual notices. On weekdays it checks GitHub Actions,
+Traefik and direct Bun packages, with one open version PR per ecosystem. An action used in several
+directories updates together. The two-day cooldown and these limits apply to version updates.
+Security updates follow GitHub's separate schedule and limits.
 
 If a Cargo update unexpectedly adds Windows import libraries, inspect the dependents with
 `cargo tree --locked --target x86_64-pc-windows-gnu -i windows-targets` in `rust/`. A targeted update can
@@ -197,9 +199,19 @@ the repository root. Review any new libraries that the build still needs.
 
 The daily **Upstream updates** workflow checks the Bun runtime, Python, Rust, mise and its tools,
 the browser lockfile, browsers, fonts, builder images and fork bases. It waits for matching runtime images.
-Only the scheduled run on main opens PRs for ready tool pins. Each tool gets its own branch. The job
-never updates an existing branch, approves or merges. A maintainer may need to select **Approve workflows
-to run** on a generated PR. Run the workflow manually to inspect patches without opening PRs.
+The scheduled run on main opens one tool PR at a time. Its table links target releases and source
+comparisons where available. Highlights are short excerpts from the target releases, so check the
+links for intervening versions and migration instructions. The next scan after merge picks up any
+waiting updates. Closing a batch declines that exact patch. The job never overwrites a branch, approves
+or merges. A manual run only saves patches.
+
+To start CI automatically, install a private GitHub App only on this repository with **Contents** and
+**Pull requests** set to read and write. Disable webhooks. Restrict the `tool-updates` environment to
+the `main` branch, add the App's private key as environment secret `UPDATES_APP_PRIVATE_KEY`, then set
+environment variable `UPDATES_APP_CLIENT_ID` to its client ID. Use a separate App from the release job.
+Only the scheduled publisher requests a short-lived repository token. A configured App failure stops
+publication. With no client ID, the job uses GitHub's built-in token and a maintainer must select
+**Approve workflows to run** on the PR.
 
 Rust upgrades pair the compiler, minimum version, channel manifest and builder. The job carries the notice
 sources forward only if both toolchains ship identical standard-library notices, the musl build script matches
@@ -209,9 +221,9 @@ platform fingerprints as usual. Changes to notices or the mise bootstrap require
 Download the **tool-updates** artifact or run `python3 scripts/ci/updates.py --patches` with mise and
 authenticated GitHub CLI access to create a fresh `tool-updates/` directory. The job reports prepared
 `-review.patch` files as warnings and leaves them for a maintainer. Failed lookups, patch errors and
-outdated pins without a patch still fail the check. Each patch applies independently to the checked
-revision. Inspect it, apply it with e.g. `git apply tool-updates/rust-review.patch`, review the changed
-notices and run `mise run check`.
+outdated pins without a patch still fail the check. The batch (`tools.patch`) and each review
+patch apply independently to the checked revision. Inspect the patch, apply it with e.g.
+`git apply tool-updates/rust-review.patch`, review the changed notices and run `mise run check`.
 After reviewing new fork commits, update `reviewedThrough` in `legal/rust-forks.json`.
 
 | Pin                              | Owner                                                   | Consumers                                 |

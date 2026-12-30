@@ -2,6 +2,7 @@ version: 2
 updates:
   - package-ecosystem: github-actions
     directories: ["/", "/.github/actions/*"]
+    open-pull-requests-limit: 1
     schedule:
       interval: daily
     cooldown:
@@ -11,6 +12,7 @@ updates:
         group-by: dependency-name
   - package-ecosystem: docker-compose
     directory: /container
+    open-pull-requests-limit: 1
     schedule:
       interval: daily
     cooldown:
@@ -19,8 +21,10 @@ updates:
       - dependency-name: traefik
   - package-ecosystem: cargo
     directory: /rust
+    open-pull-requests-limit: 3
     schedule:
-      interval: daily
+      interval: weekly
+      day: monday
     cooldown:
       default-days: 2
     allow:
@@ -34,6 +38,7 @@ updates:
         patterns: ["*"]
   - package-ecosystem: bun
     directory: /client
+    open-pull-requests-limit: 1
     schedule:
       interval: daily
     cooldown:

@@ -24,7 +24,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/updates.py --patches
-      - name: Save independent tool updates for review
+      - name: Save the tool batch and separate review patches
         id: patches
         if: ${{ !cancelled() && hashFiles('tool-updates/*.patch') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -37,6 +37,7 @@ jobs:
       !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
       && github.repository == 'zR-JB/graphite-meter' && needs.updates.outputs.patches != ''
     needs: updates
+    environment: tool-updates
     permissions:
       contents: write
       pull-requests: write
@@ -49,9 +50,19 @@ jobs:
         with:
           name: tool-updates
           path: tool-updates
+      - id: app
+        name: Mint a repository token for automatic CI
+        if: vars.UPDATES_APP_CLIENT_ID != '' && hashFiles('tool-updates/tools.patch') != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.UPDATES_APP_CLIENT_ID }}
+          private-key: ${{ secrets.UPDATES_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
       - name: Propose updates without running the patched tools
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outcome == 'skipped' && github.token || steps.app.outputs.token }}
+          AUTOMATIC_CI: ${{ steps.app.outcome == 'success' }}
         run: python3 scripts/ci/update_prs.py
   browser:
     name: Check transitive browser dependencies
