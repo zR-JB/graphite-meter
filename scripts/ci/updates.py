@@ -17,6 +17,8 @@ from toolchains import (PIN_PATTERNS, ROOT, TOOL_KEYS, check, check_rust_manifes
                         latest_browsers, literal_updates, load_pins, rust_channel, rust_notice_files)
 
 RUNTIMES = {"bun", "python", "rust"}
+REPOS = {"rust": "rust-lang/rust", "buildx": "docker/buildx", "bun": "oven-sh/bun"}
+REPOS.update({name: "/".join(key.split(":")[1].split("/")[:2]) for name, key in TOOL_KEYS.items() if ":" in key})
 
 
 def release(repo: str) -> str:
@@ -110,7 +112,6 @@ def carry_rust_sources(root: Path, work: Path, manifest: bytes) -> str | None:
             data = data.replace(source["url"], url)
         if hashlib.sha256(download(url)).hexdigest() != source["sha256"]:
             return f"Rust notice changed at {path}"
-    (work / file).parent.mkdir()
     (work / file).write_text(data.replace(f'"{current}"', f'"{version}"'))
     return None
 
@@ -120,10 +121,16 @@ def prepare_patch(name: str, version: str, image: str | None, output: Path, root
     review = None
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
-        for file in ("mise.toml", "mise.lock", "rust/rust-toolchain.toml", "rust/Cargo.toml", "container/Dockerfile"):
+        for file in ("mise.toml", "mise.lock", "rust/rust-toolchain.toml", "rust/Cargo.toml",
+                     "container/Dockerfile", "legal/rust-notice-sources.json"):
             (work / file).parent.mkdir(exist_ok=True)
             shutil.copyfile(root / file, work / file)
         shutil.copytree(root / ".github", work / ".github")
+        batch = output / "tools.patch"
+        previous = batch.read_text() if batch.exists() and name != "mise" else ""
+        if previous:
+            subprocess.run(["git", "apply", "--no-index", "-"], cwd=work, input=previous, text=True,
+                           check=True, timeout=30)
         config = work / "mise.toml"
         text = config.read_text()
         if image:
@@ -160,12 +167,15 @@ def prepare_patch(name: str, version: str, image: str | None, output: Path, root
             if path.is_file() and (root / file).is_file():
                 before = (root / file).read_text().splitlines(True)
                 delta.extend(difflib.unified_diff(before, path.read_text().splitlines(True), f"a/{file}", f"b/{file}"))
-        if not delta:
+        patch = "".join(delta)
+        if patch == previous:
             raise ValueError(f"no changes prepared for {name}")
         if name == "mise":
             review = "Bootstrap changes edit workflow files and need a maintainer"
-        filename = f"{name}-review" if review else name
-        (output / f"{filename}.patch").write_text("".join(delta))
+        destination = output / f"{name}-review.patch" if review else batch
+        pending = destination.with_suffix(".tmp")
+        pending.write_text(patch)
+        pending.replace(destination)
         return review
 
 
@@ -173,6 +183,7 @@ def check_updates(patches: Path | None = None) -> list[tuple[str, str]]:
     pins = load_pins()
     changes: list[tuple[str, str]] = []
     notes = []
+    ready: list[tuple[str, str]] = []
 
     def compare(name: str, current: str, lookup: Callable[[], str]) -> None:
         try:
@@ -204,13 +215,12 @@ def check_updates(patches: Path | None = None) -> list[tuple[str, str]]:
             if reason:
                 notes.append(f"{name} {change}. {reason}. Review {name}-review.patch in the tool-updates artifact.")
             else:
-                notes.append(f"{name} {change}. Ready for a pull request.")
+                ready.append((name, change))
         except (ControlPlaneError, OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
             changes.append((name, f"Lookup or patch failed ({type(error).__name__})"))
 
-    repos = {name: "/".join(key.split(":")[1].split("/")[:2]) for name, key in TOOL_KEYS.items() if ":" in key}
-    repos.update(mise="jdx/mise", buildx="docker/buildx", bun="oven-sh/bun", rust="rust-lang/rust")
-    for name, repo in repos.items():
+    tool("mise", lambda: release("jdx/mise"))
+    for name, repo in REPOS.items():
         tool(name, lambda: release(repo))
     for asset in json.loads((ROOT / "legal/provenance.json").read_text()):
         if asset["ecosystem"] == "font":
@@ -252,7 +262,11 @@ def check_updates(patches: Path | None = None) -> list[tuple[str, str]]:
     except (OSError, ValueError) as error:
         changes.append(("Browsers", f"Lookup failed ({type(error).__name__})"))
 
-    sections = [table([("Pin", "Review"), *changes])] if changes else []
+    sections = []
+    if ready:
+        sections.append(table([("Included in tools.patch", "Update"), *ready]))
+    if changes:
+        sections.append(table([("Needs attention", "Update or error"), *changes]))
     report = "\n\n".join([*sections, *notes]) or "All pins are current."
     print(report)
     if "GITHUB_STEP_SUMMARY" in os.environ:

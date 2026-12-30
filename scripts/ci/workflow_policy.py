@@ -19,9 +19,16 @@ PROPOSAL = """  propose:
       !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
       && github.repository == 'zR-JB/graphite-meter' && needs.updates.outputs.patches != ''
     needs: updates
+    environment: tool-updates
     permissions:
       contents: write
       pull-requests: write
+"""
+UPDATES_TOKEN = """        with:
+          client-id: ${{ vars.UPDATES_APP_CLIENT_ID }}
+          private-key: ${{ secrets.UPDATES_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
 """
 TRIGGERS = {
     "updates.yml": {"schedule", "workflow_dispatch"},
@@ -143,8 +150,11 @@ def check_actions(root: Path) -> None:
         if floating := re.findall(r"runs-on: (\S+-latest)", text):
             fail(f"{name} must pin its runner image, not {floating[0]}")
         if name != "workflows/release.yml":
+            restricted = text
+            if name == "workflows/updates.yml":
+                restricted = text.replace("    environment: tool-updates\n", "", 1).replace(UPDATES_TOKEN, "", 1)
             for needle in ("secrets.", "secrets[", "environment:"):
-                if needle in text:
+                if needle in restricted:
                     fail(f"{name} must not use {needle}")
         if re.search(r"uses: (?:actions/setup-[\w-]+|oven-sh/setup-bun)@", text):
             fail(f"{name} must provision project tools through mise")
@@ -203,7 +213,10 @@ def check_workflows(root: Path) -> None:
             jobs = JOB.split(text.split("\njobs:\n", 1)[1])
             publisher = next((job for job in jobs if job.startswith(PROPOSAL.lstrip())), "")
             if (not publisher or [ref.split("@")[0] for ref in USES.findall(publisher)]
-                    != ["actions/checkout", "actions/download-artifact"]
+                    != ["actions/checkout", "actions/download-artifact", "actions/create-github-app-token"]
+                    or UPDATES_TOKEN not in publisher
+                    or publisher.count("permission-") != 2
+                    or "owner:" in publisher or "repositories:" in publisher
                     or "with: {persist-credentials: false}" not in publisher
                     or [script.strip() for script in run_scripts(publisher)] != ["python3 scripts/ci/update_prs.py"]):
                 fail("updates.yml must isolate the scheduled proposal job")

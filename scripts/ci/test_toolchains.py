@@ -95,12 +95,19 @@ class ToolchainBoundaryTests(unittest.TestCase):
         with patch("updates.api", return_value=llvm), patch("updates.rust_notices", return_value={"license": b"same"}):
             with patch("updates.download", side_effect=responses + [b"musl", b"musl", b"changed"]):
                 self.assertIn("notice changed", prepare_patch("rust", "9.0.0", image, patches, root) or "")
-                self.assertFalse((patches / "rust.patch").exists())
+                self.assertFalse((patches / "tools.patch").exists())
             with patch("updates.download", side_effect=responses + [b"musl", b"musl"] + [b"text"] * len(sources)):
                 self.assertIsNone(prepare_patch("rust", "9.0.0", image, patches, root))
+        prepare_patch("buildx", "9.0.0", None, patches, root)
+        prepare_patch("mise", "2099.12.31", None, patches, root)
+        with self.assertRaises(ValueError):
+            prepare_patch("buildx", "invalid", None, patches, root)
+        self.assertNotIn("rust-toolchain.toml", (patches / "mise-review.patch").read_text())
         self.assertEqual(load_pins(root), before)
-        subprocess.run(["git", "apply", "--no-index", "patches/rust.patch"], cwd=root, check=True)
+        subprocess.run(["git", "apply", "--no-index", "patches/tools.patch"], cwd=root, check=True)
         check(root)
+        self.assertEqual(load_pins(root)["tools"]["buildx"], "v9.0.0")
+        self.assertEqual(load_pins(root)["tools"]["mise"], before["tools"]["mise"])
         self.assertEqual(load_pins(root)["rust"], {"channel": "9.0.0", "manifest": digest})
         self.assertEqual(load_pins(root)["images"]["rust"], image)
         self.assertIn('rust-version = "9.0.0"', (root / "rust/Cargo.toml").read_text())
