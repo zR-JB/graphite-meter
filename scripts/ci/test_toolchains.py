@@ -1,7 +1,10 @@
+import contextlib
 import email.message
 import hashlib
 import http.server
+import io
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -12,9 +15,10 @@ import unittest
 import urllib.error
 from unittest.mock import patch
 
+from github_api import ControlPlaneError
 from toolchains import (ROOT, check, check_rust_manifest, download, latest_browsers, literal_updates, load_pins,
                         write_browsers)
-from updates import prepare_patch, runtime_image
+from updates import check_updates, prepare_patch, runtime_image
 
 
 class ToolchainBoundaryTests(unittest.TestCase):
@@ -43,6 +47,27 @@ class ToolchainBoundaryTests(unittest.TestCase):
                         runtime_image(image, "9.0.0")
                 with self.assertRaises(urllib.error.HTTPError):
                     runtime_image(image, load_pins()["rust"]["channel"])
+
+    def test_manual_proposal_is_reported_separately_from_failed_updates(self) -> None:
+        def release(repo: str) -> str:
+            if repo == "jdx/mise":
+                return "2099.12.31"
+            raise ControlPlaneError("offline")
+
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.dict(os.environ, RUNNER_TEMP=directory, GITHUB_STEP_SUMMARY=f"{directory}/summary"),
+              patch("updates.release", side_effect=release), patch("updates.download", side_effect=OSError),
+              patch("updates.api", side_effect=ControlPlaneError), patch("updates.latest_browsers", side_effect=OSError),
+              contextlib.redirect_stdout(io.StringIO()) as report):
+            output = pathlib.Path(directory)
+            failures = dict(check_updates(output))
+            self.assertNotIn("mise", failures)
+            self.assertIn("rust", failures)
+            self.assertTrue((output / "mise-review.patch").is_file())
+            self.assertIn("mise-review.patch", (output / "summary").read_text())
+            self.assertRegex(report.getvalue(), r"::warning .*mise-review\.patch")
+            self.assertRegex(report.getvalue(), r"::error .*::rust ")
+            self.assertIn("mise", dict(check_updates(output / "missing")))
 
     def test_rust_patch_couples_the_builder_and_checked_manifest_without_approving_notices(self) -> None:
         root = self.copy_pins()

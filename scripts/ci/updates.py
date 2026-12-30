@@ -197,13 +197,14 @@ def check_updates(patches: Path | None = None) -> list[tuple[str, str]]:
             if current == version and image == pins["images"].get(name):
                 return
             change = f"Updated image digest for {version} → {image}" if current == version else f"{current} → {version}"
-            if patches:
-                reason = prepare_patch(name, version, image, patches)
-                if not reason:
-                    notes.append(f"{name} {change}. Ready for a pull request.")
-                    return
-                change = f"{change}. {reason}."
-            changes.append((name, change))
+            if patches is None:
+                changes.append((name, change))
+                return
+            reason = prepare_patch(name, version, image, patches)
+            if reason:
+                notes.append(f"{name} {change}. {reason}. Review {name}-review.patch in the tool-updates artifact.")
+            else:
+                notes.append(f"{name} {change}. Ready for a pull request.")
         except (ControlPlaneError, OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
             changes.append((name, f"Lookup or patch failed ({type(error).__name__})"))
 
@@ -251,10 +252,8 @@ def check_updates(patches: Path | None = None) -> list[tuple[str, str]]:
     except (OSError, ValueError) as error:
         changes.append(("Browsers", f"Lookup failed ({type(error).__name__})"))
 
-    report = table([("Pin", "Review"), *changes]) if changes else "No ready tool updates."
-    if patches and any(patches.glob("*.patch")):
-        report += "\n\nPatches ending in -review.patch require manual review in the tool-updates artifact."
-    report = "\n\n".join([report, *notes])
+    sections = [table([("Pin", "Review"), *changes])] if changes else []
+    report = "\n\n".join([*sections, *notes]) or "All pins are current."
     print(report)
     if "GITHUB_STEP_SUMMARY" in os.environ:
         append_summary(report)

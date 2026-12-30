@@ -189,6 +189,12 @@ Dependabot opens weekday PRs for GitHub Actions, the Traefik Compose image, Carg
 crates) and direct Bun packages. Version updates have a two-day cooldown. Crates with manually supplied
 notices are grouped separately so an allocator review cannot hold up unrelated updates.
 
+If a Cargo update unexpectedly adds Windows import libraries, inspect the dependents with
+`cargo tree --locked --target x86_64-pc-windows-gnu -i windows-targets` in `rust/`. A targeted update can
+switch unrelated crates to an older locked `windows-sys`. Run `cargo update --offline -p windows-sys@0.52.0`
+when that is the older version, check the diff and rerun `python3 -m scripts.legal.check_rust_reviews` from
+the repository root. Review any new libraries that the build still needs.
+
 The daily **Upstream updates** workflow checks the Bun runtime, Python, Rust, mise and its tools,
 the browser lockfile, browsers, fonts, builder images and fork bases. It waits for matching runtime images.
 Only the scheduled run on main opens PRs for ready tool pins. Each tool gets its own branch. The job
@@ -201,9 +207,11 @@ and all pinned native notices still match byte for byte. Release packaging check
 platform fingerprints as usual. Changes to notices or the mise bootstrap require a maintainer.
 
 Download the **tool-updates** artifact or run `python3 scripts/ci/updates.py --patches` with mise and
-authenticated GitHub CLI access to create a fresh `tool-updates/` directory. Failed lookups and manual
-updates still fail the check. Each patch applies independently to the checked revision. Inspect it, run
-e.g. `git apply tool-updates/rust-review.patch`, review the changed notices and run `mise run check`.
+authenticated GitHub CLI access to create a fresh `tool-updates/` directory. The job reports prepared
+`-review.patch` files as warnings and leaves them for a maintainer. Failed lookups, patch errors and
+outdated pins without a patch still fail the check. Each patch applies independently to the checked
+revision. Inspect it, apply it with e.g. `git apply tool-updates/rust-review.patch`, review the changed
+notices and run `mise run check`.
 After reviewing new fork commits, update `reviewedThrough` in `legal/rust-forks.json`.
 
 | Pin                              | Owner                                                   | Consumers                                 |
