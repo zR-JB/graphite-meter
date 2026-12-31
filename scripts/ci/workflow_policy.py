@@ -30,7 +30,9 @@ UPDATES_TOKEN = """        with:
           permission-contents: write
           permission-pull-requests: write
 """
+REVIEW_TOKEN = UPDATES_TOKEN.replace("permission-pull-requests: write", "permission-pull-requests: read")
 TRIGGERS = {
+    "license-review.yml": {"workflow_run", "workflow_dispatch", "issue_comment"},
     "updates.yml": {"schedule", "workflow_dispatch"},
     "advisories.yml": {"pull_request", "schedule", "workflow_dispatch"},
     "ci.yml": {"pull_request", "push", "schedule", "workflow_dispatch"},
@@ -151,8 +153,9 @@ def check_actions(root: Path) -> None:
             fail(f"{name} must pin its runner image, not {floating[0]}")
         if name != "workflows/release.yml":
             restricted = text
-            if name == "workflows/updates.yml":
-                restricted = text.replace("    environment: tool-updates\n", "", 1).replace(UPDATES_TOKEN, "", 1)
+            if name in {"workflows/updates.yml", "workflows/license-review.yml"}:
+                token = UPDATES_TOKEN if name == "workflows/updates.yml" else REVIEW_TOKEN
+                restricted = text.replace("    environment: tool-updates\n", "", 1).replace(token, "", 1)
             for needle in ("secrets.", "secrets[", "environment:"):
                 if needle in restricted:
                     fail(f"{name} must not use {needle}")
@@ -196,6 +199,30 @@ def check_actions(root: Path) -> None:
             last = position
 
 
+def check_license_review(text: str) -> None:
+    jobs = [job for job in JOB.split(text.split("\njobs:\n", 1)[1]) if job.strip()]
+    if len(jobs) != 2 or not jobs[0].startswith("preview:") or not jobs[1].startswith("accept:"):
+        fail("license review must isolate preview and acceptance")
+    preview, accept = jobs
+    for job, mode in zip(jobs, ("preview", "accept")):
+        actions = ["actions/checkout"] + (["actions/create-github-app-token"] if mode == "accept" else [])
+        if ([ref.split("@")[0] for ref in USES.findall(job)] != actions
+                or [s.strip() for s in run_scripts(job)] != [f"python3 -m scripts.ci.license_review {mode}"]
+                or "with: {persist-credentials: false}" not in job or "ref:" in job
+                or "github.ref == 'refs/heads/main'" not in job or "github.repository == 'zR-JB/graphite-meter'" not in job):
+            fail("license review must run only trusted main code")
+    if ("github.event.workflow_run.head_repository.full_name == github.repository" not in preview
+            or "github.event.workflow_run.event == 'pull_request'" not in preview
+            or "      pull-requests: write\n" not in preview or "github.token" not in preview
+            or "github.event_name == 'issue_comment' && github.event.issue.pull_request" not in accept
+            or "github.event.sender.id == github.event.repository.owner.id" not in accept
+            or "github.triggering_actor == github.repository_owner" not in accept
+            or "github.event.comment.user.login == 'github-actions[bot]'" not in accept
+            or "    environment: tool-updates\n" not in accept or REVIEW_TOKEN not in accept
+            or "owner:" in accept or "repositories:" in accept or accept.count("permission-") != 2):
+        fail("license review must restrict acceptance to the owner and repository App")
+
+
 def check_workflows(root: Path) -> None:
     workflows = root / ".github" / "workflows"
     names = {path.name for path in workflows.glob("*.y*ml")}
@@ -209,6 +236,9 @@ def check_workflows(root: Path) -> None:
             fail(f"{name} must be triggered only by {sorted(expected)}")
         if not re.search(r"(?m)^permissions:", text):
             fail(f"{name} must declare top-level permissions")
+        if name == "license-review.yml":
+            check_license_review(text)
+            text = text.replace("      pull-requests: write\n", "", 1)
         if name == "updates.yml":
             jobs = JOB.split(text.split("\njobs:\n", 1)[1])
             publisher = next((job for job in jobs if job.startswith(PROPOSAL.lstrip())), "")

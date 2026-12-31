@@ -1,0 +1,70 @@
+name: Cargo license review
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: ['dependabot/cargo/**']
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Preview a Dependabot Cargo PR on main
+        required: true
+        type: number
+  issue_comment:
+    types: [edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cargo-review-${{ github.event.issue.number || github.event.workflow_run.head_branch || inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    if: >-
+      github.repository == 'zR-JB/graphite-meter' && github.ref == 'refs/heads/main'
+      && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.path == '.github/workflows/ci.yml'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && github.event.workflow_run.conclusion == 'failure'))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Compare packaged license files on the locked revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ci.license_review preview
+
+  accept:
+    if: >-
+      github.repository == 'zR-JB/graphite-meter' && github.ref == 'refs/heads/main'
+      && github.event_name == 'issue_comment' && github.event.issue.pull_request
+      && github.event.sender.id == github.event.repository.owner.id
+      && github.triggering_actor == github.repository_owner
+      && github.event.comment.user.login == 'github-actions[bot]'
+      && startsWith(github.event.comment.body, '### Cargo license review')
+    environment: tool-updates
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.UPDATES_APP_CLIENT_ID }}
+          private-key: ${{ secrets.UPDATES_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+      - name: Recompute and commit the exact accepted review
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 -m scripts.ci.license_review accept
