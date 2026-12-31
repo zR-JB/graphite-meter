@@ -67,6 +67,12 @@ reported device memory the budget is 16 MiB, with up to 4 GiB it is 24 MiB, and 
 256 MiB. If the device does not report its memory, the budget is 192 MiB. Browser memory also includes
 buffers and other overhead.
 
+An opt-in [upload socket](../api/upload.md#upload-socket) shares the lane's POST budget. The browser
+targets at most 2 MiB of unsent payload per socket and can exceed this target by less than one
+131,000-byte message. A browser's queued bytes never count toward throughput. On an attempted socket
+upload, History records the methods used per server, including any POST fallback. The wire estimate
+uses the HTTP/1.1 TCP model and omits the variable WebSocket framing overhead.
+
 The headline uses the latest qualifying interval. Its window must move bytes and span at least 800 ms on the client
 and, for upload, on every receiver. Silence inside the window lowers the mean. Browser [early finish](#early-finish)
 uses a steady portion of that interval. Total bytes count each measured byte once across the stage, regardless of

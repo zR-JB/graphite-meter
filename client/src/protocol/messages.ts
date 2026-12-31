@@ -67,6 +67,7 @@ export type LaneCommand =
   | {
       type: "upload";
       url: string;
+      socket: string | null;
       request: RequestRecipe;
       streams: number;
       /** This lane's share of the stage's POST budget. */
@@ -80,9 +81,12 @@ export type LaneCommand =
   | { type: "park" }
   | { type: "stop" };
 
-/** `posted` is one completed upload POST timed on the worker clock, as presentation evidence, never a measurement. */
+export type UploadMethod = "websocket" | "post";
+
+/** `posted` is an upload hint for the live view only. */
 export type LaneReport =
   | BytesReport
+  | { type: "upload-method"; method: UploadMethod }
   | { type: "posted"; bytes: number; elapsedMs: number }
   | EndReport
   | { type: "parked" }

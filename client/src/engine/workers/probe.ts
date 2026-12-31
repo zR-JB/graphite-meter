@@ -171,11 +171,10 @@ function socket(
     if (!closed.aborted && typeof data === "string") prober.frame(data, at);
   };
   // An error always precedes a close, the one place a socket ends.
-  ws.onclose = ({ code, reason }) =>
-    end(
-      code === REVOKED.socket && reason === REVOKED.reason ? null : "websocket closed",
-      socketClosed(code, reason, "bus"),
-    );
+  ws.onclose = ({ code, reason }) => {
+    const ending = socketClosed(code, reason, "bus");
+    end(ending?.reason === "sign-in-required" ? null : "websocket closed", ending);
+  };
 }
 
 /** One wire message per datagram, so reading needs no framing. */

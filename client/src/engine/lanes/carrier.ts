@@ -6,6 +6,7 @@ import type {
   LaneReport,
   SessionCommand,
   SessionReport,
+  UploadMethod,
 } from "../../protocol/messages";
 import type { Ending, WorkerPool } from "../types";
 import { delay, fromEpoch, pageClock } from "../run/clock";
@@ -28,6 +29,7 @@ export interface CarrierHost {
   bytes(bytes: number): void;
   /** Every lane's download total at edge `index`, at page ms `at`, once every lane passed it. */
   edge(index: number, at: number, total: number): void;
+  uploadMethod(method: UploadMethod): void;
   posted(lane: number, bytes: number, elapsedMs: number): void;
   record(record: FeedRecord): void;
   /** A lane delivered for the first time since it opened. */
@@ -310,6 +312,8 @@ export class Carrier {
           this.#flushEdges();
         }
         return;
+      case "upload-method":
+        return this.#host.uploadMethod(report.method);
       case "posted":
         this.#delivered(lane);
         return this.#host.posted(lane.index, report.bytes, report.elapsedMs);

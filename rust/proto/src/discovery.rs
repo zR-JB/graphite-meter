@@ -91,6 +91,8 @@ pub struct ServerInfo {
 pub struct Capabilities {
     /// Fresh owner-checked receiver checkpoints are available.
     pub upload_checkpoint: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upload_socket: bool,
     pub max_stage_ms: u64,
     #[serde(deserialize_with = "throughput_targets")]
     pub throughput: Vec<ThroughputTarget>,

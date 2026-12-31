@@ -33,6 +33,7 @@ impl App {
         let (endpoint, method) = (connection.endpoint, request.method());
         // Where the app is served, a method the route does not take falls through to it.
         let route = Route::find_by(Route::path, request.uri().path())
+            .filter(|&route| route != Route::WsUpload || self.config.upload_socket)
             .filter(|&route| endpoint.mounts(route) && (!endpoint.ui() || allows(route, method)));
         let address = Address::resolve(
             connection.peer,

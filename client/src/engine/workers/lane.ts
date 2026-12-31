@@ -1,8 +1,8 @@
-// One HTTP fetch lane (api/upload.md): a counted download loop or an upload loop of sized POSTs.
+// One HTTP lane (api/upload.md): a counted download loop, or an upload over a WebSocket or else sized POSTs.
 import { readBody, release } from "../../protocol/documents";
 import type { LaneCommand, LaneReport } from "../../protocol/messages";
 import { ByteReports, countBytes, partBytes, randomBlock } from "../lanes/bytes";
-import { downloadRefused, lost, refused } from "../lanes/endings";
+import { downloadRefused, ESTABLISH_MS, lost, refused, socketClosed } from "../lanes/endings";
 
 /** Each POST answer idles its lane for a turnaround the other lanes cannot fully cover. */
 const TARGET_POST_MS = 2_000;
@@ -18,6 +18,12 @@ const SHORT_BODY_MS = 250;
 const STOP_WAIT_MS = 500;
 /** A body that ends early below this came from something else, such as a proxy's page; a longer one is fetched again. */
 const MIN_DOWNLOAD_BYTES = 1024 * 1024;
+
+const QUEUE_MS = 100;
+const MAX_QUEUE_BYTES = 2 * 1024 * 1024;
+// Fits a 128 KiB pipe with room for framing.
+const MESSAGE_BYTES = 131_000;
+const POSTED_MS = 250;
 
 const ignore = () => {};
 /** The lane in this worker; a stop ends it and silences it, so the worker can carry another. */
@@ -124,9 +130,77 @@ function repeated(part: Blob, bytes: number): Blob {
 const laneSpread = (lane: number | undefined, streams: number) =>
   streams > 1 && lane !== undefined ? 0.94 + (0.16 * (lane % streams)) / (streams - 1) : 1;
 
+async function uploadSocket(
+  url: string,
+  budget: number,
+  signal: AbortSignal,
+): Promise<LaneReport | null> {
+  let socket: WebSocket;
+  try {
+    socket = new WebSocket(url);
+  } catch {
+    return null;
+  }
+  let wake = ignore;
+  let closed: CloseEvent | undefined;
+  const wait = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      wake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+  const cut = () => wake();
+  socket.onopen = cut;
+  socket.onclose = (event) => {
+    closed = event;
+    wake();
+  };
+  signal.addEventListener("abort", cut);
+  try {
+    await wait(ESTABLISH_MS);
+    if (signal.aborted || socket.readyState !== WebSocket.OPEN) return null;
+    const message = randomBlock(Math.min(budget, MESSAGE_BYTES));
+    const ceiling = Math.min(MAX_QUEUE_BYTES, budget - message.length + 1);
+    const started = performance.now();
+    let queued = 0;
+    let posted = { bytes: 0, at: started };
+    while (!signal.aborted && socket.readyState === WebSocket.OPEN) {
+      const now = performance.now();
+      const buffered = socket.bufferedAmount;
+      const sent = queued - buffered;
+      const perMs = sent / Math.max(now - started, QUEUE_MS);
+      const target = Math.min(ceiling, Math.max(MESSAGE_BYTES, perMs * QUEUE_MS));
+      for (let left = target - buffered; left > 0; left -= message.length) {
+        socket.send(message);
+        if (!queued) post({ type: "upload-method", method: "websocket" });
+        queued += message.length;
+      }
+      if (sent > posted.bytes && (!posted.bytes || now - posted.at >= POSTED_MS)) {
+        post({ type: "posted", bytes: sent - posted.bytes, elapsedMs: now - posted.at });
+        posted = { bytes: sent, at: now };
+      }
+      await wait(perMs ? Math.min(QUEUE_MS / 4, target / perMs / 4) : 1);
+    }
+    if (!closed && !signal.aborted) await wait(ESTABLISH_MS);
+    if (signal.aborted) return { type: "stopped" };
+    const { code, reason } = closed ?? { code: 1006, reason: "" };
+    const bound = socketClosed(code, reason, "upload socket");
+    return bound
+      ? { type: "ended", ending: bound }
+      : { type: "broken", detail: `the upload socket closed (${code})` };
+  } finally {
+    signal.removeEventListener("abort", cut);
+    socket.onopen = socket.onclose = null;
+    socket.close();
+  }
+}
+
 async function upload(
   {
     url,
+    socket,
     request,
     streams,
     maxPostBytes: largest,
@@ -135,6 +209,13 @@ async function upload(
   }: Extract<LaneCommand, { type: "upload" }>,
   signal: AbortSignal,
 ): Promise<LaneReport> {
+  signal.throwIfAborted();
+  if (socket) {
+    const carried = await uploadSocket(socket, largest, signal);
+    if (carried) return carried;
+    signal.throwIfAborted();
+    post({ type: "upload-method", method: "post" });
+  }
   if (body.size !== largest) {
     const block = new Blob([randomBlock(largest)]);
     const initial = repeated(block, largest);

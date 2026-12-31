@@ -25,6 +25,7 @@ Options:
   --public-latency-origins <origins>             Comma-separated WebSocket latency origins (env: GM_PUBLIC_LATENCY_ORIGINS)
   --name <name>                                  Server name advertised in /preflight (env: GM_SERVER_NAME) (default: graphite-meter)
   --location <location>                          Server location label (env: GM_SERVER_LOCATION)
+  --upload-socket                                Offer experimental HTTP/1.1 WebSocket uploads (env: GM_UPLOAD_SOCKET)
   --result-history-default                       Save completed browser results on this device by default (env: GM_RESULT_HISTORY_DEFAULT)
   --verbose                                      Log throughput every second, admission counters every 30s and sign-in debug lines (env: GM_VERBOSE)
   --max-active-measurements <number>             Measurements running at once: downloads, uploads, latency connections and WebTransport sessions (env: GM_MAX_ACTIVE_MEASUREMENTS) (default: 256)

@@ -488,7 +488,7 @@ impl App {
                 response::refusal(Refusal::WrongProtocol)
             }
             Route::Upload => return self.receive(request, peer, connection, exchange).await,
-            Route::Ping | Route::WsProgress => {
+            Route::Ping | Route::WsProgress | Route::WsUpload => {
                 return self.websocket(&request, route, peer, connection, exchange);
             }
             Route::WtPing => {
@@ -588,7 +588,7 @@ impl App {
         ))
     }
 
-    /// The latency bus or an upload's progress feed, admitted before its handshake is checked.
+    /// The latency bus, an upload's progress feed or its data, admitted before its handshake is checked.
     fn websocket<B>(
         &self,
         request: &Request<B>,
@@ -610,6 +610,10 @@ impl App {
         };
         let socket = match (route, lane) {
             (Route::Ping, Ok(lane)) => Socket::Bus(lane),
+            (Route::WsUpload, Ok(lane)) => {
+                let (lane, sink) = self.begin_upload(request, peer, lane)?;
+                Socket::Upload(lane, sink)
+            }
             (_, Ok(lane)) => {
                 let id = query::get(request.uri().query(), "id").unwrap_or_default();
                 match self.uploads.subscribe(&id, peer.owner().as_ref()) {
@@ -797,7 +801,11 @@ impl Endpoint {
         match route {
             Route::Probe | Route::Download | Route::Upload => true,
             Route::Lease | Route::UploadCheckpoint | Route::UploadProgress => !self.bootstrap(),
-            Route::Preflight | Route::Servers | Route::Ping | Route::WsProgress => self.ui(),
+            Route::Preflight
+            | Route::Servers
+            | Route::Ping
+            | Route::WsProgress
+            | Route::WsUpload => self.ui(),
             Route::WtDownload | Route::WtUpload | Route::WtPing => matches!(self, Self::Quic),
         }
     }

@@ -184,7 +184,7 @@ interface ServerRates {
   frame: Checkpoint | null;
   /** Records the page ms of the last five receiver records that grew. */
   arrivals: number[];
-  /** Maps each upload lane to its last POST rate and when it completed. */
+  /** Maps each upload lane to its last upload hint and when it completed. */
   hints: Map<number, { rate: number; at: number }>;
 }
 

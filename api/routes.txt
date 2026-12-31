@@ -26,6 +26,7 @@ uploadProgress | /upload/progress | http
 lease | /lease | http
 ping | /ws/ping | ws
 wsProgress | /ws/progress | ws
+wsUpload | /ws/upload | ws
 wtDownload | /wt/download | wt
 wtUpload | /wt/upload | wt
 wtPing | /wt/ping | wt

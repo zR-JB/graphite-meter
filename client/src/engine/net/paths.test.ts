@@ -33,6 +33,7 @@ function offer(
     engineVersion: "",
     server: { name: "" },
     maxStageMs: 300_000,
+    uploadSocket: false,
     maxMeasurements: 32,
     origin,
     protocol,

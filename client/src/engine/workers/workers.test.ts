@@ -130,6 +130,7 @@ const DOWNLOAD = {
 const UPLOAD = {
   type: "upload",
   url: "https://peer.example/upload",
+  socket: null,
   request: RECIPE,
   streams: 1,
   maxPostBytes: 128 << 20,
@@ -307,6 +308,61 @@ test("upload POSTs grow past their turnaround, so one lane stays about 90 % busy
     const busy = steady.slice(0, -1).map(({ at, ms }, i) => ms / (steady[i + 1]!.at - at));
     for (const share of busy) expect(share, `${pathMs} ms, RTT ${rttMs}`).toBeGreaterThan(0.89);
   }
+});
+
+test("an upload keeps its socket's queue near a tenth of a second until a stop, and sends POSTs where none opens", async () => {
+  const BYTES_PER_MS = 12_500;
+  const queues: number[] = [];
+  const posts: string[] = [];
+  let opens = true;
+  let closed = false;
+  class Uplink {
+    static OPEN = 1;
+    readyState = 0;
+    onopen: (() => void) | null = null;
+    onclose: ((event: { code: number; reason: string }) => void) | null = null;
+    #empty = 0;
+    constructor() {
+      queueMicrotask(() => {
+        this.readyState = opens ? 1 : 3;
+        if (opens) this.onopen?.();
+        else this.onclose?.({ code: 1006, reason: "" });
+      });
+    }
+    get bufferedAmount(): number {
+      return Math.max(0, this.#empty - performance.now()) * BYTES_PER_MS;
+    }
+    send({ length }: Uint8Array): void {
+      this.#empty = Math.max(this.#empty, performance.now()) + length / BYTES_PER_MS;
+      queues.push(this.bufferedAmount / BYTES_PER_MS);
+    }
+    close(): void {
+      closed = true;
+    }
+  }
+  const lane = await boot<LaneCommand>("./lane.ts", {
+    WebSocket: Uplink,
+    fetch: async (url: string) => {
+      posts.push(url);
+      return new Response("no", { status: 429 });
+    },
+  });
+  lane.send({ ...UPLOAD, socket: "wss://peer.example/ws/upload" });
+  await elapse(3_000);
+  expect(Math.max(...queues.slice(-20))).toBeWithin(90, 130);
+  const sent = lane.posted.reduce((sum, { bytes }) => sum + Number(bytes ?? 0), 0);
+  expect(sent / BYTES_PER_MS).toBeWithin(2_600, 3_001);
+  lane.send({ type: "stop" });
+  await elapse(0);
+  expect(closed).toBe(true);
+  expect(lane.posted.at(-1)).toEqual({ type: "stopped" });
+  expect(posts).toEqual([]);
+
+  opens = false;
+  lane.send({ ...UPLOAD, socket: "wss://peer.example/ws/upload" });
+  await elapse(20);
+  expect(posts).toEqual([UPLOAD.url]);
+  expect(lane.posted.at(-1)).toMatchObject({ type: "ended", ending: { reason: "client-limit" } });
 });
 
 test("a session's stop finalizes its upload id, then acknowledges on the terminal record or after 1 s", async () => {

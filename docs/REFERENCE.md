@@ -59,6 +59,7 @@ What clients are told in `/preflight`. See [advertised measurement paths](DEPLOY
 | --- | --- | --- | --- |
 | `GM_SERVER_NAME` | `--name` | `graphite-meter` | Name in `/preflight` and clients; at most 256 bytes, no control characters. |
 | `GM_SERVER_LOCATION` | `--location` | empty | Location label, with the same limits. |
+| `GM_UPLOAD_SOCKET` | `--upload-socket` | `false` | Offer [experimental WebSocket uploads](../api/upload.md#upload-socket) on HTTP/1.1. |
 | `GM_RESULT_HISTORY_DEFAULT` | `--result-history-default` | `false` | Default for saving browser results on this device. |
 | `GM_VERBOSE` | `--verbose` | `false` | Log every request with the address it arrived from, each QUIC connection's start and end, throughput every second, admission counters every 30 s and sign-in debug lines. |
 | `TZ` | _env only_ | UTC | IANA zone name for [log times](#logs), from zone data built into the release. |

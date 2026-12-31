@@ -192,6 +192,7 @@ function recordShape(upgraded: boolean): Check {
             throughput: shape({
               transport: text,
               browserProtocol: nullable(text),
+              uploadMethod: nullable(among(["post", "websocket", "mixed"])),
               clientIpVersion: nullable(among([4, 6])),
               ...(upgraded ? { protocol: among(PROTOCOLS) } : {}),
             }),

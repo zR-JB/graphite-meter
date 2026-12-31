@@ -24,6 +24,7 @@ function offer(
     engineVersion,
     server,
     maxStageMs: capabilities.maxStageMs,
+    uploadSocket: false,
     maxMeasurements: lease.maxMeasurements,
     origin,
     protocol: null,

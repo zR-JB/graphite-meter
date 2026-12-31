@@ -68,6 +68,7 @@ fn preflight() -> Preflight {
         generation: "test-generation".into(),
         capabilities: Capabilities {
             upload_checkpoint: true,
+            upload_socket: false,
             max_stage_ms: 300_000,
             throughput: vec![
                 throughput(

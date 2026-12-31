@@ -103,6 +103,8 @@ origin is the origin serving the catalog. Discovery may use other ports on the e
 exact `additionalOrigins` entry, which discovery cannot extend. Mixed-content and secure-context rules still apply.
 `maxStageMs` in preflight capabilities is the longest stage a client may plan against that server (1000 to
 86400000); a run uses the smallest among its servers and refuses a longer plan by naming the server.
+Optional `uploadSocket: true` offers the [upload socket](upload.md#upload-socket) on HTTP/1.1. Omitted means disabled.
+
 `uploadCheckpoint: true` in preflight advertises [receiver checkpoints](upload.md); the browser requires it of every
 server, the terminal client for a run with an upload stage.
 

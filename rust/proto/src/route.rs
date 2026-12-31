@@ -31,6 +31,7 @@ table! {
         Lease => ("lease", "/lease", Kind::Http, &["POST", "DELETE"]),
         Ping => ("ping", "/ws/ping", Kind::WebSocket, GET),
         WsProgress => ("wsProgress", "/ws/progress", Kind::WebSocket, GET),
+        WsUpload => ("wsUpload", "/ws/upload", Kind::WebSocket, GET),
         WtDownload => ("wtDownload", "/wt/download", Kind::WebTransport, CONNECT),
         WtUpload => ("wtUpload", "/wt/upload", Kind::WebTransport, CONNECT),
         WtPing => ("wtPing", "/wt/ping", Kind::WebTransport, CONNECT),

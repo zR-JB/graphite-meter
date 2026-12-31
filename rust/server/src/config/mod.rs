@@ -60,6 +60,7 @@ pub struct Config {
     pub tls: Option<TlsFiles>,
     pub tcp_congestion: String,
     pub public: PublicOrigins,
+    pub upload_socket: bool,
     pub result_history_default: bool,
     pub verbose: bool,
     pub trusted_proxies: Vec<IpNet>,

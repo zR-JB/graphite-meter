@@ -158,6 +158,7 @@ export function ResultDetail(props: {
   const measured = computed(() => run.servers.find(({ server }) => server.id === shown()?.id));
   const serverFacts = (server: ServerIdentity, entry: ServerMeasurementSummary | undefined) => {
     const ip = entry?.throughput.clientIpVersion;
+    const method = entry?.throughput.uploadMethod;
     return [
       fact("Name", server.name),
       server.location && fact("Location", server.location),
@@ -174,6 +175,11 @@ export function ResultDetail(props: {
             )
           : UNMEASURED,
       ),
+      method &&
+        fact(
+          "Upload method",
+          { websocket: "WebSocket", post: "POST", mixed: "WebSocket and POST" }[method],
+        ),
       pathFact(
         "latency",
         entry?.latencyTarget ? path("latency", entry.latencyTarget.transport) : UNMEASURED,

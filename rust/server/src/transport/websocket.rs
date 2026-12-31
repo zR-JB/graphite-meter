@@ -1,8 +1,10 @@
-//! Runs a WebSocket over a lane until it ends: the latency bus answering PINGs, or an upload's progress feed.
+//! Runs a WebSocket over a lane until it ends: the latency bus answering PINGs, an upload's progress feed or its data.
+
+pub(crate) mod upload;
 
 use super::{Rehome, body::Body};
 use crate::{
-    engine::{ProgressFeed, reflect},
+    engine::{ProgressFeed, UploadSink, reflect},
     lane::Lane,
 };
 use bytes::Bytes;
@@ -98,6 +100,7 @@ fn refusal(status: StatusCode, headers: &[(header::HeaderName, &'static str)]) -
 pub enum Socket {
     Bus(Lane),
     Feed(Lane, ProgressFeed),
+    Upload(Lane, UploadSink),
     /// A feed refused before it attached: its `error` record is the only message.
     Refused(Refusal),
 }
@@ -105,7 +108,7 @@ pub enum Socket {
 impl Socket {
     pub fn lane(&self) -> Option<&Lane> {
         match self {
-            Self::Bus(lane) | Self::Feed(lane, _) => Some(lane),
+            Self::Bus(lane) | Self::Feed(lane, _) | Self::Upload(lane, _) => Some(lane),
             Self::Refused(_) => None,
         }
     }
@@ -128,6 +131,7 @@ pub(crate) async fn serve<S: AsyncRead + AsyncWrite + Rehome + Unpin>(
     let closing = match socket {
         Socket::Bus(lane) => bounded(&lane, exchange(&mut stream, &lane)).await,
         Socket::Feed(lane, feed) => bounded(&lane, follow(&mut stream, &lane, feed)).await,
+        Socket::Upload(..) => unreachable!("upload handled before framing"),
         Socket::Refused(refusal) => {
             let record = Record::from(refusal).line().into();
             let sent = tokio::time::timeout(CLOSE_BOUND, send(&mut stream, record)).await;

@@ -11,7 +11,7 @@ import type { AddedLatency, LatencyResult, LatencySummary } from "../measure/lat
 import type { SpeedChange } from "../measure/live";
 import type { WireModel } from "../measure/overhead";
 import { minCoverage } from "../measure/stability";
-import type { Direction, HttpProtocol, Role, ServerIdentity } from "../types";
+import type { Direction, HttpProtocol, Role, ServerIdentity, UploadMethod } from "../types";
 import { directions, STAGES, type Stage, type TransferStage } from "./schedule";
 
 export type StageStatus = "complete" | "partial" | "failed" | "not-run";
@@ -56,6 +56,7 @@ export interface ServerMeasurementSummary {
     transport: string;
     protocol: HttpProtocol;
     browserProtocol?: string;
+    uploadMethod?: UploadMethod | "mixed";
     clientIpVersion?: 4 | 6;
   };
   latencyTarget: { origin: string; transport: string } | null;

@@ -49,6 +49,7 @@ pub(super) fn config(
         tls,
         public,
         tcp_congestion: settings.tcp_congestion,
+        upload_socket: settings.upload_socket,
         result_history_default: settings.result_history_default,
         verbose: settings.verbose,
         trusted_proxies: settings.trusted_proxies.0,

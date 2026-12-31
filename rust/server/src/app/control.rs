@@ -63,6 +63,7 @@ impl App {
         let host = request_host(request);
         let mut offered = Capabilities {
             upload_checkpoint: true,
+            upload_socket: self.config.upload_socket,
             max_stage_ms: u64::try_from(self.config.lifetimes.stage.as_millis())
                 .unwrap_or(u64::MAX),
             throughput: vec![],

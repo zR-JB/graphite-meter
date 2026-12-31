@@ -148,7 +148,9 @@ impl Http1 {
             }
         }
         let upgraded = lock(&bus).take();
-        if let Some((upgrade, socket)) = upgraded {
+        if let Some((upgrade, socket @ Socket::Upload(..))) = upgraded {
+            run_bus::<S>(upgrade, socket).await;
+        } else if let Some((upgrade, socket)) = upgraded {
             // This task, holding the connection's admission, waits off the socket's path; the drain's abort ends both.
             let mut bus = JoinSet::new();
             bus.spawn_on(run_bus::<S>(upgrade, socket), &self.buses);
@@ -226,7 +228,10 @@ impl Http1 {
         let mut socket = io.inner;
 
         let upgraded = lock(&bus).take();
-        if ok && let Some((_, ws_socket)) = upgraded {
+        if ok && let Some((_, Socket::Upload(lane, sink))) = upgraded {
+            websocket::upload::receive_plain(socket, &leftover, &lane, sink).await;
+            return None;
+        } else if ok && let Some((_, ws_socket)) = upgraded {
             let mut tasks = JoinSet::new();
             tasks.spawn_on(
                 run_bus_direct(socket, Bytes::from(leftover), ws_socket),
@@ -256,6 +261,9 @@ async fn run_bus_direct<S: AsyncRead + AsyncWrite + Rehome + Unpin>(
     let _ = stream.rehome();
     match socket {
         Socket::Feed(..) => websocket::serve(Feed::new(stream), read_buf, socket).await,
+        Socket::Upload(lane, sink) => {
+            websocket::upload::receive(stream, &read_buf, &lane, sink).await;
+        }
         _ => websocket::serve(stream, read_buf, socket).await,
     }
 }

@@ -129,15 +129,18 @@ export const preflight = object(
     server: object({ name: displayText(256) }, { location: displayText(256) }),
     engineVersion: displayText(256),
     generation: string(1, 256),
-    capabilities: object({
-      throughput: targets({
-        transport: mechanism("fetch-stream", "webtransport", "webtransport-datagram"),
-        protocol: mechanism("http1", "http2", "http3", "negotiated"),
-      }),
-      latency: targets({ transport: mechanism("websocket", "webtransport") }),
-      uploadCheckpoint: oneOf(true),
-      maxStageMs: integer(1_000, MAX_STAGE_LIMIT_MS),
-    }),
+    capabilities: object(
+      {
+        throughput: targets({
+          transport: mechanism("fetch-stream", "webtransport", "webtransport-datagram"),
+          protocol: mechanism("http1", "http2", "http3", "negotiated"),
+        }),
+        latency: targets({ transport: mechanism("websocket", "webtransport") }),
+        uploadCheckpoint: oneOf(true),
+        maxStageMs: integer(1_000, MAX_STAGE_LIMIT_MS),
+      },
+      { uploadSocket: oneOf(true, false) },
+    ),
     lease: object({ maxMeasurements: integer(1), maxSessions: integer() }),
   },
   { apiVersion: integer(1) },
