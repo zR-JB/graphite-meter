@@ -95,7 +95,7 @@ def compare(before: bytes, after: bytes, records: bytes, link: str) -> tuple[str
         for path in sorted(files.keys() | originals.keys()):
             left, right = originals.get(path, b""), files.get(path, b"")
             if left != right:
-                lines.extend(difflib.unified_diff(left.decode().splitlines(), right.decode().splitlines(),
+                lines.extend(difflib.unified_diff(left.decode().split("\n"), right.decode().split("\n"),
                                                   f"a/{path}", f"b/{path}", lineterm=""))
                 if any(data and (b"\r" in data or not data.endswith(b"\n")) for data in (left, right)):
                     eligible = False
@@ -136,14 +136,18 @@ def run(event: dict[str, Any], accept: bool) -> None:
     pr: dict[str, Any] = expect_object(api(path), path)
     head = pr["head"]
     branch, sha = head["ref"], head["sha"]
+    if "workflow_run" in event and event["workflow_run"]["head_sha"] != sha:
+        return
     if (pr["state"] != "open" or pr["base"]["ref"] != "main" or pr["user"]["login"] != "dependabot[bot]"
             or head["repo"]["full_name"] != REPO or not branch.startswith("dependabot/cargo/")
             or not re.fullmatch("[0-9a-f]{40}", sha) or pr["changed_files"] != 1):
+        if "workflow_run" in event:
+            return
         fail("Expected an open, single-file Dependabot Cargo PR from this repository")
-    if "workflow_run" in event and event["workflow_run"]["head_sha"] != sha:
-        return
     files = expect_array(api(f"{path}/files"), path)
     if len(files) != 1 or expect_object(files[0], path).get("filename") != LOCK:
+        if "workflow_run" in event:
+            return
         fail("Only lockfile updates support inline review")
     records = REVIEWS.read_bytes()
     if contents(RECORD, sha) != records:

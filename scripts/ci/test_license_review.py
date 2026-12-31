@@ -102,6 +102,12 @@ class LicenseReview(unittest.TestCase):
             review.run(event, True)
         self.assertFalse(self.writes)
 
+    def test_hidden_line_separator_cannot_look_like_unchanged_text(self) -> None:
+        self.after, self.new = crate("1.0.1", b"Copyright 2020-2025 Holder\x0cTerms\n")
+        with self.assertRaisesRegex(ControlPlaneError, "non-printable"):
+            self.preview()
+        self.assertFalse(self.writes)
+
     def test_new_license_requires_manual_review_and_bad_archive_fails_closed(self) -> None:
         self.after, self.new = crate("1.0.1", self.notice, "ISC")
         event = self.preview()
