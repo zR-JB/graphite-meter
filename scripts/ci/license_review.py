@@ -3,7 +3,6 @@ import difflib
 import gzip
 import io
 import json
-import os
 import re
 import sys
 import tarfile
@@ -11,7 +10,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from scripts.ci.github_api import api, expect_array, expect_object, fail, query, str_field
+from scripts.ci.github_api import api, expect_array, expect_object, fail, query, runner_path, str_field
 from scripts.ci.toolchains import ROOT, download
 from scripts.legal.check_rust_reviews import REVIEWS, layout
 from scripts.legal.model import sha256
@@ -187,4 +186,4 @@ def run(event: dict[str, Any], accept: bool) -> None:
 
 
 if __name__ == "__main__":
-    run(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes()), sys.argv[1] == "accept")
+    run(json.loads(runner_path("GITHUB_EVENT_PATH").read_bytes()), sys.argv[1] == "accept")
