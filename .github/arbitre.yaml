@@ -3,6 +3,9 @@ ignores:
   - rule: dangerous-triggers
     file: .github/workflows/release.yml
     reason: the trusted consumer of a release request never runs its source; zizmor ignores the trigger too
+  - rule: dangerous-triggers
+    file: .github/workflows/license-review.yml
+    reason: main-only code reads no PR artifacts and only the owner can confirm a recomputed diff
   - rule: concurrency-limits
     file: .github/workflows/release.yml
     reason: only the publish job deploys, under its own concurrency group

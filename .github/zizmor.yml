@@ -1,6 +1,6 @@
 rules:
   dangerous-triggers:
-    ignore: [release.yml]
+    ignore: [release.yml, license-review.yml]
   unpinned-uses:
     config:
       policies:

@@ -191,14 +191,27 @@ Traefik and direct Bun packages, with one open version PR per ecosystem. An acti
 directories updates together. The two-day cooldown and these limits apply to version updates.
 Security updates follow GitHub's separate schedule and limits.
 
+On a failed Dependabot Cargo PR, **Cargo license review** compares the packaged notices against the
+approved files and posts the diff on the PR. To request a fresh preview, run that workflow on main
+with the PR number. The repository owner can check the acceptance box after reading the diff. The App
+then commits just the review record to that same PR and CI runs again. Merge separately once green.
+A new head or an edited diff invalidates the box. Clearing it does not revert an accepted review.
+
+Inline review is limited to lockfile-only updates with matching declared licenses, file sets and
+unambiguous existing reviews. New crates, manual notices, changes to license selection and ambiguous
+diffs need manual review. Both jobs use main's code and read the lockfile and checksum-verified crate
+archives as data. They never run PR code, build scripts or CI artifacts.
+
 If a Cargo update unexpectedly adds Windows import libraries, inspect the dependents with
 `cargo tree --locked --target x86_64-pc-windows-gnu -i windows-targets` in `rust/`. A targeted update can
 switch unrelated crates to an older locked `windows-sys`. Run `cargo update --offline -p windows-sys@0.52.0`
 when that is the older version, check the diff and rerun `python3 -m scripts.legal.check_rust_reviews` from
 the repository root. Review any new libraries that the build still needs.
 
-The daily **Upstream updates** workflow checks the Bun runtime, Python, Rust, mise and its tools,
-the browser lockfile, browsers, fonts, builder images and fork bases. It waits for matching runtime images.
+Every day at 05:21 UTC **Upstream updates** requests a scan of the Bun runtime, Python, Rust, mise and its tools,
+the browser lockfile, browsers, fonts, builder images and fork bases. Tool pins have no fixed cooldown
+and wait for matching runtime images. The separate browser lockfile check reports transitive drift
+after 48 hours. It does not open a PR.
 The scheduled run on main opens one tool PR at a time. Its table links target releases and source
 comparisons where available. Highlights are short excerpts from the target releases, so check the
 links for intervening versions and migration instructions. The next scan after merge picks up any
@@ -209,8 +222,9 @@ To start CI automatically, install a private GitHub App only on this repository 
 **Pull requests** set to read and write. Disable webhooks. Restrict the `tool-updates` environment to
 the `main` branch, add the App's private key as environment secret `UPDATES_APP_PRIVATE_KEY`, then set
 environment variable `UPDATES_APP_CLIENT_ID` to its client ID. Use a separate App from the release job.
-Only the scheduled publisher requests a short-lived repository token. A configured App failure stops
-publication. With no client ID, the job uses GitHub's built-in token and a maintainer must select
+The scheduled publisher and the owner-confirmed review job request short-lived repository tokens.
+Only the publisher can write PRs with its App token. A configured App failure stops publication.
+With no client ID, only the publisher can fall back to GitHub’s token. A maintainer must then select
 **Approve workflows to run** on the PR.
 
 Rust upgrades pair the compiler, minimum version, channel manifest and builder. The job carries the notice
